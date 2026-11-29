@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ck_agent_config::{PendingEnrolment, Root, read_applied_config};
+use ck_agent_config::{PendingEnrolment, Root, blocking_problems, read_applied_config};
 use ck_protocol::{
     ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
@@ -95,7 +95,7 @@ impl Uplink {
         })?;
         let (config, enrolment) = read_applied_config(&Root::new(root), &bytes)
             .map_err(|error| Error::BadSettings(error.to_string()))?;
-        let problems = config.validate();
+        let problems = blocking_problems(&config);
         if !problems.is_empty() {
             let text: Vec<String> = problems.iter().map(ToString::to_string).collect();
             return Err(Error::BadSettings(text.join("; ")));

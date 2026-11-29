@@ -40,6 +40,19 @@ pub fn bluetooth_unblock_needed(root: &Root) -> bool {
 pub fn finish_bluetooth_unblock(root: &Root) -> Result<(), Error> {
     remove(root, UNBLOCK_BLUETOOTH_PENDING)
 }
+/// Exists while the settings let the contestant add networks. polkit takes the first answer in file
+/// name order, so the `50-` name puts it ahead of the image's deny rule `54-ck-network.rules`.
+const ALLOW_WIFI_RULE: &str = "/etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
+/// Only adding and editing connections. Sharing a hotspot and changing DNS for all stay denied.
+const ALLOW_WIFI: &str = r#"// Written at boot by ck-agent: the settings allow other Wi-Fi networks.
+polkit.addRule(function (action, subject) {
+  if (subject.user === "contestant" &&
+      (action.id === "org.freedesktop.NetworkManager.settings.modify.own" ||
+       action.id === "org.freedesktop.NetworkManager.settings.modify.system")) {
+    return polkit.Result.YES;
+  }
+});
+"#;
 const SQUID_ALLOWLIST: &str = "/etc/squid/acl_allowed_domains.txt";
 
 const GENERATED: &str = "# Written at boot by ck-agent from the admin tool settings\n";
@@ -77,6 +90,13 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
             )?;
         }
         remove(root, BLOCK_BLUETOOTH)?;
+    }
+
+    // Early, so a later failure cannot leave an earlier boot's permission in place.
+    if settings.allow_other_wifi {
+        write(root, ALLOW_WIFI_RULE, ALLOW_WIFI.as_bytes(), 0o644)?;
+    } else {
+        remove(root, ALLOW_WIFI_RULE)?;
     }
 
     write(

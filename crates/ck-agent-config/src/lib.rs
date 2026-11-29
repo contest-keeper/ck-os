@@ -18,7 +18,7 @@ pub use apply::{
 pub use branding::apply_branding;
 pub use enrolment::{PendingEnrolment, read_applied_config};
 pub use error::Error;
-pub use load::{Loaded, load};
+pub use load::{Loaded, blocking_problems, load};
 pub use root::Root;
 pub use trust::{Booted, TRUST_MARKER, Trust, load_for_boot, load_last_good, write_trust};
 pub use usb_storage::{BLOCK_USB_STORAGE, boot_usb_devices, usb_storage_blocked};

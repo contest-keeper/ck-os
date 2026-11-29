@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 
-use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, StickConfig};
+use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, Problem, StickConfig};
 
 use crate::error::Error;
 use crate::root::Root;
@@ -9,6 +9,16 @@ use crate::trust::{self, Keys};
 
 /// A real settings file is a few kilobytes; the partition is not trusted to say how big it is.
 pub(crate) const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
+
+/// The problems that stop a settings file from being used. A Hub address in plain http is not one:
+/// the uplink refuses to send to it, and the rest of the settings, with local events and
+/// recordings, must keep working.
+#[must_use]
+pub fn blocking_problems(config: &StickConfig) -> Vec<Problem> {
+    let mut problems = config.validate();
+    problems.retain(|problem| !matches!(problem, Problem::ApiUrlNotSecure(_)));
+    problems
+}
 
 /// The settings read from the stick, checked and ready to apply.
 pub struct Loaded {
@@ -95,7 +105,7 @@ fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
         trust::same_stick(root, &raw)?;
     }
     let config = crate::enrolment::resolve(root, &raw, true)?.0;
-    let problems = config.validate();
+    let problems = blocking_problems(&config);
     if !problems.is_empty() {
         return Err(Error::SettingsInvalid(problems));
     }

@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 use crate::apply::write;
 use crate::error::Error;
-use crate::load::{Loaded, MAX_SETTINGS_BYTES};
+use crate::load::{Loaded, MAX_SETTINGS_BYTES, blocking_problems};
 use crate::root::Root;
 
 /// What the agent kept of the settings it applied at the last boot that could.
@@ -170,7 +170,7 @@ pub fn load_last_good(root: &Root) -> Result<Option<Loaded>, Error> {
             return Ok(None);
         }
     };
-    if !config.validate().is_empty() {
+    if !blocking_problems(&config).is_empty() {
         return Ok(None);
     }
     let sha256 = ck_crypto::sha256_hex(&raw);
