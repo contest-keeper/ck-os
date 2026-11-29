@@ -100,3 +100,12 @@ upload.
 - Mozilla trademark policy for Firefox, and the exact licences of every installed package (the package list is in the build output).
 - Per-country issues, export rules, and anything about the contestants' own code.
 - JetBrains, NetBeans and Eclipse are out of scope (decision 6) and must not be in the Keeper image.
+
+## Optional apps chosen by the admin
+
+`tools/build-image --apps id,id` adds packages listed in `image/apps.tsv`. Each row is free software that Ubuntu ships as a deb, with
+its licence, so the published image may carry it (decision 14). Add a row only after the licence check above.
+
+`--local-deb FILE` installs a deb the admin supplies (JetBrains, Sublime Text, Microsoft VS Code and the like). We cannot redistribute
+these, so the build refuses the flag when `GITHUB_ACTIONS` is set: they exist only in images an admin builds for their own use. This
+needs decisions 6 and 14 amended by the owners; until then the published image still carries only the default set.
