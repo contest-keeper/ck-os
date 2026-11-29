@@ -287,6 +287,25 @@ fn collect(base: &std::path::Path, folder: &std::path::Path, out: &mut Vec<(Stri
 }
 
 #[test]
+fn the_contestant_may_add_networks_only_while_the_settings_say_so() {
+    let allowed = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        r#""allow_other_wifi": true, "team": " Team A ","#,
+    );
+    let (dir, root) = stick(&allowed);
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    let path = "etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
+    assert!(read(&dir, path).contains("settings.modify.system"));
+
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("settings");
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    assert!(
+        !dir.path().join(path).exists(),
+        "the permission does not stay"
+    );
+}
+
+#[test]
 fn an_open_network_has_no_security_section_and_a_removed_network_removes_the_file() {
     let open = SETTINGS.replace(
         r#""team": " Team A ","#,
