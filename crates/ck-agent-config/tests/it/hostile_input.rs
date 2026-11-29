@@ -58,7 +58,7 @@ proptest! {
         let (dir, root) = stick(None);
         put(&dir, "config.json", &bytes);
         if let Ok(loaded) = load(&root) {
-            prop_assert!(loaded.config.validate().is_empty());
+            prop_assert!(ck_agent_config::blocking_problems(&loaded.config).is_empty());
             prop_assert_eq!(loaded.raw, bytes);
             prop_assert!(!loaded.verified);
         }
@@ -72,7 +72,7 @@ proptest! {
         let (dir, root) = stick(None);
         put(&dir, "config.json", &damaged(at, &with));
         if let Ok(loaded) = load(&root) {
-            prop_assert!(loaded.config.validate().is_empty());
+            prop_assert!(ck_agent_config::blocking_problems(&loaded.config).is_empty());
         }
     }
 

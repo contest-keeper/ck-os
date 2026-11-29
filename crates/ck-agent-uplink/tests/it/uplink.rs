@@ -588,10 +588,9 @@ fn a_trailing_slash_in_the_server_address_is_not_doubled() {
 fn plain_http_to_another_machine_is_not_used() {
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), "http://10.0.2.2:8088/");
-    assert!(matches!(
-        Uplink::load(dir.path()),
-        Err(Error::BadSettings(_))
-    ));
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert!(uplink.url().is_none());
+    assert!(uplink.events_url().is_none());
 }
 
 #[test]
@@ -1024,10 +1023,13 @@ fn a_crash_between_the_state_and_the_event_leaves_a_gap_not_a_reused_number() {
 }
 
 #[test]
-fn heartbeats_and_events_refuse_plain_http_to_another_machine() {
+fn heartbeats_events_and_recordings_refuse_plain_http_to_another_machine() {
     let dir = TempDir::new().expect("temp dir");
-    // Such settings are refused at load, so the address is handed to the calls themselves.
-    machine(dir.path(), "https://hub.example.org/");
+    machine(dir.path(), "http://10.0.2.2:8088/");
+    recording_settings(dir.path(), "during_contest", None, None);
+    let pending = dir.path().join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    fs::write(pending.join("screen-1.mkv"), b"abcdefg").expect("video");
     let mut uplink = Uplink::load(dir.path()).expect("load");
     let heartbeat = uplink.next_heartbeat(time(), RecorderState::Waiting);
     assert!(matches!(
@@ -1041,4 +1043,6 @@ fn heartbeats_and_events_refuse_plain_http_to_another_machine() {
         Err(Error::InsecureAddress)
     ));
     assert_eq!(queue.pending().expect("pending").len(), 1);
+    assert_eq!(uplink.upload_recordings().expect("no upload"), 0);
+    assert!(pending.join("screen-1.mkv").exists());
 }

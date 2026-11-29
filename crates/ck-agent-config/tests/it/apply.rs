@@ -287,6 +287,16 @@ fn collect(base: &std::path::Path, folder: &std::path::Path, out: &mut Vec<(Stri
 }
 
 #[test]
+fn a_plain_http_hub_address_does_not_refuse_the_settings() {
+    let plain = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        r#""api": {"url": "http://10.0.2.2:8088"}, "team": " Team A ","#,
+    );
+    let (_dir, root) = stick(&plain);
+    load(&root).expect("the uplink alone refuses the address");
+}
+
+#[test]
 fn the_contestant_may_add_networks_only_while_the_settings_say_so() {
     let allowed = SETTINGS.replace(
         r#""team": " Team A ","#,
