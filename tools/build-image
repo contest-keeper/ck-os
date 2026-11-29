@@ -345,6 +345,7 @@ else
 fi
 # The admin's own debs (--local-deb) are copied in and installed after the pinned downloads.
 LOCAL_HOOKS=()
+# shellcheck disable=SC2016 # the hook script is expanded by mmdebstrap, not here
 if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
   mkdir "$WORK/local-debs"
   cp -- "${LOCAL_DEBS[@]}" "$WORK/local-debs/"
