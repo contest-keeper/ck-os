@@ -31,9 +31,12 @@ class SelectableAppsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("unknown app 'nope'", result.stderr)
 
-    def test_known_app_gets_past_the_app_check(self):
-        result = build_image("--apps", "emacs,thonny")
+    def test_known_apps_pass_the_app_check(self):
+        # A missing deb stops the script before the root check, so no image is ever built.
+        result = build_image("--apps", "emacs,thonny", "--local-deb", "/no/such.deb")
+        self.assertEqual(result.returncode, 2)
         self.assertNotIn("unknown app", result.stderr)
+        self.assertIn("not readable", result.stderr)
 
     def test_local_deb_is_refused_in_ci(self):
         result = build_image("--local-deb", "tools/build-image", ci=True)

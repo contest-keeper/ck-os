@@ -395,6 +395,16 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+
+# The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
+MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
+MENU_PACKAGES=${EXTRA_PACKAGES//,/ }
+for deb in "${LOCAL_DEBS[@]}"; do MENU_PACKAGES+=" $(dpkg-deb -f "$deb" Package)"; done
+for package in $MENU_PACKAGES; do
+  for desktop in $(chroot "$MNT" dpkg -L "$package" 2>/dev/null | sed -n 's#^/usr/share/applications/\(.*\.desktop\)$#\1#p'); do
+    sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+  done
+done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
 # directory that the xubuntu session adds in front. The restricted menu and shortcut files must therefore sit in
 # /etc/xdg itself, on every profile (CK60 compares them).
