@@ -19,7 +19,16 @@ impl Executor for SystemExecutor {
             Action::Message { text } => notify(text),
             Action::LockScreen => screen_command(false),
             Action::UnlockScreen => screen_command(true),
-            Action::Shutdown => run("systemctl", &["poweroff"]),
+            // Delayed, so the acknowledgement reaches the Hub before the network goes down.
+            Action::Shutdown => run(
+                "systemd-run",
+                &[
+                    "--on-active=10s",
+                    "--timer-property=AccuracySec=1s",
+                    "systemctl",
+                    "poweroff",
+                ],
+            ),
             _ => Err("this agent does not know that command".to_owned()),
         }
     }
@@ -79,7 +88,7 @@ fn notify(text: &str) -> Result<(), String> {
             "--app-name=Contest Keeper",
             "--urgency=critical",
             "--",
-            "Message from the organisers",
+            "Organisers",
             text,
         ],
     )
