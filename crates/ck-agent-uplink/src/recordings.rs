@@ -46,6 +46,8 @@ struct Start<'a> {
     kind: &'a str,
     size: u64,
     sha256: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    duration_s: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -122,11 +124,13 @@ impl Uplink {
                     continue;
                 }
             };
+            let duration_s = video_seconds(name, &file);
             let start = Start {
                 file: name,
                 kind,
                 size,
                 sha256: &sha256,
+                duration_s,
             };
             if !hub.upload(&mut file, &start, &mut chunks)? {
                 break;
@@ -211,6 +215,32 @@ fn recording_kind(path: &Path) -> Option<&'static str> {
         "jpg" => Some("snapshot"),
         _ => None,
     }
+}
+
+/// How long a video is: from the local start time in its name (`screen-YYYYmmdd-HHMMSS-...`, set by
+/// ck-recorder) to its last write.
+fn video_seconds(name: &str, file: &File) -> Option<u64> {
+    let end = OffsetDateTime::from(file.metadata().ok()?.modified().ok()?);
+    let offset = time::UtcOffset::local_offset_at(end).ok()?;
+    seconds_since_name(name, end.to_offset(offset))
+}
+
+fn seconds_since_name(name: &str, end: OffsetDateTime) -> Option<u64> {
+    let stamp = name.strip_prefix("screen-")?;
+    let number = |from: usize, to: usize| stamp.get(from..to)?.parse::<u16>().ok();
+    let small = |from: usize, to: usize| u8::try_from(number(from, to)?).ok();
+    let date = time::Date::from_calendar_date(
+        i32::from(number(0, 4)?),
+        time::Month::try_from(small(4, 6)?).ok()?,
+        small(6, 8)?,
+    )
+    .ok()?;
+    let clock = time::Time::from_hms(small(9, 11)?, small(11, 13)?, small(13, 15)?).ok()?;
+    let seconds = (PrimitiveDateTime::new(end.date(), end.time())
+        - PrimitiveDateTime::new(date, clock))
+    .whole_seconds();
+    // A clock set while recording gives nonsense; a file is at most one segment long.
+    u64::try_from(seconds).ok().filter(|s| *s <= 15 * 60)
 }
 
 fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
@@ -413,4 +443,23 @@ fn validate(status: &Progress, size: u64) -> Result<u32, RecordingError> {
         return Err(RecordingError::Reply);
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_videos_length_comes_from_its_name_and_a_clock_jump_gives_none() {
+        let at = |minute| {
+            let date = time::Date::from_calendar_date(2026, time::Month::November, 30).unwrap();
+            let clock = time::Time::from_hms(16, minute, 5).unwrap();
+            PrimitiveDateTime::new(date, clock).assume_utc()
+        };
+        let name = "screen-20261130-161000-847896044.mkv";
+        assert_eq!(seconds_since_name(name, at(20)), Some(605));
+        assert_eq!(seconds_since_name(name, at(9)), None);
+        assert_eq!(seconds_since_name(name, at(59)), None);
+        assert_eq!(seconds_since_name("screen-x.mkv", at(20)), None);
+    }
 }

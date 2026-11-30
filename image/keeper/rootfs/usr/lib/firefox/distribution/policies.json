@@ -20,6 +20,8 @@
     "ExtensionSettings": {
       "*": { "installation_mode": "blocked" }
     },
+    "SkipTermsOfUse": true,
+    "NewTabPage": false,
     "BlockAboutConfig": true,
     "BlockAboutProfiles": true,
     "BlockAboutSupport": true,

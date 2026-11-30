@@ -1,0 +1,6 @@
+/* Keeper OS: desktop icon names stay readable on a light wallpaper. */
+XfdesktopIconView.view.label {
+  background-color: rgba(0, 0, 0, 0.65);
+  color: #ffffff;
+  border-radius: 4px;
+}

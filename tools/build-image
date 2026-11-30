@@ -360,7 +360,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,unzip,clangd,zenity,libnotify-bin,codeblocks,geany,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,libnotify-bin,codeblocks,geany,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
@@ -395,6 +395,11 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# Our refused-site page goes where Squid reads its templates. That folder is a link in the base image, so it
+# cannot come from the payload.
+squid_templates=$(chroot "$MNT" readlink -f /usr/share/squid/errors)/templates
+mkdir -p "$MNT$squid_templates"
+install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_BLOCKED"
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
@@ -519,6 +524,7 @@ if [[ $SERIAL_CONSOLE -eq 1 ]]; then
 GRUB_CMDLINE_LINUX="console=tty0 console=ttyS0,115200 lockdown=integrity$ck_cmdline_extra"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_TIMEOUT=1
+GRUB_RECORDFAIL_TIMEOUT=1
 GRUB_DISTRIBUTOR="Keeper OS"
 GRUB_TERMINAL="console serial"
 GRUB_SERIAL_COMMAND="serial --speed=115200"
@@ -529,10 +535,15 @@ GRUB_CMDLINE_LINUX="lockdown=integrity$ck_cmdline_extra"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_TIMEOUT=0
 GRUB_TIMEOUT_STYLE=hidden
+# Without this a boot after a power cut shows the menu for 30 seconds.
+GRUB_RECORDFAIL_TIMEOUT=0
 GRUB_DISTRIBUTOR="Keeper OS"
 GRUB_TERMINAL="console"
 EOF
 fi
+
+# No "UEFI Firmware Settings" entry in the menu.
+if [[ -f $MNT/etc/grub.d/30_uefi-firmware ]]; then chmod -x "$MNT/etc/grub.d/30_uefi-firmware"; fi
 
 # Accounts. The contestant logs in by itself (lightdm drop-in) and has no password. The admin account has
 # sudo only with a password, and its password is locked here: the per-contest hash is set by Forge through
@@ -617,6 +628,9 @@ fi
 # Desktop lockdown (threat 1): no terminal program except xterm, which Code::Blocks and Geany start to run a
 # contestant's console program. xterm has no menu entry, launcher or shortcut (see image/keeper/rootfs/etc/xdg).
 chroot "$MNT" dpkg --purge --force-depends gnome-terminal gnome-terminal-data
+# The desktop's "Create Launcher" and "Edit Launcher" start this program; with it a contestant makes a launcher that
+# opens a shell in xterm. xfdesktop has no setting that hides those menu entries.
+rm -f "$MNT/usr/bin/exo-desktop-item-edit"
 cat >"$MNT/usr/lib/os-release" <<EOF
 PRETTY_NAME="Keeper OS $VERSION"
 NAME="Keeper OS"
