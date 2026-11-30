@@ -4,6 +4,23 @@
 
 <h1 align="center">Keeper OS</h1>
 
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-b7410e?style=flat-square&logo=rust">
+  <img alt="Platform: x86-64 USB boot" src="https://img.shields.io/badge/platform-x86--64%20USB%20boot-2f7bf5?style=flat-square">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-3a3a3a?style=flat-square">
+  <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d69e2e?style=flat-square">
+  <a href="https://github.com/contest-keeper/ck-os/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/contest-keeper/ck-os?style=flat-square"></a>
+  <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/contest-keeper/ck-os?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/contest-keeper/ck-os/releases/latest">Download</a> &middot;
+  <a href="#how-it-fits">How it fits</a> &middot;
+  <a href="https://github.com/contest-keeper/ck-forge">Keeper Forge</a> &middot;
+  <a href="https://github.com/contest-keeper/ck-hub">Keeper Hub</a> &middot;
+  <a href="https://github.com/contest-keeper">Contest Keeper</a>
+</p>
+
 Keeper OS is the bootable contest environment for
 [Contest Keeper](https://github.com/contest-keeper). It extends an existing Linux contest image
 with a patch and a Rust agent, `ck-agent`, that applies the organizer's settings at boot and
