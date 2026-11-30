@@ -217,11 +217,11 @@ fn recording_kind(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// How long a video is: from the local start time in its name (`screen-YYYYmmdd-HHMMSS-â€¦`, set by
+/// How long a video is: from the local start time in its name (`screen-YYYYmmdd-HHMMSS-...`, set by
 /// ck-recorder) to its last write.
 fn video_seconds(name: &str, file: &File) -> Option<u64> {
     let end = OffsetDateTime::from(file.metadata().ok()?.modified().ok()?);
-    let offset = time::UtcOffset::current_local_offset().ok()?;
+    let offset = time::UtcOffset::local_offset_at(end).ok()?;
     seconds_since_name(name, end.to_offset(offset))
 }
 
