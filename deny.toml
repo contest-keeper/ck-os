@@ -1,5 +1,8 @@
 [advisories]
 yanked = "deny"
+# RUSTSEC-2026-0620: only the AVX-512 backend of curve25519-dalek is affected, and no release is fixed yet.
+# We do not build that backend (no avx512 cfg or target features). Remove this once a fixed release exists.
+ignore = ["RUSTSEC-2026-0620"]
 
 [licenses]
 allow = [
