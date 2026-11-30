@@ -395,6 +395,11 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# Our refused-site page goes where Squid reads its templates. That folder is a link in the base image, so it
+# cannot come from the payload.
+squid_templates=$(chroot "$MNT" readlink -f /usr/share/squid/errors)/templates
+mkdir -p "$MNT$squid_templates"
+install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_BLOCKED"
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
