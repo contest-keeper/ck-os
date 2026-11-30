@@ -1,13 +1,29 @@
-# Contest Keeper OS
+<p align="center">
+  <img src="docs/brand/logo.svg" width="96" height="96" alt="Contest Keeper logo">
+</p>
+
+<h1 align="center">Keeper OS</h1>
 
 Keeper OS is the bootable contest environment for
 [Contest Keeper](https://github.com/contest-keeper). It extends an existing Linux contest image
 with a patch and a Rust agent, `ck-agent`, that applies the organizer's settings at boot and
-reports to Keeper Hub. Login and submission capture are not built yet.
+reports to Keeper Hub. It targets x86-64 PCs booting from USB. Login and submission capture are
+not built yet.
 
-Keeper OS targets x86-64 PCs booting from USB. Sticks are prepared with
-[Keeper Forge](https://github.com/contest-keeper/ck-forge), the server is
-[Keeper Hub](https://github.com/contest-keeper/ck-hub), and the shared types are in
+## How it fits
+
+```mermaid
+flowchart LR
+    Forge["Keeper Forge<br/>settings, image, write"] -->|writes the stick| Stick["USB stick<br/>Keeper OS + ck-agent"]
+    Stick -->|signed heartbeats and events| Hub["Keeper Hub"]
+    Judge["Judge<br/>Codeforces, vJudge"] -->|submissions| Hub
+    Forge -->|registers sticks| Hub
+```
+
+The Hub matches the judge's submissions to what the sticks report and flags the ones that did not
+come from a contest machine. Watching Kilonova is not built yet. The pieces are
+[Keeper Forge](https://github.com/contest-keeper/ck-forge) (prepares sticks),
+[Keeper Hub](https://github.com/contest-keeper/ck-hub) (the server) and the shared types in
 [ck-protocol](https://github.com/contest-keeper/ck-protocol).
 
 ## What is here
