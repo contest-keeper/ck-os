@@ -23,16 +23,14 @@ defaults:
 
 # One run at a time: all jobs update the same image index, which a second writer must not overwrite.
 concurrency:
-  group: keeper-os-image-${{ github.ref == 'refs/heads/develop' && 'develop' || 'production' }}
+  group: keeper-os-image-${{ inputs.tag != '' && 'production' || 'develop' }}
   cancel-in-progress: false
 
 jobs:
   image:
     name: image (${{ matrix.profile }})
-    if: >-
-      (github.ref == 'refs/heads/develop' &&
-        (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.tag != '')
+    # A release calls this from the develop push that merged the release PR, with the tag set.
+    if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
@@ -41,7 +39,7 @@ jobs:
         profile: [ubuntu, debian, mint]
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
-    environment: ${{ github.ref == 'refs/heads/develop' && 'develop' || 'production' }}
+    environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
     steps:
