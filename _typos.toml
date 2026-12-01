@@ -1,0 +1,7 @@
+# `chage` is the Linux command that sets password aging; it is not a misspelling of "change".
+[default.extend-words]
+chage = "chage"
+
+# release-please writes commit hashes into the changelog; typos reads parts of them ("2ba03c7") as words.
+[files]
+extend-exclude = ["CHANGELOG.md"]

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Site not allowed</title>
+<style type="text/css"><!--
+body { font-family: sans-serif; background: #f4f6f5; color: #1d2421; margin: 0; padding: 15vh 16px; text-align: center }
+h1 { font-size: 24px }
+p { font-size: 16px; overflow-wrap: anywhere }
+--></style>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<h1>This site is not allowed in this contest</h1>
+<p>%H</p>
+<p>Ask an organiser if you think the contest needs it.</p>
+</body>
+</html>

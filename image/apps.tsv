@@ -1,0 +1,10 @@
+# Optional apps an admin may add to the image with: tools/build-image --apps id,id
+# Columns (tab separated): id, label, apt packages (comma separated), licence.
+# Only free software that Ubuntu 24.04 (main or universe) ships as a deb belongs here, so the published
+# image may carry it (decision 14). A new row needs a licence check first (docs/licences.md).
+emacs	GNU Emacs	emacs-gtk	GPL-3.0-or-later
+neovim	Neovim	neovim	Apache-2.0
+kate	Kate	kate	LGPL-2.0-or-later
+gedit	gedit	gedit	GPL-2.0-or-later
+thonny	Thonny	thonny	MIT
+idle	Python IDLE	idle	PSF-2.0

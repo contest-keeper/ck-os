@@ -1,0 +1,493 @@
+#!/usr/bin/env bash
+# Boot a built image in QEMU and wait for the login prompt on the serial console.
+# Usage: tools/qemu-smoke IMAGE [MODE] [timeout-seconds]
+#   MODE: uefi | secureboot | bios | all (default all) | checks. "all" runs the three boot modes at once (one after
+#   another when CK_SMOKE_LOG is set) and exits non-zero if any of them fails.
+#   MODE layout | verity: for an image built with --read-only-root (layout) or --verity (verity, UEFI only). Boots UEFI, logs in as root and checks the memory layer over the
+#   read-only root and the state partition. Needs --debug-login.
+#   MODE signed | refused | tamper: for an image built with --verity and --uki-key (CK_UKI_CERT is its certificate, PEM).
+#     signed:  Secure Boot with the Microsoft keys and the certificate added to the firmware's db, as an organizer's MOK
+#              enrolment would do; must boot (shim, then the signed UKI), report "Secure boot enabled" and pass the
+#              verity checks of the verity mode.
+#     refused: Secure Boot without the certificate; must NOT reach the login prompt, because shim refuses the UKI.
+#     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
+#              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
+#              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
+#   MODE checks: boots UEFI, logs in as root on the serial console and checks the Keeper parts from inside
+#   (network lock, Squid, capture, allowlist, CA trust). Needs an image built with --debug-login, QEMU's
+#   user network and internet access (it fetches https://example.com through Squid). Linux only.
+# Needs qemu-system-x86_64 and OVMF (package ovmf). Acceleration: KVM when /dev/kvm is writable (Linux, CI),
+# WHPX on Windows (Git Bash with a Windows QEMU), else slow software emulation. Override with QEMU_ACCEL.
+# Secure Boot mode also checks that the kernel reports "Secure boot enabled", so a boot that quietly
+# skipped Secure Boot cannot pass.
+set -euo pipefail
+
+image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks] [timeout]}
+mode=${2:-all}
+timeout_s=${3:-240}
+
+if [[ $mode == all ]]; then
+  failed=0
+  if [[ -n ${CK_SMOKE_LOG:-} ]]; then
+    for m in uefi secureboot bios; do
+      "$0" "$image" "$m" "$timeout_s" || failed=1
+    done
+    exit "$failed"
+  fi
+  # Each mode uses snapshot=on and its own temporary files, so all three boot in parallel.
+  # Every temporary file of a mode is made in here, so one stopped before its own trap is set leaves nothing behind.
+  # /var/tmp is where QEMU puts its snapshot files too; Git Bash on Windows may not have it.
+  smoke_dir=$(mktemp -d -p "${TMPDIR:-/var/tmp}" 2>/dev/null || mktemp -d)
+  # On a signal each child stops its own QEMU from its own trap; wait for that before leaving.
+  trap 'kill $(jobs -p) 2>/dev/null || true; wait; rm -rf "$smoke_dir"' EXIT
+  pids=()
+  modes=(uefi secureboot bios)
+  for m in "${modes[@]}"; do
+    TMPDIR=$smoke_dir "$0" "$image" "$m" "$timeout_s" >"$smoke_dir/$m.log" 2>&1 &
+    pids+=($!)
+  done
+  for i in "${!modes[@]}"; do
+    m=${modes[$i]}
+    if ! wait "${pids[$i]}"; then failed=1; fi
+    cat "$smoke_dir/$m.log"
+  done
+  exit "$failed"
+fi
+
+ovmf_dir=${OVMF_DIR:-/usr/share/OVMF}
+qemu=${QEMU:-qemu-system-x86_64}
+
+accel=${QEMU_ACCEL:-}
+if [[ -z $accel ]]; then
+  case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*) accel=whpx ;;
+    *) if [[ -w /dev/kvm ]]; then accel=kvm; else accel=tcg; fi ;;
+  esac
+fi
+
+log=$(mktemp)
+vars=$(mktemp)
+usbdisk=$(mktemp)
+# CK_SMOKE_LOG=FILE keeps the whole serial log there, for looking at a failed run. CK_SMOKE_EXTRA='cmd' runs one more
+# command in the guest (checks mode), for looking into a failure.
+# QEMU is waited for, so none is still running when this script returns; timeout -k below bounds that wait.
+trap 'kill $(jobs -p) 2>/dev/null || true; wait; [[ -n ${CK_SMOKE_LOG:-} ]] && cp "$log" "$CK_SMOKE_LOG"; rm -f "$log" "$vars" "$usbdisk" "${tampered:-}" "$fifo.in" "$fifo.out"' EXIT
+
+# The tamper mode boots a copy whose first root block is overwritten, so verity must refuse it. The copy is sparse.
+tampered=
+if [[ $mode == tamper ]]; then
+  tampered=$(mktemp)
+  cp --sparse=always "$image" "$tampered"
+  root_start=$(sfdisk -d "$tampered" | sed -n 's/.*start= *\([0-9]*\),.*name="CKROOT".*/\1/p')
+  [[ -n $root_start ]] || {
+    echo "FAIL [tamper]: the image has no partition named CKROOT (built without --read-only-root?)" >&2
+    exit 1
+  }
+  # The 20th block of systemd's own program file, in the root's 4 KiB blocks (the partition starts on a block boundary).
+  victim=$(debugfs -R "bmap /usr/lib/systemd/systemd 20" "$tampered?offset=$((root_start * 512))" 2>/dev/null | tail -1)
+  [[ $victim =~ ^[0-9]+$ && $victim -gt 0 ]] || {
+    echo "FAIL [tamper]: could not find a block of /usr/lib/systemd/systemd in the root (got '$victim')" >&2
+    exit 1
+  }
+  head -c 4096 /dev/zero | tr '\0' '\377' | dd of="$tampered" bs=4096 seek=$((root_start * 512 / 4096 + victim)) conv=notrunc status=none
+  image=$tampered
+fi
+# snapshot=on keeps the image unchanged, so the same file can be booted again or flashed.
+args=(-m 3072 -smp 2 -display none -drive "file=$image,format=raw,snapshot=on" -no-reboot)
+serial=(-serial "file:$log")
+fifo=
+if [[ $mode == checks || $mode == layout || $mode == verity || $mode == signed ]]; then
+  # A pipe lets this script type into the guest's serial console as well as read it.
+  fifo=$(mktemp -u)
+  mkfifo "$fifo.in" "$fifo.out"
+  serial=(-serial "pipe:$fifo")
+  # A second disk on USB, for the check that other USB storage can be switched off.
+  truncate -s 8M "$usbdisk"
+  args+=(-device qemu-xhci -drive "if=none,id=ckusb,file=$usbdisk,format=raw" -device "usb-storage,drive=ckusb")
+  cat "$fifo.out" >"$log" &
+fi
+
+case $mode in
+  uefi | checks | layout | verity | tamper)
+    cp "$ovmf_dir/OVMF_VARS_4M.fd" "$vars"
+    args+=(-machine "q35,accel=$accel"
+      -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.fd"
+      -drive "if=pflash,format=raw,file=$vars")
+    ;;
+  signed | refused)
+    # The same Secure Boot firmware as secureboot mode. For signed, the image's certificate joins the firmware's db
+    # (shim also accepts what db accepts), which is what an enrolled MOK entry gives a laptop.
+    if [[ $mode == signed ]]; then
+      command -v virt-fw-vars >/dev/null || {
+        echo "FAIL [signed]: virt-fw-vars (package virt-firmware) is needed to enrol the certificate" >&2
+        exit 1
+      }
+      [[ -r ${CK_UKI_CERT:-} ]] || {
+        echo "FAIL [signed]: set CK_UKI_CERT to the PEM certificate the image's boot image was signed with" >&2
+        exit 1
+      }
+      virt-fw-vars --input "$ovmf_dir/OVMF_VARS_4M.ms.fd" --output "$vars" --add-db 6b8a1c10-0000-4c4b-8000-0000000000c1 "$CK_UKI_CERT"
+    else
+      cp "$ovmf_dir/OVMF_VARS_4M.ms.fd" "$vars"
+    fi
+    # shellcheck disable=SC2054 # the commas belong to the -machine option string
+    args+=(-machine "q35,accel=$accel,smm=on"
+      -global driver=cfi.pflash01,property=secure,value=on
+      -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.secboot.fd"
+      -drive "if=pflash,format=raw,file=$vars")
+    ;;
+  secureboot)
+    # OVMF_VARS_4M.ms.fd already holds the Microsoft keys with Secure Boot enabled; Canonical's shim is
+    # signed by the Microsoft UEFI CA. SMM must be on for the secure firmware.
+    cp "$ovmf_dir/OVMF_VARS_4M.ms.fd" "$vars"
+    # shellcheck disable=SC2054 # the commas belong to the -machine option string
+    args+=(-machine "q35,accel=$accel,smm=on"
+      -global driver=cfi.pflash01,property=secure,value=on
+      -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.secboot.fd"
+      -drive "if=pflash,format=raw,file=$vars")
+    ;;
+  bios)
+    # No pflash drives: QEMU uses SeaBIOS.
+    args+=(-machine "pc,accel=$accel")
+    ;;
+  *)
+    echo "unknown mode: $mode" >&2
+    exit 2
+    ;;
+esac
+
+timeout -k 10 "$timeout_s" "$qemu" "${args[@]}" "${serial[@]}" &
+pid=$!
+
+# Waits up to $2 seconds for the text $1 in the serial log; returns 1 if it never comes.
+wait_for() {
+  local _
+  for _ in $(seq 1 "$2"); do
+    grep -q "$1" "$log" && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# Runs the checks inside the guest. Each prints a marker line the test then looks for.
+run_checks() {
+  exec 3<>"$fifo.in"
+  local cr=$'\r' cmd
+  printf 'root%s' "$cr" >&3
+  wait_for 'root@' 60 || {
+    echo "FAIL [checks]: no root shell on the serial console (image built without --debug-login?)" >&2
+    return 1
+  }
+  local proxy='-x http://127.0.0.1:3128 --max-time 40 -s -o /dev/null'
+  # The guest shell expands the $(...) and the curl format, not this one.
+  # Compute marker suffixes so the echoed commands cannot match the markers they are meant to print.
+  # shellcheck disable=SC2016
+  local -a cmds=(
+    'echo CK1_$(systemctl is-active ck-netlock squid ck-capture ck-squid-ca | tr -s "\n" "_")'
+    'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_table'
+    'findmnt -nr -M /ck-config -o FSTYPE,VFS-OPTIONS | grep -qE "^vfat (.*,)?ro(,|$)" && echo CK39_ckconfig_$((2+3))'
+    'test "$(stat -c %u:%g:%a /ck-config)" = 0:0:700 && ! runuser -u contestant -- ls /ck-config >/dev/null 2>&1 && echo CK40_ckconfig_$((1+1))'
+    # systemctl on Noble quotes unit names containing backslashes and doubles the backslashes.
+    'mount_unit=$(systemd-escape --path --suffix=mount /ck-config); systemctl show -p After --value ck-config.service | tr " " "\n" | grep -Fxq -e "$mount_unit" -e "$(printf "\"%q\"" "$mount_unit")" && echo CK41_ckconfig_$((3+4))'
+    'runuser -u contestant -- notify-send --version >/dev/null && echo CK42_notify_$((3+5))'
+    'device=$(systemd-escape --path --suffix=device /dev/disk/by-partlabel/CKCONFIG); test "$(systemctl show -p JobRunningTimeoutUSec --value "$device")" = 30s && echo CK43_ckconfig_wait_$((3+6))'
+    # An unsigned settings file on CKCONFIG must be refused: exit 3, trust marker "rejected", nothing applied.
+    'r=/tmp/ck45; rm -rf $r; mkdir -p $r/ck-config $r/etc/ck; cp /etc/ck/config-public-keys $r/etc/ck/; echo "{}" >$r/ck-config/config.json; ck-agent apply-config --root $r >/dev/null 2>&1; rc=$?; echo CK45_unsigned_${rc}_$(cut -d" " -f1 $r/etc/ck/config.trust)_$(test -e $r/etc/hostname && echo applied || echo untouched)'
+    'echo .example.com >/etc/squid/acl_allowed_domains.txt; systemctl restart squid; sleep 3'
+    "curl $proxy -w 'CK3_%{http_code}\n' https://example.com/"
+    "curl $proxy -w 'CK4_%{http_code}\n' https://example.org/"
+    'systemctl stop ck-capture; sleep 1'
+    "curl $proxy -w 'CK5_%{http_code}\n' https://example.com/"
+    'systemctl start ck-capture; sleep 2'
+    "echo CK7_\$(seq 40 | xargs -P 20 -I{} curl $proxy -w '%{http_code}\n' https://example.com/ | sort | uniq -c | tr -s ' \n' '_')"
+    "curl $proxy -w 'CK6_%{http_code}\n' https://example.com/"
+    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x xfce4-session | wc -l)_session'
+    'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
+    'dpkg -s udisks2 >/dev/null 2>&1 && u=installed || u=absent; test -f /etc/polkit-1/rules.d/55-ck-udisks.rules && r=rule || r=norule; echo CK47_udisks_${u}_$r'
+    'echo CK48_thunderbolt_$(modprobe -n -v thunderbolt 2>&1 | grep -c "/bin/false")'
+    'echo CK49_homes_$(stat -c %a /home/contestant /home/ckadmin | tr -s "
+" "_")$(runuser -u contestant -- ls /home/ckadmin >/dev/null 2>&1 && echo readable || echo denied)'
+    'rm -f /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; a=$?; ck-reset-allow >/dev/null; PAM_USER=ckreset ck-screen pam; b=$?; touch -d "90 seconds ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; d=$?; touch -d "5 minutes ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; c=$?; rm -f /run/ck-reset-allowed; echo CK50_resetlogin_${a}_${b}_${d}_$c'
+    'echo CK51_lockdown_$(grep -c lockdown=integrity /proc/cmdline)_$(grep -o "\[[a-z]*\]" /sys/kernel/security/lockdown | tr -d "[]")'
+    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; echo CK52_rootnet_${r}_slices_$(for u in squid NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -cx cknet.slice)'
+    'echo CK53_hardened_$(for u in ck-uplink ck-config ck-recording-upload; do systemctl show -p LockPersonality -p RestrictNamespaces -p SystemCallArchitectures --value $u.service | grep -cE "yes|native"; done | tr "
+" "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service | grep -c failed)'
+    'echo CK54_mounts_$(findmnt -no OPTIONS /tmp | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /home | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /tmp | grep -c noexec)_$(findmnt -no OPTIONS /var/tmp | grep nosuid | grep -c nodev)'
+    'echo "ACTION==\"add\", SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_interface\", ATTR{bInterfaceClass}==\"06|08\", ATTR{authorized}=\"0\"" >/etc/udev/rules.d/60-ck-smoke-usb.rules; udevadm control --reload; udevadm trigger --subsystem-match=usb --action=add; udevadm settle; n=0; a=; for i in /sys/bus/usb/devices/*:*; do [ "$(cat $i/bInterfaceClass 2>/dev/null)" = 08 ] && n=$((n+1)) && a="$a$(cat $i/authorized)"; done; rm -f /etc/udev/rules.d/60-ck-smoke-usb.rules; echo CK59_usbstorage_${n}_${a}'
+    'test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -q systray /etc/xdg/xfce4/panel/default.xml && echo CK10_network_menu_ok'
+    'id -nG contestant | tr " " "
+" | grep -xqE "sudo|adm|lpadmin|root" && echo CK11_bad_groups || echo CK11_groups_ok'
+    'su -s /bin/sh contestant -c "sudo -n true" >/dev/null 2>&1; echo CK12_sudo_$?'
+    'timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; echo CK13_firefox_$?'
+    'echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_firefox'
+    'dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_mozilla_deb_no_snap'
+    'su - contestant -c "ck-toolchains --run"; echo CK16_exit_$?'
+    'for c in codium codeblocks geany clangd; do command -v $c >/dev/null || echo missing_$c; done; echo CK17_ms_repo_files_$(ls /etc/apt/sources.list.d/ | grep -ciE "vscode|microsoft"); test -f /usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd/package.json && echo CK19_clangd_$((3+4)); grep -q chat.disableAIFeatures /home/contestant/.config/VSCodium/User/settings.json && echo CK20_ai_$((1+1)); dpkg -l code 2>/dev/null | grep -c ^ii | sed s/^/CK21_msvscode_/'
+    '. /etc/os-release; echo CK22_name_${ID}_$((1+1)); grep -ciE "^(menuentry|submenu).*ubuntu" /boot/grub/grub.cfg | sed s/^/CK23_grub_ubuntu_/; dpkg -l "*xubuntu-artwork*" "ubuntu-mono" "xubuntu-wallpapers" "plymouth-theme-*ubuntu*" 2>/dev/null | grep -c ^ii | sed s/^/CK24_brandpkgs_/; test -s /usr/share/doc/keeper-os/SOURCE-OFFER.txt && echo CK25_offer_$((2+3))'
+    'echo CK26_networkd_$(systemctl is-enabled systemd-networkd 2>&1)_$(systemctl is-active systemd-networkd 2>&1)_nm_$(systemctl is-active NetworkManager)'
+    'echo CK27_terms_$(command -v gnome-terminal xfce4-terminal | wc -l)_xterm_$(command -v xterm | wc -l)'
+    'u=$(id -u contestant); q() { runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query "$@"; }; echo CK28_shortcuts_terminal_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -ci terminal)_alttab_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -c "default/.Alt.Tab")'
+    'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)'
+    'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/firefox.desktop)'
+    'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
+    'cmp -s /etc/xdg/menus/xfce-applications.menu /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu; echo CK60_menu_in_etc_xdg_$?'
+    'runuser -u contestant -- systemctl start ck-refresh-connection.service >/dev/null 2>&1; echo CK32_refreshunit_$?'
+    'runuser -u contestant -- systemctl --no-ask-password restart squid.service >/dev/null 2>&1; echo CK33_squidrestart_$?'
+    'runuser -u contestant -- ck-refresh-connection --no-gui; echo CK34_refresh_$?'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
+    ${CK_SMOKE_EXTRA:+"$CK_SMOKE_EXTRA"}
+    'echo CK18_java_store_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -ci ck-squid-ca)'
+    'journalctl -u ck-squid-ca -u squid -u ck-capture --no-pager | grep -v "squid\[" | tail -12'
+    'ls -l /etc/resolv.conf; cat /run/systemd/resolve/resolv.conf; nmcli -t device; ip -br addr; systemctl is-active NetworkManager systemd-resolved'
+    'runuser -u ckreset -- sleep 40 & sleep 1; pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u ckreset -o -x sleep) >/dev/null 2>&1; echo CK35_resetlogin_$?'
+    'pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK36_contestantreset_$?'
+    'uid0=$(id -u contestant); touch /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant; systemctl start ck-team-reset.service; echo CK37_reset_$?'
+    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK38_after_$(ls /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant 2>/dev/null | wc -l)_junk_launchers_$(ls /home/contestant/Desktop | wc -l)_session_$(pgrep -u contestant -c -x xfce4-session)_uid_$([ "$(id -u contestant)" = "$uid0" ] && echo same)'
+    'echo CK55_ca_$(openssl x509 -checkend 6048000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)_$(openssl x509 -checkend 4320000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)'
+    'for i in $(seq 90); do [ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && break; sleep 2; done; echo CK58_renew_timer_$(systemctl is-enabled ck-squid-ca-renew.timer)_ran_$([ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && echo 1 || echo 0)'
+    'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=old-ca -out $f/ca.crt && /usr/local/sbin/ck-squid-ca >/dev/null 2>&1; new=$(openssl x509 -in $f/ca.crt -noout -subject); fp=$(openssl x509 -in $f/ca.crt -noout -fingerprint -sha256 | cut -d= -f2); echo CK56_regen_$([ "$new" != "$old" ] && echo changed)_$(openssl x509 -checkend 4320000 -noout -in $f/ca.crt >/dev/null; echo $?)_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "$fp")_$(cmp -s $f/ca.crt /usr/local/share/ca-certificates/ck-squid-ca.crt && echo trusted)'
+    'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
+    'echo CK_$((1+1))_DONE'
+  )
+  for cmd in "${cmds[@]}"; do printf '%s%s' "$cmd" "$cr" >&3; done
+  wait_for 'CK_2_DONE' 600 || {
+    echo "FAIL [checks]: the guest did not finish the checks" >&2
+    return 1
+  }
+  local failed=0
+  expect() { # expect MARKER DESCRIPTION
+    if grep -q "$1" "$log"; then echo "ok   $2"; else
+      echo "FAIL $2 (wanted $1)" >&2
+      failed=1
+    fi
+  }
+  expect 'CK1_active_active_active_active_' 'ck-netlock, squid, ck-capture and ck-squid-ca are active'
+  expect 'CK2_netlock_table' 'the network lock table is loaded'
+  expect 'CK39_ckconfig_5' 'CKCONFIG is mounted read-only at /ck-config'
+  expect 'CK40_ckconfig_2' 'only root can read the CKCONFIG partition'
+  expect 'CK41_ckconfig_7' 'ck-config is ordered after the CKCONFIG mount'
+  expect 'CK42_notify_8' 'the contestant session can launch notify-send for Hub messages'
+  expect 'CK43_ckconfig_wait_9' 'CKCONFIG has 30 seconds to become available on slow media'
+  expect 'CK45_unsigned_3_rejected_untouched' 'the stick refuses a settings file the Hub did not sign'
+  expect 'CK3_200' 'an allowed site works through Squid (CA trusted, capture up)'
+  if grep -q 'CK4_200' "$log"; then
+    echo "FAIL a site that is not allowed was reachable" >&2
+    failed=1
+  else echo "ok   a site that is not allowed is refused"; fi
+  # Capture down: fail closed (decision 4), so the allowed site must not answer 200.
+  if grep -q 'CK5_200' "$log"; then
+    echo "FAIL the allowed site passed unobserved with ck-capture stopped" >&2
+    failed=1
+  else echo "ok   the allowed site is refused while ck-capture is stopped"; fi
+  expect 'CK6_200' 'the allowed site works again once ck-capture is back'
+  expect 'CK7__40_200_' '40 parallel requests (20 at a time) to the allowed site all succeed'
+  expect 'CK8_1_session' 'the contestant is logged in on the desktop by itself (autologin)'
+  # Contestants need Wi-Fi (decision of 2026-11-20): the standard network menu is in the panel and
+  # polkit lets the contestant's session switch Wi-Fi on and off.
+  expect 'CK9_wifi_switch_0' 'polkit lets the contestant switch Wi-Fi on and off'
+  expect 'CK46_nmedit_1_1_1' 'polkit does not let the contestant add or change a network connection or its DNS'
+  expect 'CK47_udisks_absent_rule' 'udisks2 is not installed (nothing mounts disks for the contestant) and its polkit deny rule is in place'
+  expect 'CK48_thunderbolt_1' 'the Thunderbolt driver cannot be loaded'
+  expect 'CK49_homes_750_750_denied' 'home folders are 0750 and the contestant cannot read the admin home'
+  expect 'CK50_resetlogin_1_0_0_1' 'the reset login is refused unless the organizer allowed it with ck-reset-allow, and only for two minutes'
+  expect 'CK51_lockdown_1_integrity' 'the kernel runs with lockdown=integrity'
+  expect 'CK52_rootnet_124_slices_4' 'a root shell outside the network slice has no network, and Squid, NetworkManager, the clock and the agent uplink are in that slice'
+  expect 'CK53_hardened_3_3_3_failed_0' 'ck-uplink, ck-config and ck-recording-upload run with the native-only syscall architecture, no personality changes and no namespaces, and none has failed'
+  expect 'CK54_mounts_1_1_0_1' '/tmp, /home and /var/tmp are mounted nosuid and nodev, and /tmp is not noexec'
+  expect 'CK59_usbstorage_1_0' 'a USB mass-storage interface is switched off by the rule the agent writes for block_usb_storage'
+  expect 'CK10_network_menu_ok' 'the network menu is installed, starts with the desktop and the panel has a notification area'
+  expect 'CK11_groups_ok' 'the contestant is in none of sudo, adm, lpadmin, root'
+  expect 'CK13_firefox_0' 'Firefox starts as the contestant (headless)'
+  expect 'CK14_ca_1_in_firefox' 'Firefox trusts this stick'"'"'s own Squid CA (policy installed it)'
+  expect 'CK15_mozilla_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+  expect 'CK16_exit_0' 'every contest language compiles and runs a program as the contestant'
+  local language
+  for language in c cpp java python3 kotlin; do
+    if grep -q "ck-toolchain ok $language " "$log"; then echo "ok   $(grep -m1 "ck-toolchain ok $language " "$log" | tr -d '\r')"; else
+      echo "FAIL language $language" >&2
+      failed=1
+    fi
+  done
+  if grep -q '^missing_' "$log"; then
+    echo "FAIL an IDE is missing: $(grep -o '^missing_[a-z]*' "$log" | tr '\n' ' ')" >&2
+    failed=1
+  else echo 'ok   VSCodium, Code::Blocks, Geany and clangd are installed'; fi
+  expect 'CK17_ms_repo_files_0' 'no Microsoft apt repository is configured'
+  expect 'CK19_clangd_7' 'the clangd extension is preinstalled in VSCodium'
+  expect 'CK20_ai_2' 'the VSCodium AI assistant is disabled in the default settings'
+  expect 'CK21_msvscode_0' 'Microsoft VS Code (package code) is not installed'
+  expect 'CK22_name_keeper-os_2' 'the system names itself Keeper OS (os-release)'
+  expect 'CK23_grub_ubuntu_0' 'no GRUB menu entry says Ubuntu'
+  expect 'CK24_brandpkgs_0' 'the Ubuntu and Xubuntu artwork and boot-theme packages are gone'
+  expect 'CK25_offer_5' 'SOURCE-OFFER.txt is in /usr/share/doc/keeper-os'
+  expect 'CK26_networkd_masked_inactive_nm_active' 'systemd-networkd is masked and NetworkManager is the one network manager'
+  expect 'CK27_terms_0_xterm_1' 'no terminal program except xterm (kept for the IDEs'"'"' Run)'
+  expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
+  expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
+  expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (four programs and Refresh Connection)'
+  expect 'CK31_menu_4_panel_1' 'the application menu lists four programs and the panel is running'
+  expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
+  expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
+  expect 'CK33_squidrestart_1' 'the contestant still cannot restart Squid itself'
+  expect 'CK34_refresh_0' 'Refresh Connection restarts Squid and every allowed site answers through it'
+  expect 'CK44_power_0_reboot_0_firmware_1_suspend_1' 'the contestant can shut down and restart, but not reboot into firmware setup or suspend'
+  expect 'ck-refresh ok example.com' 'Refresh Connection reports the allowed site as reachable'
+  expect 'CK35_resetlogin_0' 'polkit lets the reset login start the reset unit'
+  if grep -qE 'CK36_contestantreset_[1-3]' "$log"; then echo "ok   polkit does not let the contestant start the reset unit"; else
+    echo "FAIL the contestant may start the reset unit" >&2
+    failed=1
+  fi
+  expect 'CK37_reset_0' 'the reset unit runs to the end'
+  expect 'CK38_after_0_junk_launchers_5_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the five launchers, the same uid, and the desktop session came back by itself'
+  expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
+  expect 'CK56_regen_changed_0_1_trusted' 'a CA that is about to expire is replaced at boot, trusted by the system and in the Java store'
+  expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
+  expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
+  expect 'CK18_java_store_1' 'the Java certificate store was made at first boot and holds the stick'"'"'s CA'
+  expect 'CK12_sudo_1' 'sudo does not work for the contestant'
+  return "$failed"
+}
+
+# Layout of a --read-only-root image, seen from inside: the root is an overlay whose lower layer is the read-only
+# root partition and whose upper layer is memory, /var and /home come from the state partition, and a write to the
+# system is possible (so the programs that write to /etc and /usr still work) but is not on the disk.
+run_layout() {
+  exec 3<>"$fifo.in"
+  local cr=$'\r' cmd
+  printf 'root%s' "$cr" >&3
+  wait_for 'root@' 60 || {
+    echo "FAIL [layout]: no root shell on the serial console (image built without --debug-login?)" >&2
+    return 1
+  }
+  # shellcheck disable=SC2016
+  local -a cmds=(
+    'echo L1_root_$(findmnt -no FSTYPE /)_lower_$(findmnt -no OPTIONS /media/ck-ro | cut -d, -f1)_$(findmnt -no LABEL /media/ck-ro 2>/dev/null || lsblk -no LABEL $(findmnt -no SOURCE /media/ck-ro))'
+    'echo L2_memory_$(findmnt -no FSTYPE /media/ck-rw)_state_$(findmnt -no FSTYPE,OPTIONS /state | cut -d, -f1 | tr " " _)'
+    'echo L3_var_$(findmnt -no LABEL,FSROOT /var | tr " " :)_home_$(findmnt -no LABEL,FSROOT /home | tr " " :)'
+    'touch /usr/ck-layout-probe && echo L4_write_ok_$(test -e /media/ck-ro/usr/ck-layout-probe && echo ON_DISK || echo not_on_disk)'
+    'echo L5_state_$(df --output=size -B1M /state | tail -1 | tr -d " ")_mb_fstab_root_$(grep -c " / " /etc/fstab)'
+    # What a failed run needs to be understood: the kernel command line, what the initramfs holds, what the kernel said.
+    'cat /proc/cmdline; lsinitramfs /boot/initrd.img-$(uname -r) | grep -E "ck-|overlay|verity"; dmesg | grep -iE "overlay|verity|ck-" | tail -8; findmnt -rno TARGET,FSTYPE,SOURCE / /media/ck-ro'
+    'echo L_$((1+1))_DONE'
+  )
+  if [[ $mode == verity || $mode == signed ]]; then
+    # The root partition is a dm-verity device with the hash tree on CKVERITY, and the kernel was given the root hash.
+    # shellcheck disable=SC2016
+    cmds=(
+      'echo L6_verity_$(veritysetup status ckroot | awk "\$1==\"type:\" {print \$2}")_$(veritysetup status ckroot | awk "\$1==\"status:\" {print \$2}")_source_$(findmnt -no SOURCE /media/ck-ro)'
+      'echo L7_hashdev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/hash device:/ {print \$3}"))_hashlen_$(grep -o "ck.roothash=[0-9a-f]*" /proc/cmdline | cut -d= -f2 | tr -d "[:space:]" | wc -c)'
+      "${cmds[@]}"
+    )
+  fi
+  for cmd in "${cmds[@]}"; do printf '%s%s' "$cmd" "$cr" >&3; done
+  wait_for 'L_2_DONE' 120 || {
+    echo "FAIL [layout]: the guest did not finish the checks" >&2
+    return 1
+  }
+  local failed=0
+  expect() { # expect MARKER DESCRIPTION
+    if grep -q "$1" "$log"; then echo "ok   $2"; else
+      echo "FAIL $2 (wanted $1)" >&2
+      failed=1
+    fi
+  }
+  expect 'L1_root_overlay_lower_ro_CKROOT' 'the root is an overlay over the CKROOT partition, mounted read-only'
+  expect 'L2_memory_tmpfs_state_ext4' 'the memory layer is a tmpfs and CKSTATE is ext4'
+  expect 'L3_var_CKSTATE:/var_home_CKSTATE:/home' '/var and /home come from the state partition'
+  expect 'L4_write_ok_not_on_disk' 'a write to the system works and does not reach the root partition'
+  expect 'L5_state_[0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
+  if [[ $mode == verity || $mode == signed ]]; then
+    expect 'L6_verity_VERITY_verified_source_/dev/mapper/ckroot' 'the root is a dm-verity device whose blocks verified'
+    expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
+  fi
+  return "$failed"
+}
+
+started=$SECONDS
+died=0
+for _ in $(seq 1 "$timeout_s"); do
+  # These two must never reach a login prompt; the loop below waits the whole time to be sure.
+  # The initramfs shell (panic() without panic=) would be a root shell on a failed check: never acceptable.
+  if [[ $mode == refused || $mode == tamper || $mode == verity || $mode == signed ]] && grep -qF '(initramfs)' "$log"; then
+    echo "FAIL [$mode]: the initramfs opened a shell (the kernel command line has no panic= policy); last console lines:" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  if [[ $mode == refused || $mode == tamper ]] && grep -q 'login:' "$log"; then
+    echo "FAIL [$mode]: the login prompt was reached, but this boot must be refused" >&2
+    exit 1
+  fi
+  if [[ $mode == layout || $mode == verity || $mode == signed ]] && grep -q 'login:' "$log"; then
+    rc=0
+    run_layout || rc=1
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [[ $rc -eq 0 ]]; then
+      if [[ $mode == signed ]] && ! grep -qi 'secure boot enabled' "$log"; then
+        echo "FAIL [signed]: the checks passed but the kernel did not report Secure Boot enabled" >&2
+        exit 1
+      fi
+      echo "PASS [$mode, $accel]"
+      exit 0
+    fi
+    echo "FAIL [$mode, $accel]; last console lines:" >&2
+    tail -40 "$log" >&2
+    exit 1
+  fi
+  if [[ $mode == checks ]] && grep -q 'login:' "$log"; then
+    rc=0
+    run_checks || rc=1
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [[ $rc -eq 0 ]]; then
+      echo "PASS [checks, $accel]"
+      exit 0
+    fi
+    echo "FAIL [checks, $accel]; last console lines:" >&2
+    tail -70 "$log" >&2
+    exit 1
+  fi
+  if grep -q 'login:' "$log"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [[ $mode == secureboot ]] && ! grep -qi 'secure boot enabled' "$log"; then
+      echo "FAIL [$mode]: login reached but the kernel did not report Secure Boot enabled" >&2
+      exit 1
+    fi
+    echo "PASS [$mode, $accel]: login prompt reached"
+    exit 0
+  fi
+  if ! kill -0 "$pid" 2>/dev/null; then
+    # QEMU stopping by itself well before its time is up is a failure, also for a boot that must be refused.
+    [[ $mode == refused ]] && ((SECONDS - started < timeout_s - 5)) && died=1
+    break
+  fi
+  sleep 1
+done
+kill "$pid" 2>/dev/null || true
+if [[ $mode == refused || $mode == tamper ]]; then
+  if [[ $died -eq 1 ]]; then
+    echo "FAIL [$mode]: QEMU stopped by itself; last console lines:" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  # shim refuses the image before the kernel starts, so nothing of the kernel may be in the log.
+  if [[ $mode == refused ]] && grep -q 'Linux version' "$log"; then
+    echo "FAIL [refused]: the kernel started, so the signed image was not refused; last console lines:" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
+  # No login in the whole time is the wanted result. A tampered root must also say why (verity or the failed mount),
+  # or the test would pass on a machine that never started.
+  if [[ $mode == tamper ]] && ! grep -qiE 'data block [0-9]+ is corrupted|verity.*corrupt|Attempted to kill init|I/O error' "$log"; then
+    echo "FAIL [tamper]: no login, but the log does not show the verity failure; last console lines:" >&2
+    tail -30 "$log" >&2
+    exit 1
+  fi
+  echo "PASS [$mode, $accel]: no login prompt within ${timeout_s}s, as wanted"
+  exit 0
+fi
+echo "FAIL [$mode, $accel]: no login prompt within ${timeout_s}s; last console lines:" >&2
+tail -20 "$log" >&2
+exit 1

@@ -1,0 +1,4 @@
+# Files removed from the image. One absolute path per line; '#' starts a comment.
+
+# D-Bus alias of the masked ModemManager service
+/etc/systemd/system/dbus-org.freedesktop.ModemManager1.service

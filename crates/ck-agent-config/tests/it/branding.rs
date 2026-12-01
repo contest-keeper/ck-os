@@ -1,0 +1,303 @@
+use std::fs;
+
+use ck_agent_config::{Error, Root, apply_basics, apply_branding, load};
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// The image's own policies, shortened but with the parts that must survive.
+const IMAGE_POLICIES: &str = r#"{
+  "policies": {
+    "Bookmarks": [{"Placement": "toolbar", "Title": "Judge", "URL": "https://image.example/"}],
+    "Certificates": {"ImportEnterpriseRoots": true, "Install": ["/etc/squid/squidCA.crt"]},
+    "DisableTelemetry": true,
+    "Homepage": {"Locked": true, "StartPage": "homepage", "URL": "file:///htmlfile/documentHtml/index.html"}
+  }
+}"#;
+
+const IMAGE_HOSTS: &str =
+    "127.0.0.1 localhost\n127.0.1.1 ubuntu\n\n::1 ip6-localhost ip6-loopback\n";
+
+fn settings(branding: &str) -> String {
+    format!(
+        r#"{{
+    "schema": 1,
+    "stick_id": "03c9f556",
+    "created_at": "2026-11-10T15:22",
+    "token": "the-secret",
+    "machine_number": 7,
+    "team": "Team A",
+    "site": "Lab 1",
+    "branding": {branding}
+}}"#
+    )
+}
+
+fn stick(settings: &str) -> (TempDir, Root) {
+    let dir = TempDir::new().expect("temp dir");
+    let root = Root::new(dir.path());
+    for (path, content) in [
+        ("ck-config/config.json", settings),
+        ("etc/hostname", "ubuntu\n"),
+        ("etc/hosts", IMAGE_HOSTS),
+        ("usr/lib/firefox/distribution/policies.json", IMAGE_POLICIES),
+    ] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+        fs::write(file, content).expect(path);
+    }
+    (dir, root)
+}
+
+fn apply(root: &Root) -> Result<(), Error> {
+    let loaded = load(root).expect("valid settings");
+    apply_basics(root, &loaded)?;
+    apply_branding(root, &loaded)
+}
+
+fn read(dir: &TempDir, path: &str) -> String {
+    fs::read_to_string(dir.path().join(path)).expect(path)
+}
+
+fn policies(dir: &TempDir) -> Value {
+    serde_json::from_str(&read(dir, "usr/lib/firefox/distribution/policies.json")).expect("json")
+}
+
+#[test]
+fn names_the_computer_from_the_pattern_team_site_and_number() {
+    let (dir, root) = stick(&settings(
+        r#"{"computer_name_pattern": "{site}-{team}-{n}"}"#,
+    ));
+    apply(&root).expect("apply");
+
+    assert_eq!(read(&dir, "etc/hostname"), "lab-1-team-a-7\n");
+    assert_eq!(
+        read(&dir, "etc/hosts"),
+        "127.0.0.1 localhost\n127.0.1.1 lab-1-team-a-7\n\n::1 ip6-localhost ip6-loopback\n"
+    );
+}
+
+#[test]
+fn a_stick_without_a_number_counts_as_machine_1() {
+    let text = settings("{}").replace("\"machine_number\": 7,", "");
+    let (dir, root) = stick(&text);
+    apply(&root).expect("apply");
+    assert_eq!(read(&dir, "etc/hostname"), "team-a-1\n");
+}
+
+#[test]
+fn copies_the_wallpaper_from_the_stick_and_takes_it_away_when_none_is_chosen() {
+    let (dir, root) = stick(&settings(r#"{"wallpaper": "wall.png"}"#));
+    fs::write(
+        dir.path().join("ck-config/wall.png"),
+        b"\x89PNG\r\n\x1a\npicture",
+    )
+    .expect("wallpaper");
+    apply(&root).expect("apply");
+    assert_eq!(
+        fs::read(dir.path().join("etc/ck/team-wallpaper.png")).expect("copied"),
+        b"\x89PNG\r\n\x1a\npicture"
+    );
+
+    // The same stick is configured again with no wallpaper: the image's own shows again.
+    fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("new settings");
+    apply(&root).expect("apply again");
+    assert!(!dir.path().join("etc/ck/team-wallpaper.png").exists());
+}
+
+#[test]
+fn the_settings_file_is_never_copied_out_as_the_wallpaper() {
+    // The settings file holds the stick's secret and the wallpaper is readable by everyone.
+    let (dir, root) = stick(&settings(r#"{"wallpaper": "config.json"}"#));
+    apply(&root).expect("apply");
+    assert!(!dir.path().join("etc/ck/team-wallpaper.png").exists());
+    assert_eq!(read(&dir, "etc/hostname"), "team-a-7\n");
+}
+
+#[test]
+fn an_alias_of_the_settings_file_is_not_a_picture() {
+    // FAT short names reach the settings file under another name.
+    let (dir, root) = stick(&settings(r#"{"wallpaper": "CONFIG~1.JSO"}"#));
+    let json = fs::read(dir.path().join("ck-config/config.json")).expect("settings");
+    fs::write(dir.path().join("ck-config/CONFIG~1.JSO"), json).expect("alias");
+    apply(&root).expect("apply");
+    assert!(!dir.path().join("etc/ck/team-wallpaper.png").exists());
+}
+
+#[test]
+fn a_missing_wallpaper_file_does_not_stop_the_other_settings() {
+    let (dir, root) = stick(&settings(r#"{"wallpaper": "gone.png"}"#));
+    fs::create_dir_all(dir.path().join("etc/ck")).expect("folder");
+    fs::write(dir.path().join("etc/ck/team-wallpaper.png"), b"earlier").expect("earlier");
+    apply(&root).expect("apply");
+    assert_eq!(read(&dir, "etc/hostname"), "team-a-7\n");
+    assert_eq!(read(&dir, "etc/ck/team-wallpaper.png"), "earlier");
+}
+
+#[test]
+fn sets_bookmarks_and_home_page_and_keeps_the_rest_of_the_firefox_policies() {
+    let branding = r#"{
+        "bookmarks": [{"title": "Judge", "url": "https://judge.example/c/1"},
+                      {"title": "Docs", "url": "https://docs.example/"}],
+        "home_page": "https://judge.example/"
+    }"#;
+    let (dir, root) = stick(&settings(branding));
+    apply(&root).expect("apply");
+
+    let json = policies(&dir);
+    let policies = &json["policies"];
+    let titles: Vec<&str> = policies["Bookmarks"]
+        .as_array()
+        .expect("bookmarks")
+        .iter()
+        .map(|b| b["Title"].as_str().expect("title"))
+        .collect();
+    assert_eq!(titles, ["Judge", "Docs"]);
+    assert_eq!(policies["Bookmarks"][0]["URL"], "https://judge.example/c/1");
+    assert_eq!(policies["Bookmarks"][0]["Placement"], "toolbar");
+    assert_eq!(policies["Homepage"]["URL"], "https://judge.example/");
+    assert_eq!(policies["Homepage"]["Locked"], true);
+    // What the admin did not touch, such as the proxy certificate, is still there.
+    assert_eq!(
+        policies["Certificates"]["Install"][0],
+        "/etc/squid/squidCA.crt"
+    );
+    assert_eq!(policies["DisableTelemetry"], true);
+}
+
+#[test]
+fn empty_bookmarks_and_no_home_page_leave_the_image_policies_untouched() {
+    let (dir, root) = stick(&settings("{}"));
+    apply(&root).expect("apply");
+    assert_eq!(
+        read(&dir, "usr/lib/firefox/distribution/policies.json"),
+        IMAGE_POLICIES
+    );
+}
+
+#[test]
+fn applying_twice_gives_the_same_result() {
+    let branding = r#"{"bookmarks": [{"title": "Judge", "url": "https://judge.example/"}],
+                       "home_page": "https://judge.example/"}"#;
+    let (dir, root) = stick(&settings(branding));
+    apply(&root).expect("first");
+    let first = (
+        read(&dir, "etc/hosts"),
+        read(&dir, "usr/lib/firefox/distribution/policies.json"),
+    );
+    apply(&root).expect("second");
+    assert_eq!(
+        first,
+        (
+            read(&dir, "etc/hosts"),
+            read(&dir, "usr/lib/firefox/distribution/policies.json")
+        )
+    );
+}
+
+#[test]
+fn a_broken_policies_file_is_reported_and_left_as_it_is() {
+    let branding = r#"{"home_page": "https://judge.example/"}"#;
+    let (dir, root) = stick(&settings(branding));
+    let file = dir
+        .path()
+        .join("usr/lib/firefox/distribution/policies.json");
+    fs::write(&file, "{ not json").expect("broken");
+    assert!(matches!(apply(&root), Err(Error::PoliciesUnreadable(_))));
+    assert_eq!(fs::read_to_string(file).expect("read"), "{ not json");
+}
+
+#[test]
+fn writes_the_welcome_text_and_title_and_takes_them_away_when_none_is_chosen() {
+    let branding = r#"{"display_name": "Spring Contest 2026\nsecond line", "welcome_text": "  Good luck!\nNo outside help.  "}"#;
+    let (dir, root) = stick(&settings(branding));
+    apply(&root).expect("apply");
+    assert_eq!(
+        read(&dir, "etc/ck/welcome.txt"),
+        "Good luck!\nNo outside help.\n"
+    );
+    assert_eq!(read(&dir, "etc/ck/welcome-title"), "Spring Contest 2026\n");
+
+    // The same stick is configured again with no text: the window must not show the old one.
+    fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("new settings");
+    apply(&root).expect("apply again");
+    assert!(!dir.path().join("etc/ck/welcome.txt").exists());
+    assert!(!dir.path().join("etc/ck/welcome-title").exists());
+}
+
+#[test]
+fn the_title_is_welcome_without_a_display_name_and_a_huge_text_is_not_used() {
+    let (dir, root) = stick(&settings(r#"{"welcome_text": "Hello"}"#));
+    apply(&root).expect("apply");
+    assert_eq!(read(&dir, "etc/ck/welcome-title"), "Welcome\n");
+
+    let huge = "x".repeat(20_000);
+    let (dir, root) = stick(&settings(&format!(r#"{{"welcome_text": "{huge}"}}"#)));
+    apply(&root).expect("apply");
+    assert!(!dir.path().join("etc/ck/welcome.txt").exists());
+    assert_eq!(
+        read(&dir, "etc/hostname"),
+        "team-a-7\n",
+        "the rest is still applied"
+    );
+}
+
+#[test]
+fn bookmarks_and_home_page_taken_out_of_the_settings_go_back_to_the_images() {
+    let chosen = r#"{
+        "bookmarks": [{"title": "Docs", "url": "https://docs.example/"}],
+        "home_page": "https://judge.example/"
+    }"#;
+    let (dir, root) = stick(&settings(chosen));
+    apply(&root).expect("apply with bookmarks");
+    assert_eq!(
+        policies(&dir)["policies"]["Homepage"]["URL"],
+        "https://judge.example/"
+    );
+
+    // Only the home page is taken away: the image's bookmarks come back, the new home page stays.
+    let only_home = r#"{"home_page": "https://other.example/"}"#;
+    fs::write(
+        dir.path().join("ck-config/config.json"),
+        settings(only_home),
+    )
+    .expect("settings");
+    apply(&root).expect("apply with a home page only");
+    let json = policies(&dir);
+    assert_eq!(json["policies"]["Bookmarks"][0]["Title"], "Judge");
+    assert_eq!(
+        json["policies"]["Homepage"]["URL"],
+        "https://other.example/"
+    );
+
+    // Nothing chosen any more: the image's own policies are back.
+    fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("settings");
+    apply(&root).expect("apply with nothing");
+    assert_eq!(
+        policies(&dir),
+        serde_json::from_str::<Value>(IMAGE_POLICIES).expect("image")
+    );
+}
+
+#[test]
+fn damaged_firefox_policies_are_not_kept_as_the_images_baseline() {
+    let chosen = r#"{"home_page": "https://judge.example/"}"#;
+    let (dir, root) = stick(&settings(chosen));
+    let live = dir
+        .path()
+        .join("usr/lib/firefox/distribution/policies.json");
+    fs::write(&live, "{ not json").expect("damage");
+    assert!(apply(&root).is_err());
+    assert!(
+        !dir.path()
+            .join("usr/lib/firefox/distribution/policies.json.ck-image")
+            .exists()
+    );
+
+    // Once the file is repaired the next boot works from it.
+    fs::write(&live, IMAGE_POLICIES).expect("repair");
+    apply(&root).expect("apply after the repair");
+    assert_eq!(
+        policies(&dir)["policies"]["Homepage"]["URL"],
+        "https://judge.example/"
+    );
+}
