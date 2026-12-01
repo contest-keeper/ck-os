@@ -67,7 +67,7 @@ jobs:
             --mtime="@$(git log -1 --format=%ct)" \
             -czf out/ck-os-patch.tar.gz -C stage ck-os-patch
           tar -tzvf out/ck-os-patch.tar.gz | head -20
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: os-files
           path: out/*
