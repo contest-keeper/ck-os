@@ -563,6 +563,8 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     };
 
     let mut failing = false;
+    // Rounds in a row in which neither the heartbeat nor any event got through.
+    let mut stuck = 0_u32;
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let heartbeat = uplink.next_heartbeat(
@@ -579,7 +581,9 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             Ok(_) if heartbeat.seq == 1 => tracing::info!("the first heartbeat was accepted"),
             Err(error) if !failing => {
                 failing = true;
-                tracing::warn!("the heartbeat failed, trying again every interval: {error}");
+                tracing::warn!(
+                    "the heartbeat failed, trying again, less often while it fails: {error}"
+                );
             }
             Ok(_) | Err(_) => {}
         }
@@ -596,10 +600,14 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             );
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }
+        let mut delivered = false;
         if let (Some(queue), Some(events_url)) = (&queue, uplink.events_url()) {
             match uplink.flush(queue, &events_url) {
                 Ok(0) => {}
-                Ok(sent) => tracing::info!(sent, "events delivered to the Hub"),
+                Ok(sent) => {
+                    delivered = true;
+                    tracing::info!(sent, "events delivered to the Hub");
+                }
                 Err(error) => {
                     tracing::warn!("events are waiting, the Hub did not take them: {error}");
                 }
@@ -612,7 +620,13 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
                 ExitCode::FAILURE
             };
         }
-        std::thread::sleep(uplink.interval());
+        // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
+        stuck = if result.is_ok() || delivered {
+            0
+        } else {
+            stuck.saturating_add(1)
+        };
+        std::thread::sleep(uplink.wait_after(stuck));
     }
 }
 
