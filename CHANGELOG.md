@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.3](https://github.com/contest-keeper/ck-os/compare/v0.1.2...v0.1.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* update the yanked pin-project-lite ([#164](https://github.com/contest-keeper/ck-os/issues/164)) ([29b8dc5](https://github.com/contest-keeper/ck-os/commit/29b8dc5d2dacf7d175b4e3ab000776895d87c627))
+
 ## [0.1.2](https://github.com/contest-keeper/ck-os/compare/v0.1.1...v0.1.2) (2026-12-02)
 
 
