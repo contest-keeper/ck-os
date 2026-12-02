@@ -81,9 +81,12 @@ fn notify(title: &str, text: &str) -> Result<(), String> {
     let (uid, user) = desktop_session(&listing)
         .ok_or_else(|| "No user is currently signed in at the screen.".to_owned())?;
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
+    // A desktop that does not answer must not hold up heartbeats and reports: give up after 10 s.
     run(
-        "runuser",
+        "timeout",
         &[
+            "10",
+            "runuser",
             "-u",
             &user,
             "--",

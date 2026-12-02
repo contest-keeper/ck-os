@@ -628,12 +628,15 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         } else {
             stuck.saturating_add(1)
         };
-        notice.after_round(
-            stuck,
-            result.as_ref().err(),
-            || uplink.hub_up_by_status_page(),
-            hub_commands::tell_contestant,
-        );
+        // The notice says reports are saved, which is not so without a queue.
+        if queue.is_some() {
+            notice.after_round(
+                stuck,
+                result.as_ref().err(),
+                || uplink.hub_up_by_status_page(),
+                hub_commands::tell_contestant,
+            );
+        }
         std::thread::sleep(uplink.wait_after(stuck));
     }
 }
