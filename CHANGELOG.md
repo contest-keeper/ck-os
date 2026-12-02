@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/contest-keeper/ck-os/compare/v0.1.0...v0.1.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* resolve SonarCloud findings ([#159](https://github.com/contest-keeper/ck-os/issues/159)) ([37b2f78](https://github.com/contest-keeper/ck-os/commit/37b2f787198b730284ea37f68ab521fa6d416b1f))
+
 ## 0.1.0 (2026-11-30)
 
 
