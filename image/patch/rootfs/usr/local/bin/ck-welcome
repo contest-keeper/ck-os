@@ -1,14 +1,34 @@
 #!/usr/bin/env bash
-# Shows the admin's welcome text in a window when the desktop starts.
-# ck-agent writes the text and the title at boot; with no text there is nothing to show.
+# Shows the recording notice and the admin's welcome text in a window when the desktop starts.
+# ck-agent writes the text and the title at boot. The notice comes from the recording settings,
+# not from the admin text, so the admin cannot remove it.
 set -eu
 
 text=/etc/ck/welcome.txt
 title_file=/etc/ck/welcome-title
+conf=/etc/ck/recording.conf
 
-[[ -s "$text" ]] || exit 0
+MODE=low # the recorder's own default when the file is missing
+UPLOAD_STICK=""
+# shellcheck source=/dev/null
+[[ -r "$conf" ]] && . "$conf"
+
+notice=""
+if [[ $MODE != off ]]; then
+  what="video of the screen"
+  [[ $MODE == snapshots ]] && what="snapshots of the screen"
+  where="The recordings stay on this stick."
+  [[ -n $UPLOAD_STICK ]] && where="The recordings are uploaded to the Hub."
+  notice="This computer records $what during the contest. $where"
+fi
+
+[[ -s "$text" || -n $notice ]] || exit 0
 title=Welcome
 if [[ -s "$title_file" ]]; then
   title=$(head -n 1 "$title_file")
 fi
-exec zenity --text-info --title="$title" --filename="$text" --width=520 --height=360
+shown=$(mktemp)
+trap 'rm -f "$shown"' EXIT
+[[ -z $notice ]] || printf '%s\n\n' "$notice" >"$shown"
+[[ ! -s "$text" ]] || cat "$text" >>"$shown"
+zenity --text-info --title="$title" --filename="$shown" --width=520 --height=360
