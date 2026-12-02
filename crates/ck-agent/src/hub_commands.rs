@@ -16,7 +16,7 @@ pub struct SystemExecutor;
 impl Executor for SystemExecutor {
     fn run(&self, action: &Action) -> Result<(), String> {
         match action {
-            Action::Message { text } => notify(text),
+            Action::Message { text } => notify("Organisers", text),
             Action::LockScreen => screen_command(false),
             Action::UnlockScreen => screen_command(true),
             // Delayed, so the acknowledgement reaches the Hub before the network goes down.
@@ -65,9 +65,14 @@ fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Shows `text` on the screen of the person at the machine. The agent runs as root, so it speaks to
-/// the session bus of the logged-in user.
-fn notify(text: &str) -> Result<(), String> {
+/// Shows a notice of the agent itself, not a message an organiser wrote.
+pub fn tell_contestant(text: &str) -> Result<(), String> {
+    notify("Contest Keeper", text)
+}
+
+/// Shows `text` under `title` on the screen of the person at the machine. The agent runs as root, so
+/// it speaks to the session bus of the logged-in user.
+fn notify(title: &str, text: &str) -> Result<(), String> {
     let output = Command::new("loginctl")
         .args(["list-sessions", "--no-legend"])
         .output()
@@ -76,9 +81,12 @@ fn notify(text: &str) -> Result<(), String> {
     let (uid, user) = desktop_session(&listing)
         .ok_or_else(|| "No user is currently signed in at the screen.".to_owned())?;
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
+    // A desktop that does not answer must not hold up heartbeats and reports: give up after 10 s.
     run(
-        "runuser",
+        "timeout",
         &[
+            "10",
+            "runuser",
             "-u",
             &user,
             "--",
@@ -88,7 +96,7 @@ fn notify(text: &str) -> Result<(), String> {
             "--app-name=Contest Keeper",
             "--urgency=critical",
             "--",
-            "Organisers",
+            title,
             text,
         ],
     )
