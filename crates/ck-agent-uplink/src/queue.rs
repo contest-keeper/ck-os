@@ -18,6 +18,9 @@ use crate::Error;
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
 pub const MAX_PENDING: usize = 10_000;
+/// Places in the queue that network reports may not take. They come all the time while a contestant
+/// browses, and would otherwise leave no room for a login or a submission late in a long outage.
+const KEPT_FOR_EVIDENCE: usize = 2_000;
 /// An event is a few lines of text. A bigger payload is not one.
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 
@@ -71,9 +74,14 @@ impl Queue {
         }
         // Released when `_lock` goes out of scope, also on an early return.
         let _lock = self.lock()?;
-        if self.count_pending()? >= MAX_PENDING {
+        let room = if matches!(kind, EventKind::Network) {
+            MAX_PENDING - KEPT_FOR_EVIDENCE
+        } else {
+            MAX_PENDING
+        };
+        if self.count_pending()? >= room {
             return Err(Error::Queue(format!(
-                "{MAX_PENDING} events are already waiting; the Hub has been unreachable for too long"
+                "{room} events are already waiting; the Hub has been unreachable for too long"
             )));
         }
 
