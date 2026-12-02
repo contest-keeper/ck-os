@@ -29,6 +29,8 @@ use ck_protocol::{
 const CONFIG_COPY: &str = "etc/ck/config.json";
 /// Where events go. The Hub answers 409 for one it already has, which counts as sent.
 pub const EVENTS_PATH: &str = "/api/v1/events";
+/// The status page of the proxy in front of the Hub, as data.
+const STATUS_PATH: &str = "/status.json";
 /// Where the last heartbeat sequence is kept, in the folder systemd makes writable for the uplink.
 /// Events sent in one `flush`: each one is a request with its own connection.
 const MAX_PER_FLUSH: usize = 100;
@@ -224,6 +226,35 @@ impl Uplink {
     fn flush_limit(&self) -> usize {
         let share = self.interval().as_secs().saturating_mul(EVENTS_PER_MINUTE) / 60;
         usize::try_from(share).map_or(MAX_PER_FLUSH, |share| share.clamp(1, MAX_PER_FLUSH))
+    }
+
+    /// What the Hub's status page says: `Some(false)` when it says the Hub is down. `None` when
+    /// there is no readable answer: the network is down too, or no proxy serves the page. The
+    /// answer is not signed, so it only words a notice and never decides what happens to a report.
+    #[must_use]
+    pub fn hub_up_by_status_page(&self) -> Option<bool> {
+        let url = self.address(STATUS_PATH)?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(SEND_TIMEOUT))
+            .build()
+            .into();
+        let body = agent
+            .get(&url)
+            .call()
+            .ok()?
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER_BYTES)
+            .read_to_vec()
+            .ok()?;
+        let page: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        match page.get("hub")?.as_str()? {
+            "up" => Some(true),
+            "down" => Some(false),
+            _ => None,
+        }
     }
 
     /// The address events go to, or `None` when the admin set no server.

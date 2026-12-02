@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 
 mod admin_account;
 mod hub_commands;
+mod offline;
 mod self_test;
 
 /// The settings file is missing, so the image keeps its defaults. The service treats this
@@ -565,6 +566,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     let mut failing = false;
     // Rounds in a row in which neither the heartbeat nor any event got through.
     let mut stuck = 0_u32;
+    let mut notice = offline::Notice::default();
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let heartbeat = uplink.next_heartbeat(
@@ -626,6 +628,12 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         } else {
             stuck.saturating_add(1)
         };
+        notice.after_round(
+            stuck,
+            result.as_ref().err(),
+            || uplink.hub_up_by_status_page(),
+            hub_commands::tell_contestant,
+        );
         std::thread::sleep(uplink.wait_after(stuck));
     }
 }
