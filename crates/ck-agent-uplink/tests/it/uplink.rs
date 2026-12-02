@@ -871,17 +871,31 @@ fn an_answer_that_redirects_is_not_the_hubs_and_the_event_stays_queued() {
 
 #[test]
 fn one_flush_sends_a_bounded_number_of_events() {
-    let hub = fake_hub(vec![200; 101]);
+    let hub = fake_hub(vec![200; 26]);
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), &hub.base);
     let uplink = Uplink::load(dir.path()).expect("load");
     let queue = Queue::open(dir.path().join("queue")).expect("open");
-    for n in 0..101 {
+    for n in 0..26 {
         push(&queue, &uplink, &format!("user{n}"));
     }
     let url = uplink.events_url().expect("url");
-    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 100);
+    // A quarter of a minute's share at the 15 s interval, under the Hub's limit with heartbeats.
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 25);
     assert_eq!(queue.pending().expect("pending").len(), 1, "the rest waits");
+}
+
+#[test]
+fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), "https://hub.example.org");
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let seconds = Duration::from_secs;
+    assert_eq!(uplink.wait_after(0), seconds(15));
+    assert!((seconds(30)..=seconds(45)).contains(&uplink.wait_after(1)));
+    for failures in [2, 7, u32::MAX] {
+        assert!((seconds(60)..=seconds(90)).contains(&uplink.wait_after(failures)));
+    }
 }
 
 #[test]
