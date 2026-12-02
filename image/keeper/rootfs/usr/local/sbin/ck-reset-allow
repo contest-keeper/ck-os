@@ -3,6 +3,6 @@
 # there with `sudo ck-reset-allow`, which asks for the admin password. ck-screen pam checks the flag and
 # ck-team-reset removes it.
 set -euo pipefail
-[[ $EUID == 0 ]] || { echo "run with sudo" >&2; exit 1; }
+[[ $EUID == 0 ]] || { echo "This command must be run with sudo." >&2; exit 1; }
 install -m 0600 /dev/null /run/ck-reset-allowed
-echo "The reset login can sign in for the next two minutes."
+echo "The reset login is available for the next two minutes."

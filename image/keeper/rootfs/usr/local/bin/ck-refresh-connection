@@ -51,16 +51,16 @@ def main():
     restart = subprocess.run(["systemctl", "start", "ck-refresh-connection.service"], capture_output=True)
     lines = []
     if restart.returncode != 0:
-        lines.append("Could not refresh the connection.")
+        lines.append("The connection could not be refreshed. Please notify a supervisor.")
     elif not wait_for_squid():
-        lines.append("The proxy did not come back. Tell a supervisor.")
+        lines.append("The connection could not be restored. Please notify a supervisor.")
     domains = []
     if not lines:
         try:
             domains = allowed_domains()
         except OSError:
             # The list is written by the agent from the Hub settings; a window with a traceback tells the team nothing.
-            lines.append("The list of allowed sites is missing. Tell a supervisor.")
+            lines.append("The list of allowed sites is missing. Please notify a supervisor.")
     failed = bool(lines)
     if not failed:
         for domain in domains:
@@ -73,7 +73,7 @@ def main():
     if gui:
         kind = "--warning" if failed else "--info"
         subprocess.run(["zenity", kind, "--title=Refresh Connection", "--no-markup",
-                        "--text=" + "\n".join(lines or ["No allowed sites are set."])], check=False)
+                        "--text=" + "\n".join(lines or ["No allowed sites have been configured."])], check=False)
     return 1 if failed else 0
 
 
