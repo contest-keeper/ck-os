@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/contest-keeper/ck-os/compare/v0.1.1...v0.1.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* make user facing messages clearer and more formal ([#161](https://github.com/contest-keeper/ck-os/issues/161)) ([0fb4d82](https://github.com/contest-keeper/ck-os/commit/0fb4d8290deba9c3b35eb2d9d720a48a47a68dd5))
+
 ## [0.1.1](https://github.com/contest-keeper/ck-os/compare/v0.1.0...v0.1.1) (2026-12-02)
 
 
