@@ -28,15 +28,15 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
-    #[error("reading or updating the recordings folder: {0}")]
+    #[error("The recordings folder could not be read or updated: {0}")]
     Storage(#[from] io::Error),
-    #[error("the Hub did not accept the recording request: HTTP {0}")]
+    #[error("The Hub did not accept the recording request: HTTP {0}")]
     Rejected(u16),
-    #[error("the recording request could not be sent to the Hub")]
+    #[error("The recording request could not be sent to the Hub.")]
     Connection,
-    #[error("the Hub returned invalid recording progress")]
+    #[error("The Hub returned invalid recording progress.")]
     Reply,
-    #[error("checking whether the stick has enrolled: {0}")]
+    #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
 }
 

@@ -11,6 +11,7 @@
   <img alt="Status: work in progress" src="https://img.shields.io/badge/status-work%20in%20progress-d69e2e?style=flat-square">
   <a href="https://github.com/contest-keeper/ck-os/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/contest-keeper/ck-os?style=flat-square"></a>
   <a href="https://coderabbit.ai"><img alt="Reviewed by CodeRabbit" src="https://img.shields.io/coderabbit/prs/github/contest-keeper/ck-os?style=flat-square&label=Reviewed%20by%20CodeRabbit&logo=coderabbit"></a>
+<a href="https://sonarcloud.io/project/overview?id=contest-keeper_ck-os"><img alt="Quality gate" src="https://img.shields.io/sonar/quality_gate/contest-keeper_ck-os?server=https%3A%2F%2Fsonarcloud.io&style=flat-square&logo=sonarcloud"></a>
 </p>
 
 <p align="center">
