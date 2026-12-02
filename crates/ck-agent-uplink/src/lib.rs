@@ -13,7 +13,9 @@ pub use commands::Executor;
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,6 +32,13 @@ pub const EVENTS_PATH: &str = "/api/v1/events";
 /// Where the last heartbeat sequence is kept, in the folder systemd makes writable for the uplink.
 /// Events sent in one `flush`: each one is a request with its own connection.
 const MAX_PER_FLUSH: usize = 100;
+/// Events a stick sends a minute while it works off a backlog. The Hub refuses a stick above 120
+/// messages a minute, heartbeats included; going over would shut out the heartbeats, and with them
+/// the commands, for the rest of that minute.
+const EVENTS_PER_MINUTE: u64 = 100;
+/// The longest base wait between rounds that get nothing through, so a stick is back soon after the
+/// network is.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Time after which a flush stops starting new requests.
 const FLUSH_BUDGET: Duration = Duration::from_secs(20);
 const SEQUENCE_FILE: &str = "var/lib/ck/queue/heartbeat.json";
@@ -192,6 +201,31 @@ impl Uplink {
         Ok(parse_reply(&answer))
     }
 
+    /// How long to wait after `failures` rounds in a row in which nothing got through: the interval
+    /// doubled each time up to [`LONGEST_WAIT`], plus up to half as much again at random, so the
+    /// sticks of a venue do not all come back in the same second.
+    #[must_use]
+    pub fn wait_after(&self, failures: u32) -> Duration {
+        let interval = self.interval();
+        if failures == 0 {
+            return interval;
+        }
+        let wait = interval
+            .saturating_mul(1 << failures.min(6))
+            .min(LONGEST_WAIT.max(interval));
+        // The standard library's per-process random keys: enough to spread sticks out.
+        let random = RandomState::new().hash_one(failures);
+        let spread = u64::try_from(wait.as_millis() / 2).unwrap_or(u64::MAX);
+        wait.saturating_add(Duration::from_millis(random % spread.saturating_add(1)))
+    }
+
+    /// How many events one `flush` may send, so that one flush per interval stays within
+    /// [`EVENTS_PER_MINUTE`].
+    fn flush_limit(&self) -> usize {
+        let share = self.interval().as_secs().saturating_mul(EVENTS_PER_MINUTE) / 60;
+        usize::try_from(share).map_or(MAX_PER_FLUSH, |share| share.clamp(1, MAX_PER_FLUSH))
+    }
+
     /// The address events go to, or `None` when the admin set no server.
     #[must_use]
     pub fn events_url(&self) -> Option<String> {
@@ -212,13 +246,16 @@ impl Uplink {
     /// A 409 means the Hub already has that event (its answer was lost earlier), so it counts as
     /// sent. A 400, 413 or 422 means it never will: the event is set aside as `.refused`. An error is returned only when nothing was sent; events not sent stay in the queue.
     ///
-    /// At most `MAX_PER_FLUSH` events go in one call, so a long backlog does not hold up the
+    /// One call sends at most the interval's share of `EVENTS_PER_MINUTE`, and never more than `MAX_PER_FLUSH`, so a long backlog does not hold up the
     /// heartbeats and commands that share the loop; the next round sends the rest.
     pub fn flush(&self, queue: &Queue, url: &str) -> Result<usize, Error> {
         let mut sent = 0;
         let started = Instant::now();
-        for (attempts, (counter, event)) in
-            queue.pending()?.into_iter().take(MAX_PER_FLUSH).enumerate()
+        for (attempts, (counter, event)) in queue
+            .pending()?
+            .into_iter()
+            .take(self.flush_limit())
+            .enumerate()
         {
             // Slow answers must not hold the loop for minutes either. The first request always
             // runs; refusals count as attempts too.
