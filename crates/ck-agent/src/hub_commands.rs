@@ -29,7 +29,7 @@ impl Executor for SystemExecutor {
                     "poweroff",
                 ],
             ),
-            _ => Err("this agent does not know that command".to_owned()),
+            _ => Err("This agent does not recognise that command.".to_owned()),
         }
     }
 }
@@ -47,7 +47,7 @@ fn screen_command(unlock: bool) -> Result<(), String> {
     let keeper_image = fs::read_to_string(root.join("etc/ck/image-version"))
         .is_ok_and(|version| version.starts_with("keeper-os "));
     if unlock || keeper_image {
-        return Err("this image has no Keeper screen service".to_owned());
+        return Err("This image does not include the Keeper screen service.".to_owned());
     }
     // Keep the stock desktop lock behavior on images without the Keeper screen service.
     run("loginctl", &["lock-sessions"])
@@ -57,11 +57,11 @@ fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     let status = Command::new(program)
         .args(arguments)
         .status()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
+        .map_err(|e| format!("The program {program} could not be run: {e}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{program} ended with {status}"))
+        Err(format!("The program {program} ended with {status}."))
     }
 }
 
@@ -71,10 +71,10 @@ fn notify(text: &str) -> Result<(), String> {
     let output = Command::new("loginctl")
         .args(["list-sessions", "--no-legend"])
         .output()
-        .map_err(|e| format!("cannot run loginctl: {e}"))?;
+        .map_err(|e| format!("The program loginctl could not be run: {e}"))?;
     let listing = String::from_utf8_lossy(&output.stdout);
-    let (uid, user) =
-        desktop_session(&listing).ok_or_else(|| "nobody is at the screen".to_owned())?;
+    let (uid, user) = desktop_session(&listing)
+        .ok_or_else(|| "No user is currently signed in at the screen.".to_owned())?;
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
     run(
         "runuser",

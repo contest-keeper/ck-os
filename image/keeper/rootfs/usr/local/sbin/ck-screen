@@ -65,7 +65,7 @@ switch_to_greeter() {
 
 resume_session() {
   if ! contestant_session "$session"; then
-    echo "The original contestant session is unavailable" >&2
+    echo "The original contestant session is not available." >&2
     return 1
   fi
   if timeout 5s loginctl activate "$session" &&
@@ -75,9 +75,9 @@ resume_session() {
     rm -- "$state"
     return
   fi
-  echo "Could not resume the original contestant session" >&2
+  echo "The original contestant session could not be resumed." >&2
   if [[ $(freezer_state) == frozen ]]; then
-    switch_to_greeter || echo "Could not restore the LightDM greeter; retry Unlock" >&2
+    switch_to_greeter || echo "The sign-in screen could not be restored. Please select Unlock again." >&2
   fi
   return 1
 }
@@ -90,12 +90,12 @@ case ${1:-} in
       if contestant_session "$session" && greeter_active && [[ $(freezer_state) == frozen ]]; then
         exit 0
       fi
-      echo "An earlier screen lock needs to be resumed" >&2
+      echo "A previous screen lock must be resumed first." >&2
       exit 1
     fi
     session=$(active_session)
     if ! contestant_session "$session"; then
-      echo "The contestant desktop is not active on $seat" >&2
+      echo "The contestant desktop is not active on $seat." >&2
       exit 1
     fi
     printf '%s\n' "$session" >"$state"
@@ -104,8 +104,8 @@ case ${1:-} in
       switch_to_greeter; then
       exit 0
     fi
-    echo "Could not freeze the contestant and switch the seat to LightDM" >&2
-    resume_session || echo "The screen lock could not be rolled back; retry Unlock" >&2
+    echo "The contestant session could not be paused and the sign-in screen could not be shown." >&2
+    resume_session || echo "The screen lock could not be undone. Please select Unlock again." >&2
     exit 1
     ;;
   unlock)

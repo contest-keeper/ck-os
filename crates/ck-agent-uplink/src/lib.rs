@@ -40,31 +40,31 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("there are no settings at /{CONFIG_COPY}; the agent has not applied them yet")]
+    #[error("No settings were found at /{CONFIG_COPY}. The agent has not applied them yet.")]
     NoSettings,
-    #[error("the settings at /{CONFIG_COPY} are not valid: {0}")]
+    #[error("The settings at /{CONFIG_COPY} are not valid: {0}")]
     BadSettings(String),
-    #[error("cannot read /{CONFIG_COPY}: {0}")]
+    #[error("The file /{CONFIG_COPY} could not be read: {0}")]
     Io(#[source] std::io::Error),
-    #[error("the Hub did not accept the heartbeat: HTTP {0}")]
+    #[error("The Hub did not accept the heartbeat: HTTP {0}")]
     Rejected(u16),
-    #[error("the Hub address must be https (or http to this machine); nothing was sent")]
+    #[error("The Hub address must use HTTPS (or HTTP to this computer). Nothing was sent.")]
     InsecureAddress,
-    #[error("cannot reach the Hub: {0}")]
+    #[error("The Hub could not be reached: {0}")]
     Unreachable(String),
-    #[error("the event queue: {0}")]
+    #[error("The event queue reported a problem: {0}")]
     Queue(String),
-    #[error("the Hub address must use HTTPS for enrolment")]
+    #[error("The Hub address must use HTTPS for enrolment.")]
     EnrolmentAddress,
-    #[error("the Hub rejected the enrolment: HTTP {0}")]
+    #[error("The Hub rejected the enrolment: HTTP {0}")]
     EnrolmentRejected(u16),
-    #[error("cannot reach the Hub to enrol this stick")]
+    #[error("The Hub could not be reached to enrol this stick.")]
     EnrolmentConnection,
-    #[error("the Hub did not confirm this stick's enrolment")]
+    #[error("The Hub did not confirm the enrolment of this stick.")]
     EnrolmentAnswer,
-    #[error("this stick has not enrolled yet")]
+    #[error("This stick has not been enrolled yet.")]
     EnrolmentPending,
-    #[error("cannot use the enrolment state: {0}")]
+    #[error("The enrolment state could not be used: {0}")]
     EnrolmentState(#[source] ck_agent_config::Error),
 }
 

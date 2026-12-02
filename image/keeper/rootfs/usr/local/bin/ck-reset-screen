@@ -4,4 +4,4 @@
 [[ $(id -un) == ckreset ]] || exit 0
 systemctl start --no-block ck-team-reset.service
 exec zenity --progress --pulsate --no-cancel --width=500 --title="Keeper OS" \
-  --text="Resetting this computer for the next team. Please wait, it restarts by itself." --auto-close
+  --text="This computer is being reset for the next team. Please wait; it will restart automatically." --auto-close
