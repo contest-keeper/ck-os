@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Text for the panel's "Recording" item (xfce4-genmon-plugin), from what the recorder really does.
-# Prints nothing when recording is off.
+# Prints an empty label when recording is off.
 MODE=low # the recorder's own default when the file is missing
 # shellcheck source=/dev/null
 [[ -r /etc/ck/recording.conf ]] && . /etc/ck/recording.conf
-[[ $MODE != off ]] || exit 0
+# An empty answer makes genmon 4.1 show an error, so say "nothing" explicitly.
+[[ $MODE != off ]] || { echo "<txt> </txt>"; exit 0; }
 
 state=$(cat /run/ck-recorder/state 2>/dev/null || true)
 if ! systemctl is-active --quiet ck-recorder.service; then
