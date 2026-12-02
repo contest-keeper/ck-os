@@ -4,41 +4,44 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
-permissions:
-  contents: read
-  pull-requests: read
-
 concurrency:
   group: pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   common:
+    permissions:
+      contents: read
+      pull-requests: read
     uses: contest-keeper/.github/.github/workflows/common-ci.yml@main
   patch-tests:
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Run image patch regression tests
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
         run: python3 -m unittest discover -s tests -v
   rust:
+    permissions:
+      contents: read
     uses: contest-keeper/.github/.github/workflows/rust-ci.yml@main
   agent:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.0
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
         with:
           tool: cargo-zigbuild,cargo-about
       - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ck-os-agent
       - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
