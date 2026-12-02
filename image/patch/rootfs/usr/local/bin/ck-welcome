@@ -8,7 +8,7 @@ text=/etc/ck/welcome.txt
 title_file=/etc/ck/welcome-title
 conf=/etc/ck/recording.conf
 
-MODE=off
+MODE=low # the recorder's own default when the file is missing
 UPLOAD_STICK=""
 # shellcheck source=/dev/null
 [[ -r "$conf" ]] && . "$conf"

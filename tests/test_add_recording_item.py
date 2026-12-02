@@ -22,7 +22,9 @@ class AddRecordingItemTest(unittest.TestCase):
             </channel>''', encoding="utf-8")
             subprocess.run([sys.executable, script, config], check=True)
             panel = ET.parse(config)
+            rc = (Path(directory) / "genmon-8.rc").read_text(encoding="utf-8")
 
+        self.assertIn("Command=/usr/local/bin/ck-recording-indicator\n", rc)
         ids = [item.get("value") for item in panel.findall(".//property[@name='plugin-ids']/value")]
         self.assertEqual(ids, ["3", "7", "8"])
         plugin = panel.find(".//property[@name='plugin-8']")
