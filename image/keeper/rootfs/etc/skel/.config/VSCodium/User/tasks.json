@@ -1,0 +1,14 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run current file",
+      "type": "process",
+      "command": "/usr/bin/xterm",
+      "args": ["-hold", "-e", "/usr/local/bin/ck-run-file", "${file}"],
+      "problemMatcher": [],
+      "presentation": { "reveal": "never" },
+      "group": { "kind": "build", "isDefault": true }
+    }
+  ]
+}

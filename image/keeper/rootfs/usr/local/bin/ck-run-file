@@ -1,0 +1,19 @@
+#!/bin/bash
+# Compiles and runs one source file (c, cpp, java, py) for the VSCodium Run key. VSCodium has no run button of
+# its own and its integrated terminal is switched off (desktop lockdown), so the task starts this in xterm,
+# the same way Code::Blocks and Geany run a console program. The build goes to a temporary folder, so nothing
+# is left next to the contestant's source.
+file=${1:?usage: ck-run-file FILE}
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+case $file in
+  *.cpp | *.cc | *.cxx) g++ -std=c++20 -O2 -g -Wall -o "$dir/prog" "$file" && "$dir/prog" ;;
+  *.c) gcc -std=gnu17 -O2 -g -Wall -o "$dir/prog" "$file" -lm && "$dir/prog" ;;
+  *.java) javac -d "$dir" "$file" && java -cp "$dir" "$(basename "${file%.java}")" ;;
+  *.py) python3 "$file" ;;
+  *) echo "ck-run-file: no way to run $file (supported: .c .cpp .java .py)" >&2; false ;;
+esac
+status=$?
+echo
+echo "--- finished with exit code $status; close this window when done ---"
+exit "$status"
