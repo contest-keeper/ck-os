@@ -75,13 +75,28 @@ class VSCodiumRunTests(unittest.TestCase):
     def test_debug_terminal_fix_changes_the_line_or_stops_the_build(self):
         fix = BASE / "image/keeper/fix-debug-terminal.py"
         with tempfile.TemporaryDirectory() as d:
-            console = Path(d) / "console.js"
+            console = Path(d) / "usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js"
+            console.parent.mkdir(parents=True)
             console.write_text("    if (fs.existsSync(ttyFileOutput)) {")
-            subprocess.run([sys.executable, fix, console], check=True)
+            subprocess.run([sys.executable, fix, d], check=True)
             self.assertIn("fs.readFileSync(ttyFileOutput).includes(", console.read_text())
             # Run again, the line is gone: a new extension version must not slip through unfixed.
-            self.assertNotEqual(subprocess.run([sys.executable, fix, console], capture_output=True).returncode, 0)
+            self.assertNotEqual(subprocess.run([sys.executable, fix, d], capture_output=True).returncode, 0)
         self.assertIn("fix-debug-terminal.py", (BASE / "tools/build-image").read_text())
+
+    def test_debug_terminal_fix_refuses_a_file_that_a_link_points_outside_the_image(self):
+        fix = BASE / "image/keeper/fix-debug-terminal.py"
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "console.js"
+            target.write_text("    if (fs.existsSync(ttyFileOutput)) {")
+            link = Path(d) / "usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js"
+            link.parent.mkdir(parents=True)
+            try:
+                link.symlink_to(target)
+            except OSError:
+                self.skipTest("symbolic links are not available here")
+            self.assertNotEqual(subprocess.run([sys.executable, fix, d], capture_output=True).returncode, 0)
+            self.assertNotIn("includes(", target.read_text())
 
     def test_helper_is_a_unix_script_and_installed_executable(self):
         self.assertNotIn(b"\r", RUN_FILE.read_bytes())

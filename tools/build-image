@@ -448,7 +448,7 @@ install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4
 # The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
 python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
 python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
-python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT/usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js"
+python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT"
 chroot "$MNT" chown proxy:proxy /etc/squid/acl_allowed_domains.txt
 # Masked services are linked to /dev/null; removed files are deleted.
 mkdir -p "$MNT/etc/systemd/system"
