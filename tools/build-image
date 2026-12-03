@@ -171,6 +171,8 @@ source "$REPO/image/lib/apt-cache.sh"
 # - VSCodium (the MIT build of VS Code; Microsoft's VS Code binary may not be redistributed, decisions 6 and 14),
 #   from its GitHub release (the release has a .sha256 file).
 # - The clangd extension for VSCodium (MIT), from Open VSX, so no Microsoft-only extension is needed.
+# - The Native Debug extension (public domain), from Open VSX: it debugs with the image's gdb. Microsoft's C++
+#   extension may only be used in VS Code.
 # - The Kotlin compiler, from JetBrains' release (the release has a .sha256 file).
 FIREFOX_VERSION='160.0.1~build1'
 FIREFOX_URL='https://packages.mozilla.org/apt/pool/mozilla/firefox_160.0.1~build1_amd64_639e349c3ccea1748e38ec80e90a9eb6.deb'
@@ -181,6 +183,9 @@ CODIUM_SHA256=988330df203f4d2dbfb9ee0052a0356a27af7c0a2a7ff606424c531ae4a7b538
 CLANGD_VERSION=0.6.0
 CLANGD_VSIX_URL="https://open-vsx.org/api/llvm-vs-code-extensions/vscode-clangd/$CLANGD_VERSION/file/llvm-vs-code-extensions.vscode-clangd-$CLANGD_VERSION.vsix"
 CLANGD_VSIX_SHA256=32030694fa6c0ef438f4e4219f84677cd32f603c7faa4c71a283efc1f5b51751
+GDB_EXT_VERSION=0.27.0
+GDB_EXT_URL="https://open-vsx.org/api/webfreak/debug/$GDB_EXT_VERSION/file/webfreak.debug-$GDB_EXT_VERSION.vsix"
+GDB_EXT_SHA256=a7f93951c5e575728529b3db9d6eb4dc9b2eb79de7d356b378385630349de27c
 KOTLIN_VERSION=2.4.21
 KOTLIN_URL="https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip"
 KOTLIN_SHA256=7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
@@ -322,6 +327,7 @@ mkdir -p "$MNT/boot/efi"
 fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
 fetch_pinned "$CODIUM_URL" "$CODIUM_SHA256" codium.deb
 fetch_pinned "$CLANGD_VSIX_URL" "$CLANGD_VSIX_SHA256" clangd.vsix
+fetch_pinned "$GDB_EXT_URL" "$GDB_EXT_SHA256" gdb-debug.vsix
 fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
 PROFILE_HOOKS=()
 if [[ $PROFILE == mint ]]; then
@@ -360,14 +366,15 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
-  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/kotlin.zip /tmp" \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
   --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done' \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd; mkdir "$ext" && chroot "$1" unzip -q /tmp/clangd.vsix "extension/*" -d /tmp/clangd-x && cp -r "$1"/tmp/clangd-x/extension/. "$ext" && rm -rf "$1"/tmp/clangd-x' \
+  --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/webfreak.debug; mkdir "$ext" && chroot "$1" unzip -q /tmp/gdb-debug.vsix "extension/*" -d /tmp/gdb-x && cp -r "$1"/tmp/gdb-x/extension/. "$ext" && rm -rf "$1"/tmp/gdb-x' \
   "${LOCAL_HOOKS[@]}" \
-  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/kotlin.zip' \
+  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix "$1"/tmp/kotlin.zip' \
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
@@ -387,7 +394,7 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
   cp -R --no-preserve=ownership "$payload/." "$MNT/"
@@ -441,6 +448,7 @@ install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4
 # The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
 python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
 python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT"
 chroot "$MNT" chown proxy:proxy /etc/squid/acl_allowed_domains.txt
 # Masked services are linked to /dev/null; removed files are deleted.
 mkdir -p "$MNT/etc/systemd/system"
@@ -655,7 +663,7 @@ printf 'Keeper OS %s \\n \\l\n\n' "$VERSION" >"$MNT/etc/issue"
 printf 'Keeper OS %s\n' "$VERSION" >"$MNT/etc/issue.net"
 # The GPL source offer: next to the image (and in the CI upload) and inside the image.
 sed -e "s|@VERSION@|$VERSION|g" -e "s|@SNAPSHOT@|$SNAPSHOT|g" -e "s|@CODIUM_VERSION@|$CODIUM_VERSION|g" \
-  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g"   -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
+  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g" -e "s|@GDB_EXT_VERSION@|$GDB_EXT_VERSION|g" -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
 install -m 0644 "$OUT/SOURCE-OFFER.txt" "$MNT/usr/share/doc/keeper-os/SOURCE-OFFER.txt"
 install -m 0644 "$REPO/LICENSE" "$MNT/usr/share/doc/keeper-os/copyright"
 # The two pinned downloads ship no copyright file in the Debian places, so give them one. VSCodium's own licence

@@ -30,5 +30,10 @@ network lock (not matched by a user), the polkit rules, root-owned files and `07
 are mounted `nosuid,nodev`, so a program written there cannot gain a set-user-id bit or open a device node it
 made; they are not `noexec`, because compiled solutions run from there.
 
+The VSCodium debugger (Native Debug) starts the image's gdb as the contestant, so it adds nothing beyond that: gdb
+`shell` and `run` give the same unprivileged shell, and ptrace only reaches the contestant's own processes. VSCodium's
+workspace trust is off so one opened file can be run and debugged; an opened folder can therefore change workspace
+settings such as `clangd.path`, which again only runs code as the contestant, and automatic tasks stay off.
+
 Open decisions that affect this list: ICAP fail-open or fail-closed (#39), whether the IDE embedded terminal can
 be disabled per IDE (VS Code `terminal.integrated` policy).

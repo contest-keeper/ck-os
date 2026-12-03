@@ -21,6 +21,7 @@ The pinned downloads are recorded in tools/build-image:
 
   VSCodium @CODIUM_VERSION@ (MIT), https://github.com/VSCodium/vscodium
   clangd extension (MIT), https://open-vsx.org/extension/llvm-vs-code-extensions/vscode-clangd
+  Native Debug extension @GDB_EXT_VERSION@ (public domain)  https://open-vsx.org/extension/webfreak/debug
   Firefox @FIREFOX_VERSION@ (MPL 2.0 and others), https://hg.mozilla.org/mozilla-central/
   Kotlin compiler (Apache 2.0), https://github.com/JetBrains/kotlin/
 

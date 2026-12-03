@@ -1,0 +1,24 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run current file",
+      "type": "process",
+      "command": "/usr/bin/xterm",
+      "args": ["-hold", "-e", "/usr/local/bin/ck-run-file", "${file}"],
+      "options": { "cwd": "${fileDirname}" },
+      "problemMatcher": [],
+      "presentation": { "reveal": "never" }
+    },
+    {
+      "label": "Build for debugging",
+      "type": "process",
+      "command": "/usr/bin/g++",
+      "args": ["-std=c++20", "-g", "-O0", "-Wall", "-o", "${fileDirname}/${fileBasenameNoExtension}", "${file}"],
+      "options": { "cwd": "${fileDirname}" },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$gcc",
+      "presentation": { "reveal": "silent" }
+    }
+  ]
+}

@@ -252,6 +252,8 @@ run_checks() {
     'echo CK55_ca_$(openssl x509 -checkend 6048000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)_$(openssl x509 -checkend 4320000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)'
     'for i in $(seq 90); do [ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && break; sleep 2; done; echo CK58_renew_timer_$(systemctl is-enabled ck-squid-ca-renew.timer)_ran_$([ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && echo 1 || echo 0)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=old-ca -out $f/ca.crt && /usr/local/sbin/ck-squid-ca >/dev/null 2>&1; new=$(openssl x509 -in $f/ca.crt -noout -subject); fp=$(openssl x509 -in $f/ca.crt -noout -fingerprint -sha256 | cut -d= -f2); echo CK56_regen_$([ "$new" != "$old" ] && echo changed)_$(openssl x509 -checkend 4320000 -noout -in $f/ca.crt >/dev/null; echo $?)_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -c "$fp")_$(cmp -s $f/ca.crt /usr/local/share/ca-certificates/ck-squid-ca.crt && echo trusted)'
+    'f=$(mktemp --suffix=.cpp); chmod 0644 "$f"; printf "int main(){__builtin_puts(\"hello-ck\");}\n" >"$f"; echo CK66_run_$(runuser -u contestant -- ck-run-file "$f" 2>&1 | grep -c hello-ck)_gdb_$(command -v gdb | wc -l)_task_$(grep -c ck-run-file /home/contestant/.config/VSCodium/User/tasks.json)'
+    'd=$(runuser -u contestant -- mktemp -d); echo "int main(){int n=0; __builtin_scanf(\"%d\",&n);" >$d/s.cpp; echo "int sum=2*n+1;" >>$d/s.cpp; echo "return sum!=41;}" >>$d/s.cpp; echo 20 >$d/in; runuser -u contestant -- g++ -g -O0 -o $d/s $d/s.cpp; echo CK67_debug_$(runuser -u contestant -- gdb -batch -nx -ex "break s.cpp:3" -ex "run <$d/in" -ex "print sum" $d/s 2>&1 | grep -c "= 41")_ext_$(grep -c "readFileSync(ttyFileOutput).includes" /usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js)_codeblocks_$(grep -c /usr/bin/gdb /home/contestant/.config/codeblocks/default.conf)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
     'echo CK_$((1+1))_DONE'
   )
@@ -352,6 +354,8 @@ run_checks() {
   expect 'CK93_reset_nopassword_1' 'after the reset the contestant still signs in without a password'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
   expect 'CK56_regen_changed_0_1_trusted' 'a CA that is about to expire is replaced at boot, trusted by the system and in the Java store'
+  expect 'CK66_run_1_gdb_1_task_1' 'the VSCodium run helper (Ctrl+F5) compiles and runs a C++ file, and gdb and the run task are there'
+  expect 'CK67_debug_1_ext_1_codeblocks_1' 'the contestant can stop a C++ program at a breakpoint and read a variable with gdb; the VSCodium debugger and the Code::Blocks gdb setting are in place'
   expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
   expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
   expect 'CK18_java_store_1' 'the Java certificate store was made at first boot and holds the stick'"'"'s CA'
