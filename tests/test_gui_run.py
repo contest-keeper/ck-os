@@ -3,33 +3,79 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from xml.etree import ElementTree
 
 
 BASE = Path(__file__).resolve().parents[1]
 USER = BASE / "image/keeper/rootfs/etc/skel/.config/VSCodium/User"
 RUN_FILE = BASE / "image/keeper/rootfs/usr/local/bin/ck-run-file"
+CODEBLOCKS = BASE / "image/keeper/rootfs/etc/skel/.config/codeblocks/default.conf"
+
+
+def user_json(name):
+    return json.loads((USER / name).read_text())
+
+
+def task(label):
+    (found,) = [t for t in user_json("tasks.json")["tasks"] if t["label"] == label]
+    return found
 
 
 class VSCodiumRunTests(unittest.TestCase):
-    def test_run_key_starts_a_task_that_exists(self):
-        # The integrated terminal is switched off, so F5 must start the xterm task and nothing else.
-        tasks = json.loads((USER / "tasks.json").read_text())["tasks"]
-        keys = {k["key"]: k for k in json.loads((USER / "keybindings.json").read_text()) if k["command"] == "workbench.action.tasks.runTask"}
-        self.assertEqual(set(keys), {"f5", "ctrl+f5"})
-        labels = {t["label"] for t in tasks}
-        for binding in keys.values():
-            self.assertIn(binding["args"], labels)
+    def test_ctrl_f5_runs_and_f5_is_left_to_the_debugger(self):
+        keys = {k["key"]: k for k in user_json("keybindings.json")}
+        self.assertEqual(keys["ctrl+f5"]["args"], "Run current file")
+        self.assertNotIn("f5", keys)
 
-    def test_task_uses_xterm_and_the_helper_not_the_integrated_terminal(self):
-        (task,) = json.loads((USER / "tasks.json").read_text())["tasks"]
-        self.assertEqual(task["type"], "process")
-        self.assertEqual(task["command"], "/usr/bin/xterm")
-        self.assertIn("/usr/local/bin/ck-run-file", task["args"])
-        self.assertIn("${file}", task["args"])
+    def test_run_task_uses_xterm_and_the_helper_not_the_integrated_terminal(self):
+        run = task("Run current file")
+        # "process" hands the file name to xterm as one argument; a "shell" task would let a shell read it.
+        self.assertEqual(run["type"], "process")
+        self.assertEqual(run["command"], "/usr/bin/xterm")
+        self.assertEqual(run["args"], ["-hold", "-e", "/usr/local/bin/ck-run-file", "${file}"])
         # A solution that opens "input.txt" must find it next to its source, as it does from Code::Blocks.
-        self.assertEqual(task["options"]["cwd"], "${fileDirname}")
+        self.assertEqual(run["options"]["cwd"], "${fileDirname}")
+
+    def test_f5_has_one_debug_configuration_that_debugs_what_the_build_task_made(self):
+        # One configuration, so F5 never asks which; it works on a single file because it lives in the user settings.
+        (launch,) = user_json("settings.json")["launch"]["configurations"]
+        build = task(launch["preLaunchTask"])
+        self.assertEqual(build["type"], "process")
+        self.assertEqual(build["args"][build["args"].index("-o") + 1], launch["target"])
+        # Without these the variables read "optimized out" or there are none.
+        self.assertIn("-g", build["args"])
+        self.assertIn("-O0", build["args"])
+        # The program reads its input in this window; the integrated terminal is off.
+        self.assertEqual(launch["terminal"], "/usr/bin/xterm")
+
+    def test_both_editors_compile_and_complete_the_same_standard(self):
+        codeblocks = ElementTree.parse(CODEBLOCKS).getroot()
+        self.assertEqual(codeblocks.findtext("compiler/sets/gcc/COMPILER_OPTIONS/str").strip(), "-std=c++20;")
+        self.assertIn("-std=c++20", task("Build for debugging")["args"])
+        self.assertIn("-std=c++20", user_json("settings.json")["clangd.fallbackFlags"])
+        self.assertIn("g++ -std=c++20 ", RUN_FILE.read_text())
+
+    def test_code_blocks_starts_with_gcc_and_gdb_chosen(self):
+        codeblocks = ElementTree.parse(CODEBLOCKS).getroot()
+        self.assertEqual(codeblocks.findtext("compiler/DEFAULT_COMPILER/str").strip(), "gcc")
+        # Code::Blocks has no debugger path of its own on Linux: Debug fails without it.
+        self.assertEqual(codeblocks.findtext("debugger_common/sets/gdb_debugger/conf1/values/EXECUTABLE_PATH/str").strip(), "/usr/bin/gdb")
+        # A compiler with no entry makes the first start ask which compiler to use.
+        self.assertGreater(len(codeblocks.find("compiler/sets")), 20)
+
+    def test_debug_terminal_fix_changes_the_line_or_stops_the_build(self):
+        fix = BASE / "image/keeper/fix-debug-terminal.py"
+        with tempfile.TemporaryDirectory() as d:
+            console = Path(d) / "console.js"
+            console.write_text("    if (fs.existsSync(ttyFileOutput)) {")
+            subprocess.run([sys.executable, fix, console], check=True)
+            self.assertIn("fs.readFileSync(ttyFileOutput).includes(", console.read_text())
+            # Run again, the line is gone: a new extension version must not slip through unfixed.
+            self.assertNotEqual(subprocess.run([sys.executable, fix, console], capture_output=True).returncode, 0)
+        self.assertIn("fix-debug-terminal.py", (BASE / "tools/build-image").read_text())
 
     def test_helper_is_a_unix_script_and_installed_executable(self):
         self.assertNotIn(b"\r", RUN_FILE.read_bytes())

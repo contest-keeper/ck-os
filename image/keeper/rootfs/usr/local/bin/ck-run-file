@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compiles and runs one C++ file for the VSCodium Run key. VSCodium has no run button of its own and its
+# Compiles and runs one C++ file for the VSCodium run key (Ctrl+F5). VSCodium has no run button of its own and its
 # integrated terminal is switched off (desktop lockdown), so the task starts this in xterm, the same way
 # Code::Blocks runs a console program. The build goes to a temporary folder, so nothing is left next to the
 # contestant's source.
