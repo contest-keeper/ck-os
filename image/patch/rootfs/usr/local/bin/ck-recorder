@@ -94,8 +94,14 @@ find_xauth() {
   done
 }
 
+# A stop (systemctl stop, or the Hub's stop_recording) sends SIGTERM to the recorder and to ffmpeg. ffmpeg
+# closes its file; the recorder then publishes that partial segment instead of discarding it, and exits.
+stopping=0
+trap 'stopping=1' TERM
+
 wait_for_desktop() {
   while true; do
+    [ "$stopping" = 1 ] && exit 0
     find_xauth
     size=$(xdpyinfo 2>/dev/null | awk '/dimensions:/{print $2; exit}')
     [ -n "$size" ] && return
@@ -116,7 +122,13 @@ fi
 
 SCALE_F="scale=trunc(iw*${SCALE}/2)*2:trunc(ih*${SCALE}/2)*2"
 
+# A segment left by a crash or a kill is published, not overwritten by the next capture.
+if [ -s "$OUT/.capturing.mkv" ]; then
+  mv -T -- "$OUT/.capturing.mkv" "$video_out/screen-recovered-$(date +%Y%m%d-%H%M%S-%N).mkv" || true
+fi
+
 while true; do
+  [ "$stopping" = 1 ] && exit 0
   wait_for_desktop
 
   free=$(df -Pm "$OUT" | awk 'NR==2{print $4}')
@@ -134,7 +146,7 @@ while true; do
     ffmpeg -hide_banner -loglevel error -nostdin \
       -f x11grab -framerate "1/$SNAPSHOT_INTERVAL" -video_size "$size" -draw_mouse 1 -i "$DISPLAY_NAME" \
       -t "$SEGMENT" -vf "$SCALE_F" -q:v "$QUALITY" \
-      -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg" || sleep 5
+      -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg" || { [ "$stopping" = 1 ] || sleep 5; }
   else
     # The uploader only sees the final name once ffmpeg closes and finishes the segment.
     partial="$OUT/.capturing.mkv"
@@ -144,9 +156,12 @@ while true; do
       -c:v libx264 -preset "$PRESET" -tune stillimage -crf "$CRF" -threads 1 -pix_fmt yuv420p \
       -g $((FPS * 10)) -f matroska -y "$partial"; then
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || sleep 5
+    elif [ "$stopping" = 1 ] && [ -s "$partial" ]; then
+      mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || true
     else
       rm -f -- "$partial"
       sleep 5
     fi
   fi
+  [ "$stopping" = 1 ] && exit 0
 done

@@ -86,6 +86,7 @@ class RecorderHandoffTests(unittest.TestCase):
             process.wait(timeout=5)
 
         self.addCleanup(stop)
+        self.process = process
         args_file = self.work / "args.json"
         self.wait_for(lambda: args_file.exists() and args_file.stat().st_size > 0)
         return json.loads(args_file.read_text())
@@ -108,6 +109,24 @@ class RecorderHandoffTests(unittest.TestCase):
         (self.work / "finished").touch()
         self.wait_for(lambda: not active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
+
+    def test_a_stop_during_capture_publishes_the_partial_segment(self):
+        args = self.start("low", upload=True)
+        active = Path(args[-1])
+        self.assertTrue(active.exists())
+        process = self.process
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 0)
+        [kept] = self.pending.glob("screen-*.mkv")
+        self.assertEqual(kept.read_bytes(), b"recording")
+        self.assertFalse(active.exists())
+
+    def test_a_segment_left_by_a_kill_is_published_at_the_next_start(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / ".capturing.mkv").write_bytes(b"left over")
+        self.start("low", upload=True)
+        [kept] = self.pending.glob("screen-recovered-*.mkv")
+        self.assertEqual(kept.read_bytes(), b"left over")
 
     def test_local_snapshots_use_atomic_writing_outside_the_upload_queue(self):
         args = self.start("snapshots")
