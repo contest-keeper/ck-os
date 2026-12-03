@@ -16,9 +16,9 @@ class DebugProjectTests(unittest.TestCase):
     def setUp(self):
         if not shutil.which("bash"):
             self.skipTest("bash is not available")
-        # On Windows "bash" may be WSL's, which cannot open this folder: that is a skip, not a failure.
-        if subprocess.run(["bash", "-c", 'test -f "$0"', WRAPPER.as_posix()]).returncode != 0:
-            self.skipTest("this bash cannot open the repository")
+        # On Windows "bash" is WSL's or Git's, and neither works with these paths the same way: CI runs these.
+        if os.name == "nt":
+            self.skipTest("these tests need a Linux shell")
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.bin = self.dir / "bin"
