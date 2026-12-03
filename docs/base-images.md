@@ -102,7 +102,7 @@ The signed GRUB looks for its config in `/boot/grub` on the ESP, so `build-image
 ### What the image contains and what is pinned (A3)
 
 Packages from Ubuntu (snapshot): the XFCE desktop (`xubuntu-core`), `build-essential` (gcc, g++), OpenJDK 21, Python 3,
-Code::Blocks, gdb, Geany, clangd, Squid with TLS interception, nftables. Not installed: `cups` (the build stops if it appears),
+Code::Blocks, gdb, clangd, Squid with TLS interception, nftables. Not installed: `cups` (the build stops if it appears),
 snap, curl and certutil (those two only on the `--debug-login` test image).
 
 Five downloads are not in Ubuntu as a usable package. They are downloaded as exact files, pinned by URL and SHA-256

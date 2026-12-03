@@ -2,7 +2,7 @@
 
 Status: **draft for the owners to approve.** This is a summary of the published terms, read on 2026-11-18, not legal advice.
 Where it matters, ask a lawyer or the vendor. The decisions it touches are 1 (the image is built in CI and downloaded), 6
-(VSCodium, Code::Blocks and Geany only) and 14 (licence policy), in `sessions/DECISIONS.md` of the planning workspace.
+(VSCodium and Code::Blocks only) and 14 (licence policy), in `sessions/DECISIONS.md` of the planning workspace.
 
 ## Policy (decision 14)
 
@@ -11,7 +11,7 @@ we meet its conditions.
 
 - **Our code:** stays Apache-2.0. Its Rust dependencies are limited to permissive licences (MIT, Apache-2.0, BSD, ISC and similar) by the
   `[licenses]` allow list in each repository's `deny.toml`, checked by `cargo deny` on every PR.
-- **The image:** the Linux kernel, the GNU tools, Squid, XFCE, Code::Blocks and Geany are GPL or LGPL. We may use any such software, as a
+- **The image:** the Linux kernel, the GNU tools, Squid, XFCE and Code::Blocks are GPL or LGPL. We may use any such software, as a
   separate program that is never linked into our code, if we keep every notice and licence text and publish the source offer below.
 - **Never in the published image:** anything proprietary or not redistributable. This is why the editor is VSCodium (MIT) and not
   Microsoft's VS Code binary, which is not GPL but a proprietary licence that forbids redistribution.
@@ -30,7 +30,6 @@ which most licences allow only on conditions. An admin building an image for the
 | VSCodium (VS Code built without Microsoft branding) | MIT | Yes | Keep the MIT notice. Extensions come from Open VSX, not the Microsoft marketplace |
 | Linux Mint repository (`--profile mint` only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
 | Code::Blocks | GPL v3 (SDK: LGPL v3) | Yes | Source offer, keep the notice and licence text |
-| Geany | GPL v2 or later | Yes | Source offer, keep the notice and licence text |
 | Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Not checked yet | Read the Mozilla trademark policy before shipping a branded Firefox with our policies and bookmarks |
 | OpenJDK 21, Python 3, GCC, Kotlin | GPLv2 with Classpath exception, PSF, GPL with runtime exception, Apache 2.0 | Yes in general | Not checked in detail; keep notices, source offer |
 | Keeper OS parts (ck-agent and the others) | Apache 2.0 (`LICENSE`) | Yes | Keep the licence file |
@@ -71,14 +70,14 @@ Options, in the order I would pick:
 1. **VSCodium** instead of VS Code. MIT licence, same editor, no Microsoft telemetry or branding, so it also suits a locked contest
    stick. Costs: extensions come from Open VSX (the Microsoft marketplace may not be used with it), and the Microsoft C/C++ extension is
    not available, so C++ support would use open ones (clangd, for example). Contestants who know VS Code will find it nearly the same.
-2. Drop it. Code::Blocks and Geany are enough for the five languages.
+2. Drop it. Code::Blocks is enough for the five languages.
 3. Have each admin add it on their own computer when making sticks. This keeps us from publishing it, but it is still the admin
    giving it to others, so it needs the same legal check, and the lock leaves no way to fetch it on the stick later.
 
 **Decided (decision 6): VSCodium.** The image build installs VSCodium at a pinned version, preinstalls open extensions only (no
 Microsoft-only ones), and disables any built-in AI assistant.
 
-## GPL software (Code::Blocks, Geany, and most of the system)
+## GPL software (Code::Blocks and most of the system)
 
 Redistribution is allowed if we:
 
