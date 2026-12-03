@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use ck_agent_uplink::Executor;
 use ck_protocol::Action;
@@ -30,6 +30,23 @@ impl Executor for SystemExecutor {
                 ],
             ),
             _ => Err("This agent does not recognise that command.".to_owned()),
+        }
+    }
+
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        // A screen that does not answer must not hold up heartbeats and reports.
+        let output = Command::new("timeout")
+            .args(["15", "/usr/local/bin/ck-screenshot"])
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| format!("The screenshot helper could not be run: {e}"))?;
+        if output.status.success() && !output.stdout.is_empty() {
+            Ok(output.stdout)
+        } else {
+            Err(format!(
+                "The screenshot helper ended with {}.",
+                output.status
+            ))
         }
     }
 }

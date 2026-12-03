@@ -29,6 +29,14 @@ pub trait Executor {
     /// # Errors
     /// A short reason, shown in the log only. It is never sent to the Hub.
     fn run(&self, action: &Action) -> Result<(), String>;
+
+    /// A JPEG of the screen, for [`Action::Screenshot`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only.
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        Err("this machine cannot take a picture of its screen".to_owned())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -120,7 +128,15 @@ impl Uplink {
 
         // The kind is logged, never the text of a message.
         tracing::info!(command = %command.id, kind = kind_of(&command.action), "running a Hub command");
-        match executor.run(&command.action) {
+        let outcome = match &command.action {
+            // Done only when the Hub has the whole picture.
+            Action::Screenshot => executor.picture().and_then(|jpeg| {
+                self.upload_screenshot(&command.id, &jpeg)
+                    .map_err(|error| error.to_string())
+            }),
+            action => executor.run(action),
+        };
+        match outcome {
             Ok(()) => CommandAck {
                 command_id: command.id.clone(),
                 result: AckResult::Ok,
@@ -140,6 +156,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::LockScreen => "lock_screen",
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
+        Action::Screenshot => "screenshot",
         _ => "unknown",
     }
 }

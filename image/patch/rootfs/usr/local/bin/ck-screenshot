@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# One picture of the screen as a JPEG on standard output, for the Hub's screenshot command. Runs as root from
+# ck-agent; the agent takes the picture only for a signed command.
+set -euo pipefail
+export DISPLAY=:0
+# The X server's auth file: whatever Xorg was started with (-auth), else LightDM's usual place (as in ck-recorder).
+# shellcheck disable=SC2009
+auth=$(ps -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2) || auth=
+for file in "$auth" /var/run/lightdm/root/$DISPLAY /run/lightdm/root/$DISPLAY; do
+  if [[ -n $file && -r $file ]]; then
+    export XAUTHORITY=$file
+    break
+  fi
+done
+exec ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -draw_mouse 1 -i "$DISPLAY" -frames:v 1 -q:v 5   -c:v mjpeg -f image2pipe -
