@@ -48,34 +48,50 @@ struct Placed {
 /// [`Error`] when the record of placed files cannot be read or written, or a folder cannot be made.
 pub fn apply_files(root: &Root, loaded: &Loaded) -> Result<(), Error> {
     let before = read_placed(root);
-    let mut kept = take_back(root, before);
-
     let wanted = &loaded.config.settings.files;
     let account = account(root);
-    let mut placed = Vec::new();
+    // Everything a listed file belongs at, with the checksum the settings give it.
+    let mut plan = Vec::new();
+    for file in wanted {
+        for place in places(root, file, account.is_some()) {
+            plan.push((place, file));
+        }
+    }
+    // What an earlier boot placed and the settings still list is kept as it is, even when the file
+    // is no longer on the partition: only what is no longer listed goes.
+    let (mut kept, present) = take_back(root, before, &plan);
+
     let mut contents = Vec::new();
     for file in wanted {
+        let paths: Vec<String> = places(root, file, account.is_some())
+            .into_iter()
+            .filter(|path| !present.contains(path))
+            .collect();
+        if paths.is_empty() {
+            continue;
+        }
         if let Some(bytes) = read_verified(root, file) {
-            contents.push((file, bytes));
+            contents.push((paths, bytes));
         }
     }
     // The record goes down first: a power cut after a file is placed but before it is noted would
     // leave a file nobody takes back. Noting a file that was not placed yet costs nothing, because
     // taking back checks the file's hash.
-    for (file, bytes) in &contents {
-        let hash = ck_crypto::sha256_hex(bytes);
-        for place in places(root, file, account.is_some()) {
-            placed.push((place, hash.clone(), bytes));
+    for (paths, bytes) in &contents {
+        let sha256 = ck_crypto::sha256_hex(bytes);
+        for path in paths {
+            kept.push(Placed {
+                path: path.clone(),
+                sha256: sha256.clone(),
+            });
         }
     }
-    kept.extend(placed.iter().map(|(path, sha256, _)| Placed {
-        path: path.clone(),
-        sha256: sha256.clone(),
-    }));
     write_placed(root, &kept)?;
 
-    for (path, _, bytes) in &placed {
-        place(root, path, bytes, account.as_ref())?;
+    for (paths, bytes) in &contents {
+        for path in paths {
+            place(root, path, bytes, account.as_ref())?;
+        }
     }
     Ok(())
 }
@@ -164,26 +180,42 @@ fn place(
     if !prepare_folder(root, folder, absolute, account)? {
         return Ok(());
     }
-    // `create_new` fails on any existing name, a link included, so nothing of the contestant's is
-    // replaced and no link is followed.
+    let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    // The bytes are written and flushed under a temporary name and then linked to the final one, so
+    // a power cut leaves a whole file at the name or none: a half-written file there would be kept
+    // by every later boot, which never replaces a name that is taken.
+    let temporary = folder.join(leftover_name(name));
+    // A leftover of an interrupted run; `create_new` below never follows a link put in its place.
+    let _ = fs::remove_file(&temporary);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     set_mode(&mut options, 0o644);
-    let mut file = match options.open(&target) {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            tracing::warn!("{absolute} already exists; not replaced");
-            return Ok(());
-        }
-        Err(e) => return Err(Error::io(format!("placing {absolute}"), e)),
-    };
-    let result = file.write_all(bytes).and_then(|()| file.sync_all());
-    if let Err(e) = result {
-        drop(file);
-        let _ = fs::remove_file(&target);
+    let written = options.open(&temporary).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temporary);
         return Err(Error::io(format!("placing {absolute}"), e));
     }
-    Ok(())
+    // `hard_link` fails on any existing name, a link included, so nothing of the contestant's is
+    // replaced and no link is followed.
+    let linked = fs::hard_link(&temporary, &target);
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            tracing::warn!("{absolute} already exists; not replaced");
+            Ok(())
+        }
+        Err(e) => Err(Error::io(format!("placing {absolute}"), e)),
+    }
+}
+
+fn leftover_name(name: &str) -> String {
+    format!(".{name}.ck-tmp")
 }
 
 /// Makes sure `folder` is a real folder: one the contestant made into a link is never followed, and
@@ -212,29 +244,72 @@ fn prepare_folder(
     Ok(true)
 }
 
-/// Removes what an earlier boot placed, when it is still that file: a regular file of root with the
-/// bytes that were placed. A file the contestant replaced, or a link, is left alone. Returns the
-/// entries that could not be removed, to try again.
-fn take_back(root: &Root, before: Vec<Placed>) -> Vec<Placed> {
+/// Takes back what an earlier boot placed and the settings no longer list, when it is still that
+/// file: a regular file of root with the bytes that were placed, in a folder that is not a link. A
+/// file the contestant replaced, or a link, is left alone.
+///
+/// Returns the records to keep, and the paths of placements that are intact and still listed
+/// (`plan`), which need nothing more. Records of files that could not be removed are kept to try
+/// again.
+fn take_back(
+    root: &Root,
+    before: Vec<Placed>,
+    plan: &[(String, &StickFile)],
+) -> (Vec<Placed>, Vec<String>) {
     // Placed by this agent, so owned by whoever owns its record: root on the stick.
     let Ok(record) = fs::metadata(root.path(PLACED)) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
-    let mut stuck = Vec::new();
+    let mut kept = Vec::new();
+    let mut present = Vec::new();
     for entry in before {
         let path = root.path(&entry.path);
+        // A link as the folder would lead the removal to a file elsewhere that happens to have the
+        // same name and bytes.
+        if !in_real_folder(&path) {
+            continue;
+        }
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
         if !meta.is_file() || !same_owner(&meta, &record) || !has_hash(&path, &entry.sha256) {
             continue;
         }
-        if let Err(e) = fs::remove_file(&path) {
+        let listed = plan
+            .iter()
+            .any(|(wanted, file)| *wanted == entry.path && file.sha256 == entry.sha256);
+        if listed {
+            present.push(entry.path.clone());
+            kept.push(entry);
+        } else if let Err(e) = fs::remove_file(&path) {
             tracing::warn!("cannot take back {}: {e}", entry.path);
-            stuck.push(entry);
+            kept.push(entry);
+        } else {
+            remove_leftover(&path, &record);
         }
     }
-    stuck
+    (kept, present)
+}
+
+/// Whether the folder of `path` is a real folder and not a link to one.
+fn in_real_folder(path: &Path) -> bool {
+    path.parent()
+        .and_then(|folder| fs::symlink_metadata(folder).ok())
+        .is_some_and(|meta| meta.is_dir())
+}
+
+/// Removes the temporary file of an interrupted placement beside `path`, when it is a plain file
+/// of the agent's.
+fn remove_leftover(path: &Path, record: &fs::Metadata) {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return;
+    };
+    let leftover = folder.join(leftover_name(name));
+    if fs::symlink_metadata(&leftover).is_ok_and(|meta| meta.is_file() && same_owner(&meta, record))
+    {
+        let _ = fs::remove_file(leftover);
+    }
 }
 
 fn has_hash(path: &Path, sha256: &str) -> bool {

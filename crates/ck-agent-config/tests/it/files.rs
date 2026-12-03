@@ -303,3 +303,55 @@ fn hostile_names_and_stored_names_stop_the_settings_before_anything_is_placed() 
         assert!(!exists(&dir, "etc/skel/Desktop/passwd"));
     }
 }
+
+#[test]
+fn a_file_still_listed_stays_when_its_source_is_gone() {
+    let bytes = b"keep me".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    run(&root).expect("first boot");
+    fs::remove_file(dir.path().join("ck-config/file-1")).expect("source gone");
+    run(&root).expect("second boot");
+    assert_eq!(read(&dir, "home/contestant/Desktop/a.txt"), bytes);
+    assert_eq!(read(&dir, "etc/skel/Desktop/a.txt"), bytes);
+    // And it is still taken back when the settings stop listing it.
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("third boot");
+    assert!(!exists(&dir, "home/contestant/Desktop/a.txt"));
+}
+
+#[test]
+fn a_half_written_leftover_of_a_power_cut_does_not_keep_the_file_away() {
+    let bytes = b"complete file".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    // What an interrupted run leaves under the temporary name.
+    put(&dir, "home/contestant/Desktop/.a.txt.ck-tmp", b"compl");
+    run(&root).expect("apply");
+    assert_eq!(read(&dir, "home/contestant/Desktop/a.txt"), bytes);
+    assert!(!exists(&dir, "home/contestant/Desktop/.a.txt.ck-tmp"));
+    assert!(!exists(&dir, "etc/skel/Desktop/.a.txt.ck-tmp"));
+}
+
+#[test]
+fn taking_back_never_goes_through_a_folder_that_became_a_link() {
+    let bytes = b"same bytes".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    run(&root).expect("first boot");
+
+    // The contestant swaps Desktop for a link to a folder that holds a file of the same name and
+    // bytes, which the agent could remove as root.
+    let elsewhere = TempDir::new().expect("elsewhere");
+    fs::write(elsewhere.path().join("a.txt"), bytes).expect("decoy");
+    fs::rename(
+        dir.path().join("home/contestant/Desktop"),
+        dir.path().join("home/contestant/Desktop.old"),
+    )
+    .expect("move");
+    symlink(elsewhere.path(), dir.path().join("home/contestant/Desktop")).expect("link");
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("second boot");
+
+    assert_eq!(
+        fs::read(elsewhere.path().join("a.txt")).expect("decoy"),
+        bytes
+    );
+}
