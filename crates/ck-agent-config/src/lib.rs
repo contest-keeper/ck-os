@@ -6,6 +6,7 @@ mod apply;
 mod branding;
 mod enrolment;
 mod error;
+mod files;
 mod load;
 mod root;
 mod trust;
@@ -18,6 +19,7 @@ pub use apply::{
 pub use branding::apply_branding;
 pub use enrolment::{PendingEnrolment, read_applied_config};
 pub use error::Error;
+pub use files::apply_files;
 pub use load::{Loaded, blocking_problems, load};
 pub use root::Root;
 pub use trust::{Booted, TRUST_MARKER, Trust, load_for_boot, load_last_good, write_trust};

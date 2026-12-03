@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, bluetooth_unblock_needed,
+    Error, Root, Trust, apply_basics, apply_branding, apply_files, bluetooth_unblock_needed,
     finish_bluetooth_unblock, load_for_boot, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
@@ -176,6 +176,10 @@ fn apply_config(root: &Root) -> ExitCode {
     }
     if let Err(error) = apply_branding(root, &loaded) {
         tracing::error!("applying the branding failed: {error}");
+        failed = true;
+    }
+    if let Err(error) = apply_files(root, &loaded) {
+        tracing::error!("placing the files failed: {error}");
         failed = true;
     }
     if root.is_real_root() {
