@@ -12,4 +12,4 @@ for file in "$auth" /var/run/lightdm/root/$DISPLAY /run/lightdm/root/$DISPLAY; d
     break
   fi
 done
-exec ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -draw_mouse 1 -i "$DISPLAY" -frames:v 1 -q:v 5   -c:v mjpeg -f image2pipe -
+exec ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -draw_mouse 1 -i "$DISPLAY" -frames:v 1 -q:v 5 -c:v mjpeg -f image2pipe -

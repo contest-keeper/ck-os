@@ -36,7 +36,7 @@ impl Executor for SystemExecutor {
     fn picture(&self) -> Result<Vec<u8>, String> {
         // A screen that does not answer must not hold up heartbeats and reports.
         let output = Command::new("timeout")
-            .args(["15", "/usr/local/bin/ck-screenshot"])
+            .args(["-k", "5", "15", "/usr/local/bin/ck-screenshot"])
             .stderr(Stdio::inherit())
             .output()
             .map_err(|e| format!("The screenshot helper could not be run: {e}"))?;
