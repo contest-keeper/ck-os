@@ -63,3 +63,87 @@ fn the_desk_takes_plain_messages_and_refuses_the_rest() {
     assert_eq!(read[6].id, 7);
     assert_eq!(read[6].from, Sender::Team);
 }
+
+/// The name is asked only while the settings carry the protocol's default, and is taken once.
+#[test]
+fn a_team_is_named_once_until_a_reset() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("etc/ck")).expect("folder");
+    let settings = |team: &str| {
+        let file = format!(
+            r#"{{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
+                "team":"{team}","site":"Lab 1","api":{{"url":"http://127.0.0.1:9"}}}}"#
+        );
+        fs::write(root.join("etc/ck/config.json"), file).expect("settings");
+        Uplink::load(root)
+            .expect("load")
+            .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"))
+    };
+    let start = Instant::now();
+    let name = |team: &str| json!({ "team": team }).to_string().into_bytes();
+
+    let named = settings("Team A").answer(&name("Other"), start, at());
+    assert!(!named.ask_team && named.error.is_some());
+
+    let mut desk = settings("default team");
+    assert!(desk.answer(b"{}", start, at()).ask_team);
+    for bad in ["  ", "default team", "a\nb", &"x".repeat(65)] {
+        assert!(
+            desk.answer(&name(bad), start, at()).error.is_some(),
+            "{bad:?}"
+        );
+    }
+    let taken = desk.answer(&name(" The Segfaults "), start, at());
+    assert_eq!((taken.error, taken.ask_team), (None, false));
+    // The reply may have been lost: the same name asked again still succeeds, without a second event.
+    let repeated = desk.answer(&name("The Segfaults"), start, at());
+    assert_eq!(repeated.error, None);
+    // After a restart of the agent too.
+    let again = settings("default team").answer(&name("Other"), start, at());
+    assert!(!again.ask_team && again.error.is_some());
+
+    let events = Queue::open(root.join("var/lib/ck/queue"))
+        .expect("queue")
+        .pending()
+        .expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.kind, EventKind::Team);
+    assert_eq!(events[0].1.payload, json!({"team": "The Segfaults"}));
+}
+
+/// The name is queued before it is saved: when saving fails, the retry saves the queued name, not a new one.
+#[test]
+fn a_queued_team_name_is_saved_on_retry_and_queued_once() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("etc/ck")).expect("folder");
+    fs::write(
+        root.join("etc/ck/config.json"),
+        r#"{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
+            "team":"default team","site":"Lab 1","api":{"url":"http://127.0.0.1:9"}}"#,
+    )
+    .expect("settings");
+    let mut desk = Uplink::load(root)
+        .expect("load")
+        .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"));
+    let start = Instant::now();
+    let name = |team: &str| json!({ "team": team }).to_string().into_bytes();
+
+    // A folder where the file belongs makes the save fail after the event was queued.
+    let file = root.join("var/lib/ck/messages/team");
+    fs::create_dir_all(&file).expect("blocker");
+    let first = desk.answer(&name("First"), start, at());
+    assert!(first.error.is_some() && first.ask_team);
+    fs::remove_dir(&file).expect("unblock");
+
+    let retry = desk.answer(&name("Second"), start, at());
+    assert_eq!((retry.error, retry.ask_team), (None, false));
+    assert_eq!(fs::read_to_string(&file).expect("saved"), "First");
+    let events = Queue::open(root.join("var/lib/ck/queue"))
+        .expect("queue")
+        .pending()
+        .expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.payload, json!({"team": "First"}));
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Keeper OS: the messages between the team and the organisers.
+"""Keeper OS: the messages between the team and the organisers, and the question for the team's name.
 
 One copy runs per desktop. The autostart entry keeps it in the background, where it asks ck-agent for the messages
 every few seconds and opens the window, maximized, when the organisers wrote. The desktop icon opens the same window.
@@ -53,6 +53,8 @@ class Messages(Gtk.Application):
         self.shown = None
         self.acknowledged = 0
         self.busy = False
+        self.question = None
+        self.put_off = False
         self.seen_file = os.path.join(GLib.get_user_config_dir(), "ck-messages-seen")
 
     def do_startup(self):
@@ -95,6 +97,8 @@ class Messages(Gtk.Application):
     def do_command_line(self, command_line):
         if "--background" not in command_line.get_arguments():
             self.open()
+            self.put_off = False
+            self.refresh()
         return 0
 
     def open(self):
@@ -126,6 +130,8 @@ class Messages(Gtk.Application):
         self.exchange({"message": text}, lambda answer: self.sent(answer, text))
 
     def sent(self, answer, text):
+        if answer is None:
+            return
         if answer["error"]:
             self.status.set_text(answer["error"])
         else:
@@ -152,21 +158,69 @@ class Messages(Gtk.Application):
                 answer["messages"]
             except (OSError, ValueError, KeyError, TypeError):
                 answer = None
-            GLib.idle_add(self.answered, answer, done)
+            GLib.idle_add(self.answered, answer, request, done)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def answered(self, answer, done):
+    def answered(self, answer, request, done):
         self.busy = False
         if answer is None:
             self.status.set_text(UNAVAILABLE)
+            if done:
+                done(None)
             return False
         self.show_history(answer["messages"])
         if self.status.get_text() == UNAVAILABLE:
             self.status.set_text("")
+        if answer.get("ask_team") and "team" not in request:
+            self.ask_team()
         if done:
             done(answer)
         return False
+
+    def ask_team(self):
+        # Closed without a name, the question comes back at the next start or when Messages is opened.
+        if self.question or self.put_off:
+            return
+        self.question = Gtk.Dialog(title="Team name", application=self)
+        self.question.set_keep_above(True)
+        self.question.set_default_size(420, -1)
+        box = self.question.get_content_area()
+        box.set_spacing(8)
+        box.set_property("margin", 12)
+        label = Gtk.Label(label="_Team name (the organisers see it; it is asked only once):", use_underline=True, xalign=0, wrap=True)
+        entry = Gtk.Entry(max_length=64, activates_default=True)
+        label.set_mnemonic_widget(entry)
+        problem = Gtk.Label(xalign=0, wrap=True)
+        for widget in (label, entry, problem):
+            box.add(widget)
+        save = self.question.add_button("_Save", Gtk.ResponseType.OK)
+        save.get_style_context().add_class("suggested-action")
+        self.question.set_default_response(Gtk.ResponseType.OK)
+        self.question.connect("response", self.team_response, entry, problem)
+        self.question.show_all()
+        entry.grab_focus()
+
+    def team_response(self, dialog, response, entry, problem):
+        if response != Gtk.ResponseType.OK:
+            self.put_off = True
+            self.close_question(dialog)
+        elif self.busy:
+            problem.set_text("One moment, then save it again.")
+        else:
+            self.exchange({"team": entry.get_text()}, lambda answer: self.team_saved(answer, dialog, problem))
+
+    def team_saved(self, answer, dialog, problem):
+        if answer is None:
+            problem.set_text("The name could not be saved. Try again.")
+        elif answer["error"]:
+            problem.set_text(answer["error"])
+        else:
+            self.close_question(dialog)
+
+    def close_question(self, dialog):
+        self.question = None
+        dialog.destroy()
 
     def show_history(self, messages):
         text = "\n".join(line(message) for message in messages) or "No messages yet."

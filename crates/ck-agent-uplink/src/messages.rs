@@ -1,4 +1,4 @@
-//! The messages between the team and the organisers.
+//! The messages between the team and the organisers, and the team's name.
 //!
 //! The history is a root-only file. The contestant's messages window talks to the agent over a local
 //! socket: every request is untrusted bytes from the contestant's session, answered with the history.
@@ -10,13 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ck_protocol::{EventKind, StickId, StickMessage, Timestamp};
+use ck_protocol::{EventKind, Settings, StickId, StickMessage, TeamName, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
 use crate::{Error, Queue, Uplink};
 
 const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
+/// The name the team typed. While it is there the question is not asked again; a team reset removes it.
+const TEAM_FILE: &str = "var/lib/ck/messages/team";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -48,12 +50,16 @@ pub struct Entry {
 struct Request {
     /// Left out to only read the history.
     message: Option<String>,
+    /// The team's name, taken only while the stick asks for it.
+    team: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Answer {
-    /// Why the message was not taken, in words for the contestant.
+    /// Why the request was not taken, in words for the contestant.
     pub error: Option<&'static str>,
+    /// The settings name no team and none was typed yet.
+    pub ask_team: bool,
     pub messages: Vec<Entry>,
 }
 
@@ -97,6 +103,10 @@ pub struct Desk {
     queue: Queue,
     stick: StickId,
     boot: String,
+    /// The settings carry the protocol's default team name, which means nobody named the team.
+    unnamed: bool,
+    /// A team name already queued whose local save failed: a retry finishes the save and queues nothing more.
+    committed: Option<String>,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
@@ -108,6 +118,7 @@ impl Desk {
         let _guard = HISTORY.lock().unwrap_or_else(PoisonError::into_inner);
         Answer {
             error,
+            ask_team: self.asks_for_team(),
             messages: history(&self.root),
         }
     }
@@ -118,6 +129,9 @@ impl Desk {
         }
         let request: Request =
             serde_json::from_slice(request).map_err(|_| "The request was not understood.")?;
+        if let Some(team) = request.team {
+            return self.name_team(&team, at);
+        }
         let Some(text) = request.message else {
             return Ok(());
         };
@@ -147,6 +161,51 @@ impl Desk {
         }
         Ok(())
     }
+
+    fn asks_for_team(&self) -> bool {
+        self.unnamed && !self.root.join(TEAM_FILE).is_file()
+    }
+
+    fn name_team(&mut self, team: &str, at: Timestamp) -> Result<(), &'static str> {
+        let name = TeamName {
+            team: team.trim().to_owned(),
+        };
+        if !name.is_valid() || name.team == Settings::default().team {
+            return Err("Write a team name of 1 to 64 characters.");
+        }
+        let path = self.root.join(TEAM_FILE);
+        if !self.asks_for_team() {
+            // The answer to a request whose reply was lost is asked again: the same name is still a success.
+            let saved = fs::read_to_string(&path).ok();
+            return if saved.as_deref() == Some(name.team.as_str()) {
+                Ok(())
+            } else {
+                // Asked once: afterwards the contestant cannot take another name.
+                Err("This computer already has a team name.")
+            };
+        }
+        let failed = |error: Error| {
+            tracing::warn!("the team name cannot be saved: {error}");
+            "The team name cannot be saved. Please tell an organiser."
+        };
+        // Once queued, the name is final even when saving it fails: the retry saves it, whatever was typed.
+        let team = if let Some(team) = self.committed.clone() {
+            team
+        } else {
+            let payload = serde_json::to_value(&name).expect("a team name always serializes");
+            self.queue
+                .push(&self.stick, &self.boot, EventKind::Team, payload, at)
+                .map_err(failed)?;
+            self.committed = Some(name.team.clone());
+            name.team
+        };
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
+        }
+        write_atomically(&path, team.as_bytes()).map_err(failed)?;
+        self.committed = None;
+        Ok(())
+    }
 }
 
 impl Uplink {
@@ -159,6 +218,8 @@ impl Uplink {
             queue,
             stick: stick.clone(),
             boot: boot.to_owned(),
+            unnamed: self.config.settings.team.trim() == Settings::default().team,
+            committed: None,
             taken: VecDeque::new(),
         }
     }
