@@ -144,12 +144,18 @@ fn live_list(root: &Root) -> Result<Option<String>, Error> {
     }
 }
 
+/// Reported while the proxy's file does not hold the saved list. It is the hash of no list, so the
+/// Hub sends its list again; leaving the field out would say the stick cannot take one.
+const NOT_APPLIED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// The hash the heartbeat reports: of the saved list, and only while the proxy's file holds it.
 #[must_use]
-pub fn applied_sites_sha256(root: &Root, settings: &Settings) -> Option<String> {
+pub fn applied_sites_sha256(root: &Root, settings: &Settings) -> String {
     let sites = saved_sites(root);
-    let applied = wanted(root, settings, &sites).ok()? == live_list(root).ok()?;
-    applied.then(|| allowed_sites_sha256(&sites))
+    match (wanted(root, settings, &sites), live_list(root)) {
+        (Ok(wanted), Ok(live)) if wanted == live => allowed_sites_sha256(&sites),
+        _ => NOT_APPLIED.to_owned(),
+    }
 }
 
 #[cfg(test)]

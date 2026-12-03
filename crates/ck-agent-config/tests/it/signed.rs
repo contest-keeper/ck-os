@@ -330,10 +330,10 @@ fn the_saved_allowed_sites_are_applied_at_boot_without_a_hub() {
     assert!(!list.contains("docs.example.org"), "{list}");
     assert_eq!(
         applied_sites_sha256(&stick.root, &booted.loaded.config.settings),
-        Some(allowed_sites_sha256(&[
+        allowed_sites_sha256(&[
             "docs.example.org".to_owned(),
             "*.judge.example.net".to_owned()
-        ]))
+        ])
     );
 
     // A damaged or hostile saved list reaches nothing, and the stick says it has none.
@@ -343,7 +343,7 @@ fn the_saved_allowed_sites_are_applied_at_boot_without_a_hub() {
         assert!(!stick.allowlist().contains("judge"));
         assert_eq!(
             applied_sites_sha256(&stick.root, &booted.loaded.config.settings),
-            Some(allowed_sites_sha256(&[]))
+            allowed_sites_sha256(&[])
         );
     }
 }
@@ -356,7 +356,7 @@ fn the_sites_go_on_top_of_the_images_list_and_leave_it_as_it_was_when_cleared() 
     fs::create_dir_all(list.parent().expect("parent")).expect("squid folder");
     fs::write(&list, ".image.example.org\n").expect("the image's list");
     let settings = stick.boot().expect("boot").loaded.config.settings;
-    let hash = |sites: &[String]| Some(allowed_sites_sha256(sites));
+    let hash = allowed_sites_sha256;
     assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&[]));
 
     let sites = ["judge.example.net".to_owned()];
@@ -377,7 +377,7 @@ fn the_sites_go_on_top_of_the_images_list_and_leave_it_as_it_was_when_cleared() 
 
     // A file that does not hold the saved list is not reported as applied.
     fs::write(&list, ".image.example.org\n").expect("overwrite");
-    assert_eq!(applied_sites_sha256(&stick.root, &settings), None);
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), "0".repeat(64));
     stick.boot().expect("boot");
     assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&sites));
 

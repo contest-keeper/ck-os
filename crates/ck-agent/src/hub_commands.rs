@@ -52,7 +52,10 @@ impl Executor for SystemExecutor {
                 "reload-or-restart",
                 "squid.service",
             ],
-        )
+        )?;
+        // A proxy that dies reading the new list does so just after the signal.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        run("systemctl", &["is-active", "--quiet", "squid.service"])
     }
 
     fn picture(&self) -> Result<Vec<u8>, String> {

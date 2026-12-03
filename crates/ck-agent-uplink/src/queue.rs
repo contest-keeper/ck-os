@@ -94,7 +94,8 @@ impl Queue {
         if full {
             // A number is left out, so the Hub sees that a report is missing. Once until the next
             // one is taken: a caller may try the same report again every few seconds.
-            if !state.gap {
+            // Not for network reports: the proxy log's reader keeps a refused one and sends it later.
+            if kind != EventKind::Network && !state.gap {
                 state.last_seq += 1;
                 state.gap = true;
                 if let Err(error) = self.save_state(&state) {

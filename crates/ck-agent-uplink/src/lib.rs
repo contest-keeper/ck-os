@@ -201,7 +201,7 @@ impl Uplink {
                 mode: settings.recording.mode,
                 state: recorder,
             },
-            allowed_sites_sha256: applied_sites_sha256(&Root::new(&self.root), settings),
+            allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
             config_trust: config_trust(&self.root),
         }
     }
