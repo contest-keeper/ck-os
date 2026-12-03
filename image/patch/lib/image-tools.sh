@@ -31,7 +31,7 @@ find_linux_partition() {
 prepare_payload() {
   local source_directory=$1
   local payload_directory=$2
-  cp -r "$source_directory" "$payload_directory"
+  cp -R "$source_directory" "$payload_directory"
   # Only text files are here at this point; the agent binary is added afterwards.
   find "$payload_directory" -type f -exec sed -i 's/\r$//' {} +
 }
