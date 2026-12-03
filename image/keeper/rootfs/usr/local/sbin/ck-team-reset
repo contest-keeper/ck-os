@@ -69,6 +69,11 @@ for kind in m s q; do
     while read -r id; do ipcrm "-$kind" "$id" 2>/dev/null || true; done
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
+# The next team does not read this team's messages. ck-agent writes the history from its own process, so it is
+# stopped while the file goes: a write between its read and the delete would bring the old messages back.
+systemctl stop ck-uplink.service 2>/dev/null || true
+rm -f "$root/var/lib/ck/messages/history.json"
+systemctl start ck-uplink.service 2>/dev/null || true
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"

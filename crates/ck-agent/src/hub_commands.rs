@@ -16,7 +16,7 @@ pub struct SystemExecutor;
 impl Executor for SystemExecutor {
     fn run(&self, action: &Action) -> Result<(), String> {
         match action {
-            Action::Message { text } => notify("Organisers", text),
+            Action::Message { text } => organiser_message(text),
             Action::LockScreen => screen_command(false),
             Action::UnlockScreen => screen_command(true),
             // Delayed, so the acknowledgement reaches the Hub before the network goes down.
@@ -49,6 +49,18 @@ impl Executor for SystemExecutor {
             ))
         }
     }
+}
+
+/// Keeps a message for the messages window, which opens it maximized. An image without the window
+/// shows a notice instead.
+fn organiser_message(text: &str) -> Result<(), String> {
+    let root = Path::new("/");
+    if !root.join("usr/local/bin/ck-messages").is_file() {
+        return notify("Organisers", text);
+    }
+    let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
+    ck_agent_uplink::keep_message(root, ck_agent_uplink::Sender::Organisers, text, at)
+        .map_err(|e| e.to_string())
 }
 
 fn screen_command(unlock: bool) -> Result<(), String> {

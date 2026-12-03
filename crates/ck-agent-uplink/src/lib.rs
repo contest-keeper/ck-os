@@ -6,10 +6,14 @@
 
 mod commands;
 mod enrolment;
+mod messages;
 mod queue;
 mod recordings;
 
 pub use commands::Executor;
+#[cfg(unix)]
+pub use messages::serve as serve_messages;
+pub use messages::{Answer, Desk, Entry, Sender, keep_message};
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
