@@ -8,7 +8,7 @@ use ck_protocol::{Settings, StickConfig, UploadMode, Wifi};
 use crate::error::Error;
 use crate::load::Loaded;
 use crate::root::Root;
-use crate::sites::apply_saved;
+use crate::sites::{apply_saved, merged};
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
@@ -302,24 +302,24 @@ fn recording_conf(config: &StickConfig) -> String {
     conf
 }
 
-/// One site per line with a leading dot, so Squid also allows the subdomains. Names are lowercased
-/// and each one is listed once.
+/// One site per line with a leading dot, so Squid also allows the subdomains.
 pub(crate) fn allowlist(settings: &Settings) -> Option<String> {
-    let mut sites: Vec<String> = Vec::new();
-    for site in &settings.network.allowed_domains {
-        let site = site.trim_start_matches('.').to_ascii_lowercase();
-        if !sites.contains(&site) {
-            sites.push(site);
-        }
-    }
+    let sites: Vec<String> = settings
+        .network
+        .allowed_domains
+        .iter()
+        .map(|site| format!(".{}", site.trim_start_matches('.')))
+        .collect();
     if sites.is_empty() {
         return None;
     }
-    let mut list = GENERATED.to_owned();
-    for site in sites {
-        let _ = writeln!(list, ".{site}");
-    }
-    Some(list)
+    Some(merged(
+        &sites.join(
+            "
+",
+        ),
+        &[],
+    ))
 }
 
 /// Replaces the file in one step, so a crash never leaves a half-written file: the content goes to

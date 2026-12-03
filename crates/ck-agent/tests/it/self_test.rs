@@ -54,10 +54,7 @@ fn reports_what_apply_config_wrote_and_never_the_secret() {
     assert_eq!(report.applied.team.as_deref(), Some("Team A"));
     assert_eq!(report.applied.site.as_deref(), Some("Lab 1"));
     assert_eq!(report.applied.recording_mode.as_deref(), Some("low"));
-    assert_eq!(
-        report.applied.allowed_domains,
-        ["example.org", "docs.example.org"]
-    );
+    assert_eq!(report.applied.allowed_domains, ["example.org"]);
     assert!(report.applied.config_hash_matches);
     assert!((report.uptime_seconds - 41.5).abs() < f64::EPSILON);
     let names: Vec<&str> = report.units.iter().map(|u| u.name.as_str()).collect();
@@ -137,7 +134,6 @@ fn reports_the_organisers_sites_next_to_the_settings_ones() {
     fs::write(saved.join("allowed.json"), r#"["judge.example.net"]"#).expect("saved list");
     assert_eq!(agent(&["apply-config"], dir.path()).status.code(), Some(0));
     let report = report_of(&agent(&["self-test"], dir.path()));
-    // The settings' narrower `.docs.example.org` is covered by `.example.org`.
     assert_eq!(
         report.applied.allowed_domains,
         ["example.org", "judge.example.net"]

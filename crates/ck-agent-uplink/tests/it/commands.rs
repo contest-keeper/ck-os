@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Mutex;
@@ -430,8 +430,17 @@ fn a_reply_with_two_full_site_lists_is_read() {
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("a request");
-        let mut request = [0; 8192];
-        let _ = stream.read(&mut request).expect("read");
+        // The whole request first: closing with bytes unread would reset the connection.
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut length = 0;
+        let mut line = String::new();
+        while reader.read_line(&mut line).expect("a header") > 2 {
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().expect("a length");
+            }
+            line.clear();
+        }
+        reader.read_exact(&mut vec![0; length]).expect("the body");
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

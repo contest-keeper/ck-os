@@ -51,9 +51,9 @@ fn wanted(root: &Root, settings: &Settings, sites: &[String]) -> Result<Option<S
     Ok(Some(merged(&base.unwrap_or_default(), sites)))
 }
 
-/// The base list and the organiser's sites as one list without covered entries. Squid refuses to
+/// The base list and the organiser's sites as one sorted list, lowercased and without covered entries. Squid refuses to
 /// start ("Bungled") on a name listed next to a wildcard that covers it, so none may stay.
-fn merged(base: &str, sites: &[String]) -> String {
+pub(crate) fn merged(base: &str, sites: &[String]) -> String {
     let mut domains: BTreeSet<String> = base
         .lines()
         .map(str::trim)
@@ -115,9 +115,8 @@ pub fn apply_allowed_sites(
     let saved = serde_json::to_vec(sites).expect("a list of names serializes");
     let save = || write(root, SAVED, &saved, 0o644).map_err(|e| e.to_string());
     let before = live_list(root).map_err(|e| e.to_string())?;
-    if wanted(root, settings, sites).map_err(|e| e.to_string())? == before {
-        return save();
-    }
+    // Reloaded also when the file holds this list already: an earlier run may have stopped between
+    // writing it and the reload.
     let result = write_allowlist(root, settings, sites)
         .map_err(|e| e.to_string())
         .and_then(|()| reload())
