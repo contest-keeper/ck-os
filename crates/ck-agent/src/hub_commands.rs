@@ -51,7 +51,7 @@ impl Executor for SystemExecutor {
     }
 }
 
-/// Keeps a message for the messages window, which tells the contestant by a notification. An image without the window
+/// Keeps a message for the messages window, which opens it maximized. An image without the window
 /// shows a notice instead.
 fn organiser_message(text: &str) -> Result<(), String> {
     let root = Path::new("/");
