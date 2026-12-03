@@ -390,7 +390,7 @@ install_payload() {
   for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
-  cp -r --no-preserve=ownership "$payload/." "$MNT/"
+  cp -R --no-preserve=ownership "$payload/." "$MNT/"
 }
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
@@ -744,7 +744,7 @@ if [[ $SERIAL_CONSOLE -eq 0 ]] && grep -q 'ttyS0' "$MNT/boot/grub/grub.cfg"; the
   echo "ERROR: a build without --serial-console still has a serial console in GRUB" >&2
   exit 1
 fi
-if grep -iE '^(menuentry|submenu) ' "$MNT/boot/grub/grub.cfg" | grep -qi ubuntu; then
+if grep -qiE '^(menuentry|submenu) .*ubuntu' "$MNT/boot/grub/grub.cfg"; then
   echo "ERROR: a GRUB menu entry still says Ubuntu" >&2
   exit 1
 fi
