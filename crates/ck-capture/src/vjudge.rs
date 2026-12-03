@@ -38,12 +38,19 @@ struct Awaiting {
     since: Instant,
 }
 
+/// Sign-ins `VJudge` has not answered yet.
+struct SignIn {
+    /// Left out when forms overlap: an answer cannot be matched to its form, so none of them names anybody.
+    name: Option<String>,
+    open: usize,
+    since: Instant,
+}
+
 /// Watches `VJudge` for submissions.
 #[derive(Default)]
 pub struct Vjudge {
     user: Option<String>,
-    /// The name in a sign-in `VJudge` has not answered yet.
-    signing_in: Option<String>,
+    signing_in: Option<SignIn>,
     pending: Vec<Pending>,
     awaiting: Vec<Awaiting>,
 }
@@ -163,7 +170,20 @@ impl Rule for Vjudge {
     fn on_request(&mut self, request: &Request) -> Vec<Output> {
         let head = &request.head;
         if head.method == "POST" && is_vjudge(head) && head.path() == "/user/login" {
-            self.signing_in = sign_in_name(request);
+            let now = Instant::now();
+            self.signing_in = Some(match self.signing_in.take() {
+                // One that was never answered stops counting after the hold.
+                Some(old) if now.saturating_duration_since(old.since) < HOLD => SignIn {
+                    name: None,
+                    open: old.open + 1,
+                    since: now,
+                },
+                _ => SignIn {
+                    name: sign_in_name(request),
+                    open: 1,
+                    since: now,
+                },
+            });
             return Vec::new();
         }
         let Some(submission) = submission_from(request) else {
@@ -186,12 +206,19 @@ impl Rule for Vjudge {
             return Vec::new();
         }
         if request.path() == "/user/login" {
+            let Some(mut waiting) = self.signing_in.take() else {
+                return Vec::new();
+            };
+            waiting.open -= 1;
             // A refused sign-in is answered with an error status and names nobody.
-            let Some(name) = self
-                .signing_in
+            let name = waiting
+                .name
                 .take()
-                .filter(|_| (200..300).contains(&response.status))
-            else {
+                .filter(|_| (200..300).contains(&response.status));
+            if waiting.open > 0 {
+                self.signing_in = Some(waiting);
+            }
+            let Some(name) = name else {
                 return Vec::new();
             };
             let event = login(&name);
@@ -431,6 +458,21 @@ mod tests {
                 payload: json!({"platform": "vjudge", "username": "ana"}),
             }]
         );
+    }
+
+    #[test]
+    fn overlapping_sign_ins_name_nobody_and_the_next_one_counts_again() {
+        let mut rule = Vjudge::new();
+        let (mut post, head) = submit("/user/login", "unused");
+        post.body = b"username=ana".to_vec();
+        let _ = rule.on_request(&post);
+        post.body = b"username=somebody-else".to_vec();
+        let _ = rule.on_request(&post);
+        for status in [400, 200] {
+            assert_eq!(rule.on_response(&head, &json_answer(status, "")), []);
+        }
+        let _ = rule.on_request(&post);
+        assert_eq!(rule.on_response(&head, &json_answer(200, "")).len(), 1);
     }
 
     #[test]
