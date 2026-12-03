@@ -118,7 +118,9 @@ class VSCodiumButtonTests(unittest.TestCase):
         package = json.loads((TOOLBAR / "package.json").read_text())
         commands = {c["command"]: c for c in package["contributes"]["commands"]}
         self.assertEqual(set(commands), {"ck.run", "ck.debug"})
-        for item in package["contributes"]["menus"]["editor/title"]:
+        menu = package["contributes"]["menus"]["editor/title"]
+        self.assertEqual({item["command"] for item in menu}, {"ck.run", "ck.debug"})
+        for item in menu:
             self.assertIn(item["command"], commands)
             self.assertTrue(item["group"].startswith("navigation"))
             self.assertEqual(item["when"], "resourceLangId == cpp")  # the run helper builds C++ only
