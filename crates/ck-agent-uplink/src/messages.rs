@@ -105,6 +105,8 @@ pub struct Desk {
     boot: String,
     /// The settings carry the protocol's default team name, which means nobody named the team.
     unnamed: bool,
+    /// A team name already queued whose local save failed: a retry finishes the save and queues nothing more.
+    committed: Option<String>,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
@@ -164,30 +166,45 @@ impl Desk {
         self.unnamed && !self.root.join(TEAM_FILE).is_file()
     }
 
-    fn name_team(&self, team: &str, at: Timestamp) -> Result<(), &'static str> {
-        // Asked once: afterwards the contestant cannot take another name.
-        if !self.asks_for_team() {
-            return Err("This computer already has a team name.");
-        }
+    fn name_team(&mut self, team: &str, at: Timestamp) -> Result<(), &'static str> {
         let name = TeamName {
             team: team.trim().to_owned(),
         };
         if !name.is_valid() || name.team == Settings::default().team {
             return Err("Write a team name of 1 to 64 characters.");
         }
+        let path = self.root.join(TEAM_FILE);
+        if !self.asks_for_team() {
+            // The answer to a request whose reply was lost is asked again: the same name is still a success.
+            let saved = fs::read_to_string(&path).ok();
+            return if saved.as_deref() == Some(name.team.as_str()) {
+                Ok(())
+            } else {
+                // Asked once: afterwards the contestant cannot take another name.
+                Err("This computer already has a team name.")
+            };
+        }
         let failed = |error: Error| {
             tracing::warn!("the team name cannot be saved: {error}");
             "The team name cannot be saved. Please tell an organiser."
         };
-        let payload = serde_json::to_value(&name).expect("a team name always serializes");
-        self.queue
-            .push(&self.stick, &self.boot, EventKind::Team, payload, at)
-            .map_err(failed)?;
-        let path = self.root.join(TEAM_FILE);
+        // Once queued, the name is final even when saving it fails: the retry saves it, whatever was typed.
+        let team = if let Some(team) = self.committed.clone() {
+            team
+        } else {
+            let payload = serde_json::to_value(&name).expect("a team name always serializes");
+            self.queue
+                .push(&self.stick, &self.boot, EventKind::Team, payload, at)
+                .map_err(failed)?;
+            self.committed = Some(name.team.clone());
+            name.team
+        };
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
         }
-        write_atomically(&path, name.team.as_bytes()).map_err(failed)
+        write_atomically(&path, team.as_bytes()).map_err(failed)?;
+        self.committed = None;
+        Ok(())
     }
 }
 
@@ -202,6 +219,7 @@ impl Uplink {
             stick: stick.clone(),
             boot: boot.to_owned(),
             unnamed: self.config.settings.team.trim() == Settings::default().team,
+            committed: None,
             taken: VecDeque::new(),
         }
     }
