@@ -23,6 +23,7 @@ jobs:
       - name: Run image patch regression tests
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
+          CK_TOOLCHAIN_REQUIRED: '1'
         run: python3 -m unittest discover -s tests -v
   rust:
     permissions:

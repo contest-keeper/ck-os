@@ -6,9 +6,9 @@
       "type": "process",
       "command": "/usr/bin/xterm",
       "args": ["-hold", "-e", "/usr/local/bin/ck-run-file", "${file}"],
+      "options": { "cwd": "${fileDirname}" },
       "problemMatcher": [],
-      "presentation": { "reveal": "never" },
-      "group": { "kind": "build", "isDefault": true }
+      "presentation": { "reveal": "never" }
     }
   ]
 }

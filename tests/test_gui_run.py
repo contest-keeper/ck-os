@@ -28,6 +28,8 @@ class VSCodiumRunTests(unittest.TestCase):
         self.assertEqual(task["command"], "/usr/bin/xterm")
         self.assertIn("/usr/local/bin/ck-run-file", task["args"])
         self.assertIn("${file}", task["args"])
+        # A solution that opens "input.txt" must find it next to its source, as it does from Code::Blocks.
+        self.assertEqual(task["options"]["cwd"], "${fileDirname}")
 
     def test_helper_is_a_unix_script_and_installed_executable(self):
         self.assertNotIn(b"\r", RUN_FILE.read_bytes())
@@ -60,16 +62,20 @@ class HelperRunTests(unittest.TestCase):
 
     def test_runs_a_cpp_file_and_reports_its_exit_code(self):
         self.need("g++")
-        result = self.run_helper("a.cpp", 'int main(){ __builtin_puts("hello-ck"); return 3; }\n')
+        # The name must stay one argument: nothing in it may be read by a shell. Plain on Windows, because WSL's
+        # bash.exe reads the arguments through a shell of its own.
+        name = "a.cpp" if os.name == "nt" else "a b;$(exit 9).cpp"
+        result = self.run_helper(name, 'int main(){ __builtin_puts("hello-ck"); return 3; }\n')
         self.assertEqual(result.returncode, 3)
         self.assertIn("hello-ck", result.stdout)
         self.assertIn("exit code 3", result.stdout)
 
-    def test_unknown_extension_is_refused(self):
+    def test_a_file_that_is_not_cpp_is_refused(self):
         self.need("bash")
-        result = self.run_helper("a.txt", "x")
+        result = self.run_helper("a.py", "print('hello-ck')\n")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no way to run", result.stderr)
+        self.assertIn("only C++", result.stderr)
+        self.assertNotIn("hello-ck", result.stdout)
 
 
 if __name__ == "__main__":
