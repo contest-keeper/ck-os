@@ -405,3 +405,43 @@ fn a_leftover_is_removed_when_its_file_never_arrived_and_is_no_longer_listed() {
     run(&root).expect("second boot");
     assert!(!exists(&dir, "home/contestant/Desktop/.a.txt.ck-tmp"));
 }
+
+#[test]
+fn a_folder_that_is_a_link_leaves_no_record_to_take_back_through() {
+    let bytes = b"same".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    // The real folder, with a file the agent did not place, is moved aside for a link.
+    let desktop = dir.path().join("home/contestant/Desktop");
+    let aside = dir.path().join("home/contestant/Desktop.old");
+    put(&dir, "home/contestant/Desktop/a.txt", bytes);
+    fs::rename(&desktop, &aside).expect("move");
+    let elsewhere = TempDir::new().expect("elsewhere");
+    symlink(elsewhere.path(), &desktop).expect("link");
+    run(&root).expect("first boot");
+
+    fs::remove_file(&desktop).expect("unlink");
+    fs::rename(&aside, &desktop).expect("move back");
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("second boot");
+    assert_eq!(read(&dir, "home/contestant/Desktop/a.txt"), bytes);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_taken_back_on_a_later_boot() {
+    let bytes = b"x".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    run(&root).expect("first boot");
+    let placed = dir.path().join("home/contestant/Desktop/a.txt");
+    let set = |mode| fs::set_permissions(&placed, fs::Permissions::from_mode(mode)).expect("mode");
+    set(0o000);
+    if fs::File::open(&placed).is_ok() {
+        eprintln!("skipped: this user reads files without permission");
+        return;
+    }
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("second boot");
+    assert!(exists(&dir, "home/contestant/Desktop/a.txt"));
+    set(0o644);
+    run(&root).expect("third boot");
+    assert!(!exists(&dir, "home/contestant/Desktop/a.txt"));
+}

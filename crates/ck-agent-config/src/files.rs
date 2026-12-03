@@ -75,6 +75,15 @@ pub fn apply_files(root: &Root, loaded: &Loaded) -> Result<(), Error> {
                 }
                 !taken
             })
+            // Nor is one in a folder `place` will refuse: the real folder may hold such a file.
+            .filter(|path| {
+                let folder = root.path(path).parent().map(fs::symlink_metadata);
+                let refused = matches!(folder, Some(Ok(meta)) if !meta.is_dir());
+                if refused {
+                    tracing::warn!("the folder of {path} is not a folder; not placed");
+                }
+                !refused
+            })
             .collect();
         if paths.is_empty() {
             continue;
@@ -294,9 +303,14 @@ fn take_back(
             kept.push(entry);
             continue;
         }
-        let ours = fs::symlink_metadata(&path).is_ok_and(|meta| {
-            meta.is_file() && same_owner(&meta, &record) && has_hash(&path, &entry.sha256)
-        });
+        let ours = match is_placed_file(&path, &record, &entry.sha256) {
+            Ok(ours) => ours,
+            Err(e) => {
+                tracing::warn!("cannot check {}: {e}", entry.path);
+                kept.push(entry);
+                continue;
+            }
+        };
         if ours {
             let listed = plan
                 .iter()
@@ -345,16 +359,23 @@ fn remove_leftover(path: &Path, record: &fs::Metadata) -> bool {
         .is_ok()
 }
 
-fn has_hash(path: &Path, sha256: &str) -> bool {
-    let Ok(file) = File::open(path) else {
-        return false;
+/// Whether `path` is still the file that was placed. An error means it could not be told, which is
+/// not the same as another file.
+fn is_placed_file(path: &Path, record: &fs::Metadata, sha256: &str) -> std::io::Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
+    if !meta.is_file() || !same_owner(&meta, record) {
+        return Ok(false);
+    }
     // A file past the largest one the settings allow is not one that was placed.
     let mut bytes = Vec::new();
-    let read = file
+    File::open(path)?
         .take(MAX_STICK_FILES_TOTAL_BYTES + 1)
-        .read_to_end(&mut bytes);
-    read.is_ok() && ck_crypto::sha256_hex(&bytes) == sha256
+        .read_to_end(&mut bytes)?;
+    Ok(ck_crypto::sha256_hex(&bytes) == sha256)
 }
 
 /// An unreadable or damaged record counts as empty: the files stay where they are rather than the
