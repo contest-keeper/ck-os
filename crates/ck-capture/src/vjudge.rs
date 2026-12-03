@@ -4,7 +4,8 @@
 //! A submit is `POST /contest/submit/{contest}/{problem}` with a form; `VJudge` answers `{"runId": n}`.
 //! The page then asks `POST /solution/data/{runId}`, whose answer names the author and `VJudge`'s own
 //! submit time. The Hub compares that time with what `VJudge` lists, so the stick's clock is not
-//! involved. Only public facts leave this module: no password, cookie, access code or source code.
+//! involved. A sign-in (`POST /user/login`, a 2xx when taken) names the user before any submit.
+//! Only public facts leave this module: no password, cookie, access code or source code.
 
 use std::time::{Duration, Instant};
 
@@ -37,10 +38,19 @@ struct Awaiting {
     since: Instant,
 }
 
+/// Sign-ins `VJudge` has not answered yet.
+struct SignIn {
+    /// Left out when forms overlap: an answer cannot be matched to its form, so none of them names anybody.
+    name: Option<String>,
+    open: usize,
+    since: Instant,
+}
+
 /// Watches `VJudge` for submissions.
 #[derive(Default)]
 pub struct Vjudge {
     user: Option<String>,
+    signing_in: Option<SignIn>,
     pending: Vec<Pending>,
     awaiting: Vec<Awaiting>,
 }
@@ -90,6 +100,34 @@ fn is_vjudge(head: &Head) -> bool {
     host == "vjudge.net" || host.ends_with(".vjudge.net")
 }
 
+/// The user name of a sign-in form; the password and the token next to it are never read.
+fn sign_in_name(request: &Request) -> Option<String> {
+    let head = &request.head;
+    let mut body = request.body.as_slice();
+    // The last field of a cut form may be half a value.
+    if request.body_truncated {
+        let whole = body.iter().rposition(|&byte| byte == b'&').unwrap_or(0);
+        body = &body[..whole];
+    }
+    let fields = pick(
+        head.header("content-type").unwrap_or(""),
+        body,
+        &["username"],
+    );
+    text(&fields, "username").filter(|name| is_name(name))
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64
+}
+
+fn login(name: &str) -> Output {
+    Output::Event {
+        kind: EventKind::Login,
+        payload: json!({ "platform": "vjudge", "username": name }),
+    }
+}
+
 /// `("871412", "C")` in `/contest/submit/871412/C`.
 fn submit_path(path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -136,6 +174,24 @@ fn submission_from(request: &Request) -> Option<Pending> {
 
 impl Rule for Vjudge {
     fn on_request(&mut self, request: &Request) -> Vec<Output> {
+        let head = &request.head;
+        if head.method == "POST" && is_vjudge(head) && head.path() == "/user/login" {
+            let now = Instant::now();
+            self.signing_in = Some(match self.signing_in.take() {
+                // One that was never answered stops counting after the hold.
+                Some(old) if now.saturating_duration_since(old.since) < HOLD => SignIn {
+                    name: None,
+                    open: old.open + 1,
+                    since: now,
+                },
+                _ => SignIn {
+                    name: sign_in_name(request),
+                    open: 1,
+                    since: now,
+                },
+            });
+            return Vec::new();
+        }
         let Some(submission) = submission_from(request) else {
             return Vec::new();
         };
@@ -154,6 +210,26 @@ impl Rule for Vjudge {
     fn on_response(&mut self, request: &Head, response: &Response) -> Vec<Output> {
         if !is_vjudge(request) || request.method != "POST" {
             return Vec::new();
+        }
+        if request.path() == "/user/login" {
+            let Some(mut waiting) = self.signing_in.take() else {
+                return Vec::new();
+            };
+            waiting.open -= 1;
+            // A refused sign-in is answered with an error status and names nobody.
+            let name = waiting
+                .name
+                .take()
+                .filter(|_| (200..300).contains(&response.status));
+            if waiting.open > 0 {
+                self.signing_in = Some(waiting);
+            }
+            let Some(name) = name else {
+                return Vec::new();
+            };
+            let event = login(&name);
+            self.user = Some(name);
+            return vec![event];
         }
         let answer: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
         if let Some(at) = self.pending.iter().position(|p| p.path == request.path()) {
@@ -196,7 +272,7 @@ impl Rule for Vjudge {
         let author = answer
             .get("author")
             .and_then(Value::as_str)
-            .filter(|name| !name.is_empty() && name.len() <= 64)
+            .filter(|name| is_name(name))
             .map(str::to_owned);
         let judge_time_ms = answer.get("submitTime").and_then(Value::as_i64);
         let waiting = self.awaiting.remove(at);
@@ -205,10 +281,7 @@ impl Rule for Vjudge {
             && self.user.as_deref() != Some(name)
         {
             self.user = Some(name.clone());
-            outputs.push(Output::Event {
-                kind: EventKind::Login,
-                payload: json!({ "platform": "vjudge", "username": name }),
-            });
+            outputs.push(login(name));
         }
         outputs.push(event(&waiting, author.as_deref(), judge_time_ms));
         outputs
@@ -371,6 +444,51 @@ mod tests {
         assert_eq!(told.len(), 1);
         assert_eq!(told[0]["submission_id"], 1);
         assert_eq!(told[0]["username"], Value::Null);
+    }
+
+    #[test]
+    fn a_sign_in_vjudge_takes_names_the_user_and_a_refused_one_does_not() {
+        let mut rule = Vjudge::new();
+        let (mut post, head) = submit("/user/login", "unused");
+        post.body = b"username=ana&password=hunter2-password&token=t".to_vec();
+        let _ = rule.on_request(&post);
+        assert_eq!(
+            events(rule.on_response(&head, &json_answer(400, r#"{"i18nKey":"x"}"#))),
+            NO_EVENTS
+        );
+        let _ = rule.on_request(&post);
+        assert_eq!(
+            rule.on_response(&head, &json_answer(204, "")),
+            [Output::Event {
+                kind: EventKind::Login,
+                payload: json!({"platform": "vjudge", "username": "ana"}),
+            }]
+        );
+    }
+
+    #[test]
+    fn overlapping_sign_ins_name_nobody_and_the_next_one_counts_again() {
+        let mut rule = Vjudge::new();
+        let (mut post, head) = submit("/user/login", "unused");
+        post.body = b"username=ana".to_vec();
+        let _ = rule.on_request(&post);
+        post.body = b"username=somebody-else".to_vec();
+        let _ = rule.on_request(&post);
+        for status in [400, 200] {
+            assert_eq!(rule.on_response(&head, &json_answer(status, "")), []);
+        }
+        let _ = rule.on_request(&post);
+        assert_eq!(rule.on_response(&head, &json_answer(200, "")).len(), 1);
+    }
+
+    #[test]
+    fn a_cut_form_never_names_half_a_user() {
+        let (mut post, _) = submit("/user/login", "unused");
+        post.body_truncated = true;
+        post.body = b"token=t&username=an".to_vec();
+        assert_eq!(sign_in_name(&post), None);
+        post.body = b"username=ana&password=hunt".to_vec();
+        assert_eq!(sign_in_name(&post).as_deref(), Some("ana"));
     }
 
     #[test]

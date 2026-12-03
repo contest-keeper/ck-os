@@ -1,4 +1,4 @@
-//! The password of the `ckadmin` account (decision 3: sudo only with a per-contest password).
+//! The password of the `admin` account (decision 3: sudo only with a per-contest password).
 //!
 //! The image ships the account with a locked password. When the settings carry
 //! `admin_password_hash`, the agent gives it to `chpasswd -e` on standard input at every boot. The
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The account the image creates, in the `sudo` group.
-const ACCOUNT: &str = "ckadmin";
+const ACCOUNT: &str = "admin";
 
 /// What `set_password` did.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,7 +27,7 @@ fn input_line(hash: &str) -> Option<String> {
     safe.then(|| format!("{ACCOUNT}:{hash}\n"))
 }
 
-/// Sets the password of `ckadmin` from `hash` with the program `chpasswd`, or locks the account with
+/// Sets the password of `admin` from `hash` with the program `chpasswd`, or locks the account with
 /// `passwd -l` when there is no hash, so a password the admin took out of the settings stops working.
 /// Both are paths, so a test can use stand-ins. Errors never contain the hash.
 pub fn set_password(chpasswd: &Path, passwd: &Path, hash: Option<&str>) -> io::Result<Outcome> {
@@ -77,7 +77,7 @@ mod tests {
 
     #[test]
     fn the_line_names_the_account_and_ends_with_one_newline() {
-        assert_eq!(input_line(HASH), Some(format!("ckadmin:{HASH}\n")));
+        assert_eq!(input_line(HASH), Some(format!("admin:{HASH}\n")));
     }
 
     #[test]
@@ -139,7 +139,7 @@ mod tests {
             );
             assert_eq!(
                 fs::read_to_string(dir.path().join("stdin")).expect("stdin"),
-                format!("ckadmin:{HASH}\n")
+                format!("admin:{HASH}\n")
             );
             let args = fs::read_to_string(dir.path().join("args")).expect("args");
             assert_eq!(args.trim(), "-e");
@@ -160,7 +160,7 @@ mod tests {
                 Outcome::Locked
             );
             let args = fs::read_to_string(dir.path().join("args")).expect("args");
-            assert_eq!(args.trim(), "-l ckadmin");
+            assert_eq!(args.trim(), "-l admin");
         }
 
         #[test]
