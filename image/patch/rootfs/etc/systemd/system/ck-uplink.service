@@ -18,8 +18,10 @@ ProtectHome=tmpfs
 BindReadOnlyPaths=/run/user
 ProtectSystem=strict
 # The queue of events waiting for the Hub, created root-only by systemd.
-StateDirectory=ck/queue ck/enrolment ck/messages
+StateDirectory=ck/queue ck/enrolment ck/messages ck/sites
 StateDirectoryMode=0700
+# set_allowed_sites rewrites the proxy's list here. An image without Squid has no such folder.
+ReadWritePaths=-/etc/squid
 # The socket of the contestant's messages window.
 RuntimeDirectory=ck-messages
 # Hardening: what the agent does needs none of these, so a bug in it cannot use them.

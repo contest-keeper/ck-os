@@ -713,9 +713,13 @@ fn network_reports_leave_room_in_a_filling_queue_for_logins_and_submissions() {
     }
     let (stick, boot) = uplink.identity();
     let add = |kind| queue.push(stick, boot, kind, json!({}), time());
+    assert_eq!(add(EventKind::Login).expect("a first login").seq, 1);
+    // Tried twice, as the proxy log's reader does: one number is left out, not one a try.
     assert!(matches!(add(EventKind::Network), Err(Error::Queue(_))));
-    add(EventKind::Submission).expect("a submission still fits");
-    add(EventKind::Login).expect("a login still fits");
+    assert!(matches!(add(EventKind::Network), Err(Error::Queue(_))));
+    let next = add(EventKind::Submission).expect("a submission still fits");
+    assert_eq!(next.seq, 3, "the Hub sees that a report is missing");
+    assert_eq!(add(EventKind::Login).expect("a login still fits").seq, 4);
 }
 
 #[test]

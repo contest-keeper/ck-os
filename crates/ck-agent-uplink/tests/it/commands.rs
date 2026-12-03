@@ -352,3 +352,100 @@ fn a_command_that_expires_while_the_one_before_runs_is_not_run() {
     assert_eq!(ran, 1);
     assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Expired));
 }
+
+#[test]
+fn a_site_list_is_applied_and_the_heartbeat_reports_its_hash() {
+    struct Proxy;
+    impl Executor for Proxy {
+        fn run(&self, action: &Action) -> Result<(), String> {
+            panic!("not a machine command: {action:?}")
+        }
+        fn reload_proxy(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let stick = stick();
+    let mut uplink = stick.uplink();
+    let hash = |uplink: &mut Uplink| {
+        uplink
+            .next_heartbeat(now(), RecorderState::Off)
+            .allowed_sites_sha256
+    };
+    // Sent from the start: it is how the Hub learns that this stick takes the command.
+    assert_eq!(
+        hash(&mut uplink),
+        Some(ck_protocol::allowed_sites_sha256(&[]))
+    );
+
+    let sites = vec!["example.org".to_owned()];
+    let set = signed(command(
+        "c-sites",
+        Action::SetAllowedSites {
+            sites: sites.clone(),
+        },
+    ));
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[set], now(), &Proxy),
+        1
+    );
+    assert_eq!(
+        hash(&mut uplink),
+        Some(ck_protocol::allowed_sites_sha256(&sites))
+    );
+
+    // A machine whose proxy cannot take the list says it failed and keeps reporting the old one.
+    let other = signed(command(
+        "c-other",
+        Action::SetAllowedSites { sites: Vec::new() },
+    ));
+    uplink.process_commands(&stick.queue, &[other], now(), &FakeExecutor::default());
+    assert_eq!(acks(&stick.queue)[1].result, AckResult::Failed);
+    assert_eq!(
+        hash(&mut uplink),
+        Some(ck_protocol::allowed_sites_sha256(&sites))
+    );
+}
+
+#[test]
+fn a_reply_with_two_full_site_lists_is_read() {
+    let sites: Vec<String> = (0..200)
+        .map(|n| format!("{}{n:03}.{0}.{0}.{}.org", "a".repeat(60), "b".repeat(50)))
+        .collect();
+    let list = |id| {
+        signed(command(
+            id,
+            Action::SetAllowedSites {
+                sites: sites.clone(),
+            },
+        ))
+    };
+    let reply = HeartbeatReply {
+        commands: vec![list("c-old"), list("c-new")],
+    };
+    let body = serde_json::to_string(&reply).expect("json");
+    assert!(body.len() > 90_000, "{}", body.len());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a request");
+        let mut request = [0; 8192];
+        let _ = stream.read(&mut request).expect("read");
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("answer");
+    });
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &url);
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let heartbeat = uplink.next_heartbeat(now(), RecorderState::Off);
+    let got = uplink
+        .send_heartbeat(&uplink.url().expect("url"), &heartbeat)
+        .expect("read");
+    server.join().expect("server");
+    assert_eq!(got, reply);
+}

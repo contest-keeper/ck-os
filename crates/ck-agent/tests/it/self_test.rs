@@ -128,3 +128,19 @@ fn writes_the_report_to_a_serial_port_file_when_asked() {
         .expect("valid");
     assert_eq!(report.applied.site.as_deref(), Some("Lab 1"));
 }
+
+#[test]
+fn reports_the_organisers_sites_next_to_the_settings_ones() {
+    let dir = configured_root();
+    let saved = dir.path().join("var/lib/ck/sites");
+    fs::create_dir_all(&saved).expect("folder");
+    fs::write(saved.join("allowed.json"), r#"["judge.example.net"]"#).expect("saved list");
+    assert_eq!(agent(&["apply-config"], dir.path()).status.code(), Some(0));
+    let report = report_of(&agent(&["self-test"], dir.path()));
+    // The settings' narrower `.docs.example.org` is covered by `.example.org`.
+    assert_eq!(
+        report.applied.allowed_domains,
+        ["example.org", "judge.example.net"]
+    );
+    assert!(report.applied.config_hash_matches);
+}

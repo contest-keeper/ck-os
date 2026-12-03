@@ -36,6 +36,25 @@ impl Executor for SystemExecutor {
         }
     }
 
+    fn reload_proxy(&self) -> Result<(), String> {
+        // The reload is only a signal, so the check comes first: a proxy that reads a bad file dies.
+        // Both are timed, so a hang cannot stop the heartbeats.
+        run("timeout", &["-k", "5", "30", "squid", "-k", "parse"])?;
+        // A proxy that is down is started, which brings it back with the old list after a failure.
+        run(
+            "timeout",
+            &[
+                "-k",
+                "5",
+                "60",
+                "systemctl",
+                "--no-ask-password",
+                "reload-or-restart",
+                "squid.service",
+            ],
+        )
+    }
+
     fn picture(&self) -> Result<Vec<u8>, String> {
         // A screen that does not answer must not hold up heartbeats and reports.
         let output = Command::new("timeout")

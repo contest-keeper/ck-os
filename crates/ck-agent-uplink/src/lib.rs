@@ -23,7 +23,9 @@ use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ck_agent_config::{PendingEnrolment, Root, blocking_problems, read_applied_config};
+use ck_agent_config::{
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+};
 use ck_protocol::{
     ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
@@ -48,8 +50,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Time after which a flush stops starting new requests.
 const FLUSH_BUDGET: Duration = Duration::from_secs(20);
 const SEQUENCE_FILE: &str = "var/lib/ck/queue/heartbeat.json";
-/// The most the Hub may answer with. A few commands are a few kilobytes.
-const MAX_ANSWER_BYTES: u64 = 64 * 1024;
+/// The most the Hub may answer with. A full list of allowed sites is about 52 KB, and a reply may
+/// carry an old and a new one next to other commands.
+const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 /// How long one heartbeat may take. A slow network must not make the next one late.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -198,6 +201,7 @@ impl Uplink {
                 mode: settings.recording.mode,
                 state: recorder,
             },
+            allowed_sites_sha256: applied_sites_sha256(&Root::new(&self.root), settings),
             config_trust: config_trust(&self.root),
         }
     }
