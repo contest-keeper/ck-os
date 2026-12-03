@@ -197,7 +197,7 @@ dependencies = [
 [[package]]
 name = "ck-crypto"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=4456a15f3401bb8bcd1efd2377eedd024f322a38#4456a15f3401bb8bcd1efd2377eedd024f322a38"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=1786b85a2850acf193438423adf1addc1a9e1a85#1786b85a2850acf193438423adf1addc1a9e1a85"
 dependencies = [
  "base64",
  "ck-protocol",
@@ -211,7 +211,7 @@ dependencies = [
 [[package]]
 name = "ck-image"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=4456a15f3401bb8bcd1efd2377eedd024f322a38#4456a15f3401bb8bcd1efd2377eedd024f322a38"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=1786b85a2850acf193438423adf1addc1a9e1a85#1786b85a2850acf193438423adf1addc1a9e1a85"
 dependencies = [
  "crc32fast",
  "fatfs",
@@ -224,7 +224,7 @@ dependencies = [
 [[package]]
 name = "ck-protocol"
 version = "0.1.0"
-source = "git+https://github.com/contest-keeper/ck-protocol?rev=4456a15f3401bb8bcd1efd2377eedd024f322a38#4456a15f3401bb8bcd1efd2377eedd024f322a38"
+source = "git+https://github.com/contest-keeper/ck-protocol?rev=1786b85a2850acf193438423adf1addc1a9e1a85#1786b85a2850acf193438423adf1addc1a9e1a85"
 dependencies = [
  "serde",
  "serde_json",
