@@ -329,3 +329,26 @@ fn a_command_with_an_unknown_action_does_not_drop_the_others() {
     let reply = heartbeat_to(&hub_answering(&body), &dir);
     assert_eq!(reply.commands, [known]);
 }
+
+/// Takes a moment for every command, as an upload does.
+struct Slow;
+
+impl Executor for Slow {
+    fn run(&self, _: &Action) -> Result<(), String> {
+        thread::sleep(std::time::Duration::from_millis(50));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_command_that_expires_while_the_one_before_runs_is_not_run() {
+    let stick = stick();
+    let mut late = command("c-late", Action::Shutdown);
+    late.expires_at = at("2026-11-18T10:01:00.010Z");
+    let commands = [signed(command("c-first", Action::LockScreen)), signed(late)];
+    let ran = stick
+        .uplink()
+        .process_commands(&stick.queue, &commands, now(), &Slow);
+    assert_eq!(ran, 1);
+    assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Expired));
+}

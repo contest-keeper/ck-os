@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use ck_agent_uplink::{Error, Queue, RecordingError, Uplink, recorder_state};
+use ck_agent_uplink::{Error, Executor, Queue, RecordingError, Uplink, recorder_state};
 use ck_protocol::{
-    EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecordingMode, Timestamp, Token,
-    verify_chain,
+    AckResult, Action, Command, CommandAck, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState,
+    RecordingMode, SignedCommand, StickId, Timestamp, Token, verify_chain,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -1092,4 +1092,76 @@ fn heartbeats_events_and_recordings_refuse_plain_http_to_another_machine() {
     assert_eq!(queue.pending().expect("pending").len(), 1);
     assert_eq!(uplink.upload_recordings().expect("no upload"), 0);
     assert!(pending.join("screen-1.mkv").exists());
+}
+
+/// Takes the same picture every time.
+struct Camera;
+
+impl Executor for Camera {
+    fn run(&self, _: &Action) -> Result<(), String> {
+        Err("only pictures here".to_owned())
+    }
+
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        Ok(b"jpeg".to_vec())
+    }
+}
+
+#[test]
+fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
+    let hub = fake_hub_replies(vec![
+        recording_status(0),
+        recording_reply(200, &json!({"next_chunk": 1})),
+        recording_reply(200, &json!({"complete": true})),
+        recording_reply(404, &json!({})),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    machine(dir.path(), &hub.base);
+    // The default upload setting keeps recordings on the stick; a screenshot goes anyway.
+    recording_settings(dir.path(), "keep", None, None);
+    let queue = Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
+    let commands: Vec<SignedCommand> = ["shot-1", "shot-2"]
+        .map(|id| {
+            ck_crypto::sign_command(
+                &Token::new(TOKEN),
+                Command {
+                    id: id.to_owned(),
+                    stick_id: StickId::parse("03c9f556").expect("id"),
+                    issued_at: time(),
+                    expires_at: "2026-11-12T10:05:00Z".parse().expect("time"),
+                    action: Action::Screenshot,
+                },
+            )
+        })
+        .into();
+
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert_eq!(
+        uplink.process_commands(&queue, &commands, time(), &Camera),
+        1
+    );
+    // Only one picture a reply; the Hub sends the other again with the next one.
+    assert_eq!(queue.pending().expect("pending").len(), 1);
+    assert_eq!(
+        uplink.process_commands(&queue, &commands[1..], time(), &Camera),
+        0
+    );
+
+    let results: Vec<AckResult> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .map(|(_, event)| {
+            serde_json::from_value::<CommandAck>(event.payload)
+                .expect("an ack")
+                .result
+        })
+        .collect();
+    assert_eq!(results, [AckResult::Ok, AckResult::Failed]);
+    let requests = hub.requests.lock().expect("requests");
+    let start: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("start");
+    assert_eq!(start["file"], "screenshot-shot-1.jpg");
+    assert_eq!(start["kind"], "snapshot");
+    assert_eq!(requests[1].body, b"jpeg");
+    assert!(requests[2].path.ends_with("/complete"));
 }

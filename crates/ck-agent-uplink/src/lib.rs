@@ -85,6 +85,11 @@ pub fn screen_unlock_supported(root: &Path) -> bool {
         && root.join("etc/systemd/system/ck-screen@.service").is_file()
 }
 
+/// Whether this image carries the helper that takes a picture of the screen.
+pub fn screenshot_supported(root: &Path) -> bool {
+    root.join("usr/local/bin/ck-screenshot").is_file()
+}
+
 /// One stick's reporting state: who it is, which boot this is, and the next sequence number.
 pub struct Uplink {
     root: PathBuf,
@@ -164,6 +169,7 @@ impl Uplink {
         let settings = &self.config.settings;
         Heartbeat {
             screen_unlock: screen_unlock_supported(&self.root),
+            screenshot: screenshot_supported(&self.root),
             stick_id: self.config.stick_id.clone(),
             boot_id: self.boot_id.clone(),
             seq: self.seq,
