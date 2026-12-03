@@ -660,6 +660,17 @@ fn enrolled(uplink: &Uplink, once: bool) -> bool {
     true
 }
 
+/// The primary group of the `contestant` account, the only group allowed to use the messages socket.
+#[cfg(unix)]
+fn contestant_group(root: &std::path::Path) -> Option<u32> {
+    let passwd = std::fs::read_to_string(root.join("etc/passwd")).ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some("contestant")).then_some(())?;
+        fields.nth(2)?.parse().ok()
+    })
+}
+
 /// Takes the contestant's messages from the window on this computer. Without it the stick still reports.
 fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
     #[cfg(unix)]
@@ -671,7 +682,11 @@ fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
         let served = Queue::open(root.join(QUEUE_FOLDER))
             .map_err(|e| e.to_string())
             .and_then(|queue| {
-                ck_agent_uplink::serve_messages(&socket, uplink.desk(queue))
+                ck_agent_uplink::serve_messages(
+                    &socket,
+                    contestant_group(root),
+                    uplink.desk(queue),
+                )
                     .map_err(|e| e.to_string())
             });
         if let Err(error) = served {
@@ -712,5 +727,26 @@ fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
             tracing::error!("cannot queue the event: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod contestant_group_tests {
+    use super::contestant_group;
+
+    #[test]
+    fn the_group_comes_from_the_contestant_line_only() {
+        let root = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(root.path().join("etc")).expect("etc");
+        std::fs::write(
+            root.path().join("etc/passwd"),
+            "root:x:0:0:r:/root:/bin/bash
+xcontestant:x:5:6::/h:/bin/sh
+contestant:x:1000:1001::/home/contestant:/bin/bash
+",
+        )
+        .expect("write");
+        assert_eq!(contestant_group(root.path()), Some(1001));
+        assert_eq!(contestant_group(&root.path().join("none")), None);
     }
 }

@@ -169,7 +169,7 @@ impl Uplink {
 /// # Errors
 /// When the socket cannot be made.
 #[cfg(unix)]
-pub fn serve(path: &Path, mut desk: Desk) -> std::io::Result<()> {
+pub fn serve(path: &Path, group: Option<u32>, mut desk: Desk) -> std::io::Result<()> {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -200,8 +200,13 @@ pub fn serve(path: &Path, mut desk: Desk) -> std::io::Result<()> {
     // A socket left by an earlier run cannot be bound again.
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
-    // The contestant's session connects as an ordinary user; what it may ask for is all in `answer`.
-    fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
+    // Only root and the contestant's group may connect, never other accounts; what the window may
+    // ask for is all in `answer`. Without a group nobody but root can connect.
+    if let Some(group) = group {
+        std::os::unix::fs::chown(path, None, Some(group))?;
+    }
+    let mode = if group.is_some() { 0o660 } else { 0o600 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     std::thread::Builder::new().spawn(move || {
         for stream in listener.incoming() {
             let served = stream.and_then(|mut stream| {
