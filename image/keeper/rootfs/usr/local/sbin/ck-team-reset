@@ -30,6 +30,16 @@ else
   }
 fi
 
+# Nobody signs the old account in again while it is being removed; useradd below puts the new one back. A failure
+# stops the reset here, before a Hub lock is lifted.
+if id -u "$user" >/dev/null 2>&1; then
+  # On a line of its own, so a failed lookup stops the reset instead of reading as "not a member".
+  member_of=$(id -nG "$user")
+  if [[ " $member_of " == *" nopasswdlogin "* ]]; then
+    gpasswd --delete "$user" nopasswdlogin >/dev/null
+  fi
+fi
+
 rm -f "$root/run/ck-reset-allowed"
 # A Hub screen lock freezes the contestant's slice and leaves its marker in /run/ck-screen. The reset ends the lock
 # as well: otherwise the new desktop would be refused (ck-screen pam) and ck-screen unlock could not find the old
@@ -60,7 +70,7 @@ for kind in m s q; do
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
 
-useradd --uid "$uid" --create-home --shell /bin/bash "$user"
+useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"
 passwd --lock "$user" >/dev/null
 chage --lastday "$(date -u +%F)" "$user"

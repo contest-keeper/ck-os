@@ -212,7 +212,7 @@ fn record_trust(root: &Root, trust: &Trust) {
     }
 }
 
-/// Gives `ckadmin` the password the admin chose. Without a hash the account is locked, also when an
+/// Gives `admin` the password the admin chose. Without a hash the account is locked, also when an
 /// earlier boot had set a password. A failed `chpasswd`
 /// leaves it locked (nobody can use sudo); a failed lock is logged, and the rest of the settings still apply.
 fn set_admin_password(hash: Option<&str>) {
