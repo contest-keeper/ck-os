@@ -124,7 +124,11 @@ SCALE_F="scale=trunc(iw*${SCALE}/2)*2:trunc(ih*${SCALE}/2)*2"
 
 # A segment left by a crash or a kill is published, not overwritten by the next capture.
 if [ -s "$OUT/.capturing.mkv" ]; then
-  mv -T -- "$OUT/.capturing.mkv" "$video_out/screen-recovered-$(date +%Y%m%d-%H%M%S-%N).mkv" || true
+  # If it cannot be published, stop: the next capture would overwrite it. systemd retries later.
+  if ! mv -T -- "$OUT/.capturing.mkv" "$video_out/screen-recovered-$(date +%Y%m%d-%H%M%S-%N).mkv"; then
+    echo "screen-record: cannot publish the segment left by the last run, not recording" >&2
+    exit 1
+  fi
 fi
 
 while true; do
