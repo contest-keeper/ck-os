@@ -19,6 +19,8 @@ use crate::{Error, Queue, Uplink};
 const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
 /// The name the team typed. While it is there the question is not asked again; a team reset removes it.
 const TEAM_FILE: &str = "var/lib/ck/messages/team";
+/// The contestant's own name, saved before the team file so the team file stays the "asked" marker.
+const PERSON_FILE: &str = "var/lib/ck/messages/person";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -50,8 +52,10 @@ pub struct Entry {
 struct Request {
     /// Left out to only read the history.
     message: Option<String>,
-    /// The team's name, taken only while the stick asks for it.
+    /// The team's name, taken only while the stick asks for it. It comes with `person`.
     team: Option<String>,
+    /// The name of the contestant at this computer.
+    person: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,7 +110,7 @@ pub struct Desk {
     /// The settings carry the protocol's default team name, which means nobody named the team.
     unnamed: bool,
     /// A team name already queued whose local save failed: a retry finishes the save and queues nothing more.
-    committed: Option<String>,
+    committed: Option<(String, String)>,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
@@ -130,7 +134,8 @@ impl Desk {
         let request: Request =
             serde_json::from_slice(request).map_err(|_| "The request was not understood.")?;
         if let Some(team) = request.team {
-            return self.name_team(&team, at);
+            let person = request.person.as_deref().unwrap_or_default();
+            return self.name_team(&team, person, at);
         }
         let Some(text) = request.message else {
             return Ok(());
@@ -166,21 +171,31 @@ impl Desk {
         self.unnamed && !self.root.join(TEAM_FILE).is_file()
     }
 
-    fn name_team(&mut self, team: &str, at: Timestamp) -> Result<(), &'static str> {
-        let name = TeamName {
-            team: team.trim().to_owned(),
+    fn name_team(&mut self, team: &str, person: &str, at: Timestamp) -> Result<(), &'static str> {
+        let (team, person) = (team.trim().to_owned(), person.trim().to_owned());
+        // Both names follow the protocol's rule for a name (1 to 64 characters, no control characters).
+        let valid = |text: &str| {
+            TeamName {
+                team: text.to_owned(),
+            }
+            .is_valid()
         };
-        if !name.is_valid() || name.team == Settings::default().team {
+        if !valid(&team) || team == Settings::default().team {
             return Err("Write a team name of 1 to 64 characters.");
+        }
+        if !valid(&person) {
+            return Err("Write your name, 1 to 64 characters.");
         }
         let path = self.root.join(TEAM_FILE);
         if !self.asks_for_team() {
-            // The answer to a request whose reply was lost is asked again: the same name is still a success.
-            let saved = fs::read_to_string(&path).ok();
-            return if saved.as_deref() == Some(name.team.as_str()) {
+            // The answer to a request whose reply was lost is asked again: the same names are still a success.
+            let saved = |file: &str| fs::read_to_string(self.root.join(file)).ok();
+            return if saved(TEAM_FILE).as_deref() == Some(team.as_str())
+                && saved(PERSON_FILE).as_deref() == Some(person.as_str())
+            {
                 Ok(())
             } else {
-                // Asked once: afterwards the contestant cannot take another name.
+                // Asked once: afterwards the contestant cannot take other names.
                 Err("This computer already has a team name.")
             };
         }
@@ -188,20 +203,22 @@ impl Desk {
             tracing::warn!("the team name cannot be saved: {error}");
             "The team name cannot be saved. Please tell an organiser."
         };
-        // Once queued, the name is final even when saving it fails: the retry saves it, whatever was typed.
-        let team = if let Some(team) = self.committed.clone() {
-            team
+        // Once queued, the names are final even when saving fails: the retry saves them, whatever was typed.
+        let (team, person) = if let Some(names) = self.committed.clone() {
+            names
         } else {
-            let payload = serde_json::to_value(&name).expect("a team name always serializes");
+            // `person` is a new field of the payload; a Hub that does not know it ignores it.
+            let payload = serde_json::json!({ "team": team, "person": person });
             self.queue
                 .push(&self.stick, &self.boot, EventKind::Team, payload, at)
                 .map_err(failed)?;
-            self.committed = Some(name.team.clone());
-            name.team
+            self.committed = Some((team.clone(), person.clone()));
+            (team, person)
         };
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
         }
+        write_atomically(&self.root.join(PERSON_FILE), person.as_bytes()).map_err(failed)?;
         write_atomically(&path, team.as_bytes()).map_err(failed)?;
         self.committed = None;
         Ok(())

@@ -23,6 +23,35 @@ if [[ $MODE != off ]]; then
 fi
 
 [[ -s "$text" || -n $notice ]] || exit 0
+
+# On a first start the Messages window asks the team for its names. The welcome comes after that, so the
+# two windows never open on top of each other. A stick without the Messages window does not wait. The wait is
+# bounded, so a contestant who closes the question without answering still gets the welcome.
+asking() {
+  python3 - <<'PY'
+import json
+import socket
+import sys
+
+try:
+    with socket.socket(socket.AF_UNIX) as link:
+        link.settimeout(3)
+        link.connect("/run/ck-messages/socket")
+        link.sendall(b"{}")
+        link.shutdown(socket.SHUT_WR)
+        with link.makefile("rb") as answer:
+            asked = json.loads(answer.read()).get("ask_team") is True
+except (OSError, ValueError, AttributeError):
+    sys.exit(1)
+sys.exit(0 if asked else 1)
+PY
+}
+if [[ -x /usr/local/bin/ck-messages ]]; then
+  for _ in $(seq 1 150); do
+    asking || break
+    sleep 2
+  done
+fi
 title=Welcome
 if [[ -s "$title_file" ]]; then
   title=$(head -n 1 "$title_file")
@@ -31,4 +60,4 @@ shown=$(mktemp)
 trap 'rm -f "$shown"' EXIT
 [[ -z $notice ]] || printf '%s\n\n' "$notice" >"$shown"
 [[ ! -s "$text" ]] || cat "$text" >>"$shown"
-zenity --text-info --title="$title" --filename="$shown" --width=520 --height=360
+zenity --text-info --title="$title" --filename="$shown" --width=640 --height=420 --ok-label=Continue

@@ -18,12 +18,27 @@ import gi
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 SOCKET = "/run/ck-messages/socket"
 EVERY_S = 5
 LIMIT = 500
 UNAVAILABLE = "Messages are not available on this computer right now."
+NAME_LIMIT = 64
+
+# One look for the windows of this program: dark text on light grey and white (contrast above 12:1), one blue
+# for the main button and the organisers' name (above 6:1 on white), 14 pt text, 12 px between things.
+STYLE = b"""
+window, dialog { background-color: #f4f6f8; color: #1f2933; font-size: 14pt; }
+textview, textview text { background-color: #ffffff; color: #1f2933; }
+scrolledwindow { border: 1px solid #9aa5b1; border-radius: 6px; }
+entry { min-height: 36px; padding: 0 8px; border-radius: 6px; background-color: #ffffff; color: #1f2933; }
+button { min-height: 40px; min-width: 96px; padding: 0 16px; border-radius: 6px; font-weight: bold; }
+button.suggested-action { background-image: none; background-color: #0b5cad; color: #ffffff; border-color: #0b5cad; }
+.problem { color: #b42318; font-weight: bold; }
+.hint { color: #52606d; font-size: 12pt; }
+.title { font-size: 18pt; font-weight: bold; }
+"""
 
 
 def ask(request):
@@ -36,14 +51,14 @@ def ask(request):
             return json.loads(answer.read())
 
 
-def line(message):
+def header(message):
     sender = "Organisers" if message["from"] == "organisers" else "Your team"
     try:
         # The stick's time is UTC; shown in the time of this computer.
         at = time.strftime("%H:%M", time.localtime(GLib.DateTime.new_from_iso8601(message["at"], None).to_unix()))
     except (AttributeError, TypeError):
         at = ""
-    return f"{sender}  {at}\n{message['text']}\n"
+    return sender, at
 
 
 class Messages(Gtk.Application):
@@ -59,13 +74,25 @@ class Messages(Gtk.Application):
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        style = Gtk.CssProvider()
+        style.load_from_data(STYLE)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
         self.window = Gtk.ApplicationWindow(application=self, title="Messages")
-        self.window.set_default_size(720, 520)
+        self.window.set_default_size(900, 640)
         self.window.set_icon_name("mail-unread")
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
         self.window.add(box)
 
-        self.history = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.history = Gtk.TextView(
+            editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            left_margin=12, right_margin=12, top_margin=8, bottom_margin=8,
+        )
+        tags = self.history.get_buffer()
+        tags.create_tag("organisers", weight=Pango.Weight.BOLD, foreground="#0b5cad")
+        tags.create_tag("team", weight=Pango.Weight.BOLD, foreground="#1f2933")
+        tags.create_tag("time", foreground="#52606d", scale=0.85)
         self.history.get_accessible().set_name("Messages so far")
         scroll = Gtk.ScrolledWindow(vexpand=True, shadow_type=Gtk.ShadowType.IN)
         scroll.add(self.history)
@@ -75,12 +102,15 @@ class Messages(Gtk.Application):
         box.add(label)
         self.entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         label.set_mnemonic_widget(self.entry)
-        writing = Gtk.ScrolledWindow(min_content_height=90, shadow_type=Gtk.ShadowType.IN)
+        writing = Gtk.ScrolledWindow(min_content_height=110, shadow_type=Gtk.ShadowType.IN)
+        self.entry.set_left_margin(8)
+        self.entry.set_top_margin(6)
         writing.add(self.entry)
         box.add(writing)
 
-        row = Gtk.Box(spacing=8)
+        row = Gtk.Box(spacing=12)
         self.status = Gtk.Label(xalign=0, hexpand=True, wrap=True)
+        self.status.get_style_context().add_class("hint")
         row.add(self.status)
         send = Gtk.Button(label="_Send", use_underline=True)
         send.get_style_context().add_class("suggested-action")
@@ -179,40 +209,61 @@ class Messages(Gtk.Application):
         return False
 
     def ask_team(self):
-        # Closed without a name, the question comes back at the next start or when Messages is opened.
+        # Closed without names, the question comes back at the next start or when Messages is opened.
         if self.question or self.put_off:
             return
-        self.question = Gtk.Dialog(title="Team name", application=self)
+        self.question = Gtk.Dialog(title="Welcome", application=self)
+        self.question.set_modal(True)
         self.question.set_keep_above(True)
-        self.question.set_default_size(420, -1)
+        self.question.set_position(Gtk.WindowPosition.CENTER)
+        self.question.set_default_size(560, -1)
         box = self.question.get_content_area()
-        box.set_spacing(8)
-        box.set_property("margin", 12)
-        label = Gtk.Label(label="_Team name (the organisers see it; it is asked only once):", use_underline=True, xalign=0, wrap=True)
-        entry = Gtk.Entry(max_length=64, activates_default=True)
-        label.set_mnemonic_widget(entry)
+        box.set_spacing(12)
+        box.set_property("margin", 20)
+        heading = Gtk.Label(label="Who is at this computer?", xalign=0)
+        heading.get_style_context().add_class("title")
+        note = Gtk.Label(label="The organisers see both names. You are asked only once.", xalign=0, wrap=True)
+        note.get_style_context().add_class("hint")
+        team_label = Gtk.Label(label="_Team name", use_underline=True, xalign=0)
+        team = Gtk.Entry(max_length=NAME_LIMIT, activates_default=False)
+        team_label.set_mnemonic_widget(team)
+        person_label = Gtk.Label(label="_Your name", use_underline=True, xalign=0)
+        person = Gtk.Entry(max_length=NAME_LIMIT, activates_default=True)
+        person_label.set_mnemonic_widget(person)
+        # Enter in the first field goes on to the second; Enter in the second saves.
+        team.connect("activate", lambda _: person.grab_focus())
         problem = Gtk.Label(xalign=0, wrap=True)
-        for widget in (label, entry, problem):
+        problem.get_style_context().add_class("problem")
+        for widget in (heading, note, team_label, team, person_label, person, problem):
             box.add(widget)
         save = self.question.add_button("_Save", Gtk.ResponseType.OK)
         save.get_style_context().add_class("suggested-action")
         self.question.set_default_response(Gtk.ResponseType.OK)
-        self.question.connect("response", self.team_response, entry, problem)
+        self.question.connect("response", self.team_response, team, person, problem)
         self.question.show_all()
-        entry.grab_focus()
+        team.grab_focus()
 
-    def team_response(self, dialog, response, entry, problem):
+    def team_response(self, dialog, response, team, person, problem):
         if response != Gtk.ResponseType.OK:
             self.put_off = True
             self.close_question(dialog)
+            return
+        team_name, person_name = team.get_text().strip(), person.get_text().strip()
+        if not team_name:
+            problem.set_text("Write the team name.")
+            team.grab_focus()
+        elif not person_name:
+            problem.set_text("Write your name.")
+            person.grab_focus()
         elif self.busy:
             problem.set_text("One moment, then save it again.")
         else:
-            self.exchange({"team": entry.get_text()}, lambda answer: self.team_saved(answer, dialog, problem))
+            request = {"team": team_name, "person": person_name}
+            self.exchange(request, lambda answer: self.team_saved(answer, dialog, problem))
 
     def team_saved(self, answer, dialog, problem):
         if answer is None:
-            problem.set_text("The name could not be saved. Try again.")
+            problem.set_text("The names could not be saved. Try again.")
         elif answer["error"]:
             problem.set_text(answer["error"])
         else:
@@ -223,11 +274,18 @@ class Messages(Gtk.Application):
         dialog.destroy()
 
     def show_history(self, messages):
-        text = "\n".join(line(message) for message in messages) or "No messages yet."
+        text = json.dumps(messages, sort_keys=True)
         if text != self.shown:
             self.shown = text
             buffer = self.history.get_buffer()
-            buffer.set_text(text)
+            buffer.set_text("")
+            for message in messages:
+                sender, at = header(message)
+                buffer.insert_with_tags_by_name(buffer.get_end_iter(), sender, message["from"])
+                buffer.insert_with_tags_by_name(buffer.get_end_iter(), f"   {at}\n", "time")
+                buffer.insert(buffer.get_end_iter(), f"{message['text']}\n\n")
+            if not messages:
+                buffer.set_text("No messages yet.")
             end = buffer.create_mark(None, buffer.get_end_iter(), False)
             self.history.scroll_to_mark(end, 0, True, 0, 1)
             buffer.delete_mark(end)
