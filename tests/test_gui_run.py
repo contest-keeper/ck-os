@@ -51,6 +51,12 @@ class VSCodiumRunTests(unittest.TestCase):
         # The program reads its input in this window; the integrated terminal is off.
         self.assertEqual(launch["terminal"], "/usr/bin/xterm")
 
+    def test_without_workspace_trust_no_folder_runs_a_task_by_being_opened(self):
+        settings = user_json("settings.json")
+        # Trust is off so that a single opened file can be run; this keeps a folder from starting tasks by itself.
+        self.assertFalse(settings["security.workspace.trust.enabled"])
+        self.assertEqual(settings["task.allowAutomaticTasks"], "off")
+
     def test_both_editors_compile_and_complete_the_same_standard(self):
         codeblocks = ElementTree.parse(CODEBLOCKS).getroot()
         self.assertEqual(codeblocks.findtext("compiler/sets/gcc/COMPILER_OPTIONS/str").strip(), "-std=c++20;")
