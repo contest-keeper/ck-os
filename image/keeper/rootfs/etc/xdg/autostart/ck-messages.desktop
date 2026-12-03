@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Keeper messages
-Comment=Opens the messages window when the organisers write
+Comment=Shows a notification when the organisers write
 Exec=/usr/local/bin/ck-messages --background
 Terminal=false
 X-GNOME-Autostart-enabled=true
+Icon=ck-messages
