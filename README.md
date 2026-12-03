@@ -23,10 +23,31 @@
 </p>
 
 Keeper OS is the bootable contest environment for
-[Contest Keeper](https://github.com/contest-keeper). It extends an existing Linux contest image
-with a patch and a Rust agent, `ck-agent`, that applies the organizer's settings at boot and
-reports to Keeper Hub. It targets x86-64 PCs booting from USB. Login and submission capture are
-not built yet.
+[Contest Keeper](https://github.com/contest-keeper). It is a disk image built from stock Ubuntu
+(Debian and Linux Mint profiles can be built too), with a Rust agent, `ck-agent`, that applies the
+organizer's settings at boot, reports to Keeper Hub and tells it about logins and submissions on
+Codeforces and vJudge. A patch can add the agent to an existing Linux contest image instead. It
+targets x86-64 PCs booting from USB.
+
+<p align="center">
+  <img src="docs/images/os-desktop.png" width="720" alt="The Keeper OS desktop at start, with icons for Home, Refresh Connection, Code::Blocks, VSCodium, Messages and Firefox and a welcome window saying that the screen is recorded">
+  <br>
+  <img src="docs/images/os-editor.png" width="720" alt="Code::Blocks on Keeper OS with a short C++ program and a terminal window showing its output, 42">
+  <br>
+  <sub>The desktop in a virtual machine, with sample code.</sub>
+</p>
+
+## On the stick
+
+- A desktop with Firefox, Code::Blocks and VSCodium (with run and debug buttons), and C, C++,
+  Java, Python and Kotlin.
+- A network lock and a proxy: the contestant reaches only the allowed sites, and the organizer
+  can add sites from the Hub.
+- The organizer's settings, applied at boot: computer name, wallpaper, bookmarks, welcome text,
+  files on the desktop and in Documents, Wi-Fi, USB storage and Bluetooth blocks, screen recording.
+- The team is asked for its name on the first start and can exchange messages with the organizers.
+- From the Hub the organizer can send a message, lock or unlock the screen, take a screenshot,
+  start or stop the recording and shut the computer down.
 
 ## How it fits
 
@@ -46,14 +67,21 @@ come from a contest machine. Watching Kilonova is not built yet. The pieces are
 
 ## What is here
 
-- `crates/ck-agent`: the program on the stick. `apply-config` applies the settings from the EFI
-  partition (`ck-config.service`), `uplink` sends signed heartbeats and queued events
-  (`ck-uplink.service`), `self-test` reports what was applied, for the VM test.
-- `crates/ck-agent-config`, `crates/ck-agent-uplink`, `crates/ck-selftest`: the libraries behind
-  those commands.
+- `crates/ck-agent`: the program on the stick. `apply-config` applies the settings from the
+  `CKCONFIG` partition (`ck-config.service`), `uplink` sends signed heartbeats and queued events
+  and runs the Hub's commands (`ck-uplink.service`), `capture` reads the proxy's traffic for
+  logins and submissions (`ck-capture.service`), `upload-recordings` sends recorded clips
+  (`ck-recording-upload.service`), `self-test` reports what was applied, for the VM test.
+- `crates/ck-agent-config`, `crates/ck-agent-uplink`, `crates/ck-capture`, `crates/ck-selftest`:
+  the libraries behind those commands.
 - `crates/ck-vmtest`: boots a stick image in QEMU and says PASS or FAIL.
-- `image/patch/`: the files added to the contest image (services, the network lock, the recorder,
-  the welcome window) and the script that installs them and the agent into an image.
+- `image/patch/`: the services, the network lock, the recorder and the welcome window, and the
+  script that installs them and the agent into an existing image.
+- `image/keeper/`: the desktop and system files of the images built from a distribution.
+- `image/profiles/`, `image/protected/`: the [distribution profiles](docs/image-profiles.md) and
+  the [protected, read-only image](docs/protected-image.md).
+- `tools/`: `build-image` builds an image, `qemu-smoke` boot-tests it, `publish-image` publishes
+  it.
 
 Base images and virtual machine disks are not distributed in this repository.
 
@@ -65,13 +93,16 @@ Each release on the [releases page](https://github.com/contest-keeper/ck-os/rele
 |---|---|
 | `ck-os-patch.tar.gz` | The image patch with the agent inside (`ck-agent`) and the version label of that release in `rootfs/etc/ck/image-version`. Unpack it and run `bash apply-to-image.sh --in-place <copy of the base image> --agent ck-agent`. |
 | `ck-agent-linux-x64` | The static agent alone. |
+| `THIRD-PARTY-LICENSES-ck-agent.txt` | The licences of the libraries in the agent. |
 | `SHA256SUMS.txt` | The checksum of every file. |
 
 The file names never change, so `.../releases/latest/download/<file>` always gives the newest
 release. Check a download with `sha256sum -c SHA256SUMS.txt` and prove it came from this
 repository's release workflow with `gh attestation verify <file> --repo contest-keeper/ck-os`.
 
-The base image itself (27.8 GiB) is not part of a release. Always patch a copy of it.
+Disk images are not files of a GitHub release. CI builds the Keeper OS images and, when
+publishing is switched on, uploads them for the Hub to serve. The contest image that the patch was
+written for (27.8 GiB) is not distributed. Always patch a copy of it.
 
 ## Build and run
 
@@ -80,6 +111,21 @@ Linux program:
 
 ```powershell
 pwsh tools/build-agent.ps1                                   # writes dist/ck-agent
+```
+
+Build a Keeper OS image with it, as root on Linux or in WSL2 (the tools it needs are listed in
+[docs/base-images.md](docs/base-images.md)):
+
+```sh
+sudo tools/build-image --out build
+```
+
+A release build of the agent applies settings only on an image that carries the public keys that
+sign them (`--config-public-keys`).
+
+Or patch an existing contest image:
+
+```powershell
 pwsh tools/patch-image.ps1 -Image C:\rcpc-test\copy.img      # a COPY of the contest image
 ```
 
@@ -96,10 +142,11 @@ cargo test
 python3 -m unittest discover -s tests -v    # on Linux or WSL
 ```
 
-The Python tests run the patch script against simulated filesystem tools; they do not modify a
-real image. Shell scripts are checked with ShellCheck. Booting a patched image in a virtual
-machine is described in [docs/testing.md](docs/testing.md); it needs the contest image and runs
-on a developer machine, not in CI. Real contest hardware has not been tested yet.
+The Python tests cover the patch script (against simulated filesystem tools), the image build
+and the programs on the desktop; they do not modify a real image. Shell scripts are checked with
+ShellCheck. CI builds images and boots them in QEMU with `tools/qemu-smoke`. Testing a configured
+stick image with `ck-vmtest` is described in [docs/testing.md](docs/testing.md); it needs a large
+image and runs on a developer machine, not in CI. Real contest hardware has not been tested yet.
 
 ## Contributing
 
