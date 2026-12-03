@@ -123,13 +123,17 @@ class Messages(Gtk.Application):
         if self.busy:
             self.status.set_text("One moment, then send it again.")
             return
-        self.exchange({"message": text}, self.sent)
+        self.exchange({"message": text}, lambda answer: self.sent(answer, text))
 
-    def sent(self, answer):
+    def sent(self, answer, text):
         if answer["error"]:
             self.status.set_text(answer["error"])
         else:
-            self.entry.get_buffer().set_text("")
+            # Only the draft that was sent goes: whatever was typed meanwhile stays.
+            buffer = self.entry.get_buffer()
+            drafted = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+            if drafted.replace("	", "    ").strip() == text:
+                buffer.set_text("")
             self.status.set_text("Saved. It is sent as soon as this computer reaches the contest server.")
 
     def refresh(self):
