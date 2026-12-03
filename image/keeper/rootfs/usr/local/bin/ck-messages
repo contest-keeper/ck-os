@@ -2,7 +2,8 @@
 """Keeper OS: the messages between the team and the organisers, and the question for the team's name.
 
 One copy runs per desktop. The autostart entry keeps it in the background, where it asks ck-agent for the messages
-every few seconds and opens the window, maximized, when the organisers wrote. The desktop icon opens the same window.
+every few seconds and shows a notification when the organisers wrote; only the contestant opens the window,
+from the desktop icon or the notification.
 ck-agent checks, keeps and sends everything; this program only shows and asks.
 """
 
@@ -81,7 +82,7 @@ class Messages(Gtk.Application):
         )
         self.window = Gtk.ApplicationWindow(application=self, title="Messages")
         self.window.set_default_size(900, 640)
-        self.window.set_icon_name("mail-unread")
+        self.window.set_icon_name("ck-messages")
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
         self.window.add(box)
 
@@ -118,6 +119,9 @@ class Messages(Gtk.Application):
         row.add(send)
         box.add(row)
 
+        show = Gio.SimpleAction.new("show", None)
+        show.connect("activate", lambda *_: self.open())
+        self.add_action(show)
         self.window.connect("delete-event", lambda window, _: window.hide() or True)
         self.window.connect("key-press-event", self.key)
         self.window.connect("focus-in-event", lambda window, _: window.set_keep_above(False))
@@ -294,8 +298,16 @@ class Messages(Gtk.Application):
         if newest and newest != self.acknowledged and newest != self.seen():
             self.acknowledged = newest
             self.remember(newest)
-            self.window.set_keep_above(True)
-            self.open()
+            self.notify(newest)
+
+    def notify(self, newest):
+        # The window is opened only by the contestant: from the desktop icon or by clicking this notification.
+        # The text of the message is not put in the notification, so nothing in it is read as markup.
+        note = Gio.Notification.new("New message from the organisers")
+        note.set_body("Click here to read it.")
+        note.set_icon(Gio.ThemedIcon.new("ck-messages"))
+        note.set_default_action("app.show")
+        self.send_notification(f"message-{newest}", note)
 
     def seen(self):
         try:

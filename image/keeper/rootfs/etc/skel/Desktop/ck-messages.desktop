@@ -4,5 +4,5 @@ Type=Application
 Name=Messages
 Comment=Write to the organisers and read their messages
 Exec=/usr/local/bin/ck-messages
-Icon=mail-unread
+Icon=ck-messages
 Terminal=false
