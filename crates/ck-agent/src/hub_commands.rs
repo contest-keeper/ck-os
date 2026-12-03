@@ -29,6 +29,9 @@ impl Executor for SystemExecutor {
                     "poweroff",
                 ],
             ),
+            Action::StartRecording => start_recording(Path::new("/")),
+            // Until the next start or boot. The recording settings stay as they are.
+            Action::StopRecording => run("systemctl", &["--no-ask-password", "stop", RECORDER]),
             _ => Err("This agent does not recognise that command.".to_owned()),
         }
     }
@@ -49,6 +52,26 @@ impl Executor for SystemExecutor {
             ))
         }
     }
+}
+
+const RECORDER: &str = "ck-recorder.service";
+
+/// Starts the recorder with the mode in the stick's settings. A mode of `off` is refused, so a start
+/// can never record where the settings say it must not.
+fn start_recording(root: &Path) -> Result<(), String> {
+    let conf = fs::read_to_string(root.join("etc/ck/recording.conf")).unwrap_or_default();
+    if recording_mode(&conf) == "off" {
+        return Err("Recording is switched off in the settings of this stick.".to_owned());
+    }
+    run("systemctl", &["--no-ask-password", "start", RECORDER])
+}
+
+/// The `MODE=` of the recorder's settings file; `low`, the recorder's default, when there is none.
+fn recording_mode(conf: &str) -> &str {
+    conf.lines()
+        .filter_map(|line| line.trim().strip_prefix("MODE="))
+        .next_back()
+        .map_or("low", |mode| mode.trim().trim_matches(['"', '\'']))
 }
 
 /// Keeps a message for the messages window, which opens it maximized. An image without the window
@@ -153,6 +176,26 @@ fn desktop_session(listing: &str) -> Option<(u32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recorder_mode_is_read_from_its_settings() {
+        assert_eq!(recording_mode("MODE=off\n"), "off");
+        assert_eq!(
+            recording_mode("# c\nMODE=\"standard\"\nSTART_DELAY=60\n"),
+            "standard"
+        );
+        assert_eq!(recording_mode("START_DELAY=60\n"), "low");
+        assert_eq!(recording_mode(""), "low");
+    }
+
+    #[test]
+    fn a_start_is_refused_where_the_settings_switch_recording_off() {
+        let root = tempfile::tempdir().expect("temp dir");
+        fs::create_dir_all(root.path().join("etc/ck")).expect("folder");
+        fs::write(root.path().join("etc/ck/recording.conf"), "MODE=off\n").expect("settings");
+        let error = start_recording(root.path()).expect_err("refused");
+        assert!(error.contains("switched off"));
+    }
 
     #[test]
     fn finds_the_user_at_the_screen() {
