@@ -1,0 +1,222 @@
+//! The messages between the team and the organisers.
+//!
+//! The history is a root-only file. The contestant's messages window talks to the agent over a local
+//! socket: every request is untrusted bytes from the contestant's session, answered with the history.
+//! Nothing in a request names a file or a program.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use ck_protocol::{EventKind, StickId, StickMessage, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::queue::write_atomically;
+use crate::{Error, Queue, Uplink};
+
+const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
+/// The newest messages kept and shown; older ones are dropped.
+const KEPT: usize = 200;
+/// A message is 500 characters at most; a longer request is not one.
+const MAX_REQUEST: usize = 8 * 1024;
+/// Messages a team may send in a minute, so a held-down key cannot fill the event queue.
+const PER_MINUTE: usize = 5;
+
+/// One history file, written by the heartbeat loop and by the socket.
+static HISTORY: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sender {
+    Organisers,
+    Team,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Goes up by one, so the window knows which messages are new.
+    pub id: u64,
+    pub from: Sender,
+    pub text: String,
+    pub at: Timestamp,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    /// Left out to only read the history.
+    message: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Answer {
+    /// Why the message was not taken, in words for the contestant.
+    pub error: Option<&'static str>,
+    pub messages: Vec<Entry>,
+}
+
+fn history(root: &Path) -> Vec<Entry> {
+    // A damaged file counts as empty: losing the history is better than losing the next message.
+    fs::read(root.join(HISTORY_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Adds a message to the history the contestant's window shows.
+///
+/// # Errors
+/// [`Error::Queue`] when the file cannot be written.
+pub fn keep_message(root: &Path, from: Sender, text: &str, at: Timestamp) -> Result<(), Error> {
+    let _guard = HISTORY.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut entries = history(root);
+    let id = entries.last().map_or(1, |entry| entry.id + 1);
+    entries.push(Entry {
+        id,
+        from,
+        text: text.to_owned(),
+        at,
+    });
+    let surplus = entries.len().saturating_sub(KEPT);
+    entries.drain(..surplus);
+    let path = root.join(HISTORY_FILE);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|e| Error::Queue(e.to_string()))?;
+    }
+    write_atomically(
+        &path,
+        &serde_json::to_vec(&entries).expect("the history always serializes"),
+    )
+}
+
+/// Answers the requests of the contestant's window.
+pub struct Desk {
+    root: PathBuf,
+    queue: Queue,
+    stick: StickId,
+    boot: String,
+    /// When the messages of the last minute were taken.
+    taken: VecDeque<Instant>,
+}
+
+impl Desk {
+    /// `request` is what came over the socket; `now` times the limit, `at` stamps the message.
+    pub fn answer(&mut self, request: &[u8], now: Instant, at: Timestamp) -> Answer {
+        let error = self.take(request, now, at).err();
+        let _guard = HISTORY.lock().unwrap_or_else(PoisonError::into_inner);
+        Answer {
+            error,
+            messages: history(&self.root),
+        }
+    }
+
+    fn take(&mut self, request: &[u8], now: Instant, at: Timestamp) -> Result<(), &'static str> {
+        if request.len() > MAX_REQUEST {
+            return Err("The message is too long.");
+        }
+        let request: Request =
+            serde_json::from_slice(request).map_err(|_| "The request was not understood.")?;
+        let Some(text) = request.message else {
+            return Ok(());
+        };
+        let message = StickMessage {
+            text: text.replace("\r\n", "\n").trim().to_owned(),
+        };
+        // The protocol's rule: 1 to 500 characters, no control characters besides line breaks.
+        if !message.is_valid() {
+            return Err("Write 1 to 500 characters of plain text.");
+        }
+        self.taken
+            .retain(|then| now.saturating_duration_since(*then) < Duration::from_secs(60));
+        if self.taken.len() >= PER_MINUTE {
+            return Err("Too many messages. Wait a minute and send it again.");
+        }
+        let payload = serde_json::to_value(&message).expect("a message always serializes");
+        // Queued first: a message the window shows as sent is one that will reach the Hub.
+        self.queue
+            .push(&self.stick, &self.boot, EventKind::Message, payload, at)
+            .map_err(|error| {
+                tracing::warn!("a message cannot be queued: {error}");
+                "The message cannot be saved. Please tell an organiser."
+            })?;
+        self.taken.push_back(now);
+        if let Err(error) = keep_message(&self.root, Sender::Team, &message.text, at) {
+            tracing::warn!("a sent message cannot be kept in the history: {error}");
+        }
+        Ok(())
+    }
+}
+
+impl Uplink {
+    /// The desk that answers the contestant's window, queueing into `queue`.
+    #[must_use]
+    pub fn desk(&self, queue: Queue) -> Desk {
+        let (stick, boot) = self.identity();
+        Desk {
+            root: self.root.clone(),
+            queue,
+            stick: stick.clone(),
+            boot: boot.to_owned(),
+            taken: VecDeque::new(),
+        }
+    }
+}
+
+/// Answers on the socket at `path` from a thread of its own, one request at a time.
+///
+/// # Errors
+/// When the socket cannot be made.
+#[cfg(unix)]
+pub fn serve(path: &Path, mut desk: Desk) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    /// How long one request may take to arrive, so a stuck client does not shut the others out.
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    fn read_request(stream: &mut UnixStream) -> std::io::Result<Vec<u8>> {
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        let started = Instant::now();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        // One byte over the limit is enough to know that a request is too long.
+        while request.len() <= MAX_REQUEST {
+            if started.elapsed() >= PATIENCE {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            let count = stream.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..count]);
+        }
+        Ok(request)
+    }
+
+    // A socket left by an earlier run cannot be bound again.
+    let _ = fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    // The contestant's session connects as an ordinary user; what it may ask for is all in `answer`.
+    fs::set_permissions(path, fs::Permissions::from_mode(0o666))?;
+    std::thread::Builder::new().spawn(move || {
+        for stream in listener.incoming() {
+            let served = stream.and_then(|mut stream| {
+                let request = read_request(&mut stream)?;
+                let at = Timestamp::from(time::OffsetDateTime::now_utc());
+                let answer = desk.answer(&request, Instant::now(), at);
+                let bytes = serde_json::to_vec(&answer).expect("an answer always serializes");
+                stream.write_all(&bytes)
+            });
+            if let Err(error) = served {
+                tracing::debug!("a messages request was dropped: {error}");
+                // An accept that keeps failing must not spin a whole core.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    })?;
+    Ok(())
+}

@@ -81,10 +81,14 @@ class TeamResetTests(unittest.TestCase):
         linger = self.root / "var/lib/systemd/linger/contestant"
         crontab.write_text("* * * * * x\n")
         linger.write_text("")
+        history = self.root / "var/lib/ck/messages/history.json"
+        history.parent.mkdir(parents=True)
+        history.write_text("[]")
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(crontab.exists())
         self.assertFalse(linger.exists())
+        self.assertFalse(history.exists(), "the next team would read these messages")
         calls = self.calls_text()
         self.assertIn("ipcrm -m 7", calls)
         self.assertNotIn("ipcrm -m 8", calls, "another account's shared memory was removed")

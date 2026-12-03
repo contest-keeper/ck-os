@@ -233,6 +233,7 @@ run_checks() {
     'u=$(id -u contestant); q() { runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query "$@"; }; echo CK28_shortcuts_terminal_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -ci terminal)_alttab_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -c "default/.Alt.Tab")'
     'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)'
     '/usr/local/bin/ck-screenshot >/tmp/ck-shot.jpg; echo CK94_screenshot_$?_$(od -An -tx1 -N2 /tmp/ck-shot.jpg | tr -d " ")'
+    'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
     'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/firefox.desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
     'cmp -s /etc/xdg/menus/xfce-applications.menu /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu; echo CK60_menu_in_etc_xdg_$?'
@@ -336,7 +337,8 @@ run_checks() {
   expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
   expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
   expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
-  expect 'CK30_desktop_4_exec_4_owner_contestant' 'the contestant has four executable launchers on the Desktop (three programs and Refresh Connection)'
+  expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
+  expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (three programs, Messages and Refresh Connection)'
   expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
   expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
@@ -350,7 +352,7 @@ run_checks() {
     failed=1
   fi
   expect 'CK37_reset_0' 'the reset unit runs to the end'
-  expect 'CK38_after_0_junk_launchers_4_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the four launchers, the same uid, and the desktop session came back by itself'
+  expect 'CK38_after_0_junk_launchers_5_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the five launchers, the same uid, and the desktop session came back by itself'
   expect 'CK93_reset_nopassword_1' 'after the reset the contestant still signs in without a password'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
   expect 'CK56_regen_changed_0_1_trusted' 'a CA that is about to expire is replaced at boot, trusted by the system and in the Java store'

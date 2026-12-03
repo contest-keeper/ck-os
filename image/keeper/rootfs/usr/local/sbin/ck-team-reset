@@ -69,6 +69,8 @@ for kind in m s q; do
     while read -r id; do ipcrm "-$kind" "$id" 2>/dev/null || true; done
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
+# The next team does not read this team's messages.
+rm -f "$root/var/lib/ck/messages/history.json"
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"

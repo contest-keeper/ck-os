@@ -23,6 +23,9 @@ mod self_test;
 const EXIT_NO_SETTINGS: u8 = 3;
 /// Where waiting events are kept, below the root.
 const QUEUE_FOLDER: &str = "var/lib/ck/queue";
+/// Where the contestant's messages window connects; systemd makes the folder on the stick.
+const MESSAGES_SOCKET: &str = "run/ck-messages/socket";
+const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(
@@ -546,10 +549,6 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = uplink.claim_enrolment() {
-        tracing::warn!("the stick could not enrol: {error}");
-        return ExitCode::FAILURE;
-    }
     let Some(url) = uplink.url() else {
         tracing::info!("the settings name no server, so nothing is reported");
         return ExitCode::SUCCESS;
@@ -562,6 +561,18 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             None
         }
     };
+
+    if !once {
+        answer_messages(root, &uplink);
+    }
+    // Nothing is reported before the enrolment, but a message can already be written: the queue keeps it.
+    while let Err(error) = uplink.claim_enrolment() {
+        tracing::warn!("the stick could not enrol: {error}");
+        if once {
+            return ExitCode::FAILURE;
+        }
+        std::thread::sleep(ENROLMENT_RETRY);
+    }
 
     let mut failing = false;
     // Rounds in a row in which neither the heartbeat nor any event got through.
@@ -639,6 +650,28 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         }
         std::thread::sleep(uplink.wait_after(stuck));
     }
+}
+
+/// Takes the contestant's messages from the window on this computer. Without it the stick still reports.
+fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
+    #[cfg(unix)]
+    {
+        let socket = root.join(MESSAGES_SOCKET);
+        if !socket.parent().is_some_and(std::path::Path::is_dir) {
+            return;
+        }
+        let served = Queue::open(root.join(QUEUE_FOLDER))
+            .map_err(|e| e.to_string())
+            .and_then(|queue| {
+                ck_agent_uplink::serve_messages(&socket, uplink.desk(queue))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(error) = served {
+            tracing::warn!("the messages window cannot be answered: {error}");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, uplink, MESSAGES_SOCKET);
 }
 
 fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
