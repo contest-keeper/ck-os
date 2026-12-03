@@ -1140,6 +1140,12 @@ fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
         uplink.process_commands(&queue, &commands, time(), &Camera),
         1
     );
+    // Only one picture a reply; the Hub sends the other again with the next one.
+    assert_eq!(queue.pending().expect("pending").len(), 1);
+    assert_eq!(
+        uplink.process_commands(&queue, &commands[1..], time(), &Camera),
+        0
+    );
 
     let results: Vec<AckResult> = queue
         .pending()

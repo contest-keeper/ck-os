@@ -59,7 +59,13 @@ impl Uplink {
         executor: &dyn Executor,
     ) -> usize {
         let mut ran = 0;
+        let mut pictured = false;
         for signed in commands.iter().take(MAX_PER_REPLY) {
+            // One picture a reply: each upload holds up the next heartbeat. Left unanswered, the rest come again.
+            if signed.command.action == Action::Screenshot && std::mem::replace(&mut pictured, true)
+            {
+                continue;
+            }
             let ack = self.run_command(signed, now, executor);
             if ack.result == AckResult::Ok {
                 ran += 1;
