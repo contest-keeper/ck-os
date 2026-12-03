@@ -5,18 +5,38 @@
   "description": "Run and Debug buttons at the top right of a C++ file.",
   "version": "1.0.0",
   "license": "Apache-2.0",
-  "engines": { "vscode": "^1.80.0" },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:cpp", "onLanguage:c"],
+  "activationEvents": [
+    "onLanguage:cpp"
+  ],
   "contributes": {
     "commands": [
-      { "command": "ck.run", "title": "Run", "icon": "$(play)" },
-      { "command": "ck.debug", "title": "Debug", "icon": "$(debug-alt)" }
+      {
+        "command": "ck.run",
+        "title": "Run",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ck.debug",
+        "title": "Debug",
+        "icon": "$(debug-alt)"
+      }
     ],
     "menus": {
       "editor/title": [
-        { "command": "ck.run", "when": "resourceLangId == cpp || resourceLangId == c", "group": "navigation@1" },
-        { "command": "ck.debug", "when": "resourceLangId == cpp || resourceLangId == c", "group": "navigation@2" }
+        {
+          "command": "ck.run",
+          "when": "resourceLangId == cpp",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ck.debug",
+          "when": "resourceLangId == cpp",
+          "group": "navigation@2"
+        }
       ]
     }
   }

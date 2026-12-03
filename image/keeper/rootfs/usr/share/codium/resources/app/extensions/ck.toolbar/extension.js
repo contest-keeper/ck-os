@@ -1,18 +1,23 @@
 // Two buttons for the contestant: Run (the same task as Ctrl+F5) and Debug (the same as F5), so nobody needs a key.
-// The file is saved first, because both build from the file on disk.
+// Both build from the file on disk, so the file is saved first, and nothing starts if the save did not happen.
 const vscode = require("vscode");
 
-async function saved(then) {
-  await vscode.commands.executeCommand("workbench.action.files.save");
-  return then();
+async function saveThen(command, ...args) {
+  const editor = vscode.window.activeTextEditor;
+  if (editor && editor.document.isDirty) {
+    await editor.document.save();
+    if (editor.document.isDirty) {
+      vscode.window.showErrorMessage("The file could not be saved, so nothing was started.");
+      return undefined;
+    }
+  }
+  return vscode.commands.executeCommand(command, ...args);
 }
 
 function activate(context) {
   context.subscriptions.push(
-    vscode.commands.registerCommand("ck.run", () =>
-      saved(() => vscode.commands.executeCommand("workbench.action.tasks.runTask", "Run current file"))),
-    vscode.commands.registerCommand("ck.debug", () =>
-      saved(() => vscode.commands.executeCommand("workbench.action.debug.start"))),
+    vscode.commands.registerCommand("ck.run", () => saveThen("workbench.action.tasks.runTask", "Run current file")),
+    vscode.commands.registerCommand("ck.debug", () => saveThen("workbench.action.debug.start")),
   );
 }
 
