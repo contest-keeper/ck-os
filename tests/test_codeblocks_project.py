@@ -62,9 +62,21 @@ class DebugProjectTests(unittest.TestCase):
         project = self.dir / "a.cbp"
         self.opened(self.run_wrapper(source.as_posix()))
         self.assertNotIn("-std=c++20", project.read_text())
-        project.write_text("mine")
+        project.write_text('mine <Unit filename="a.c" />')
         self.assertEqual(self.opened(self.run_wrapper(source.as_posix())), [str(project)])
-        self.assertEqual(project.read_text(), "mine")
+        self.assertEqual(project.read_text(), 'mine <Unit filename="a.c" />')
+
+    def test_files_with_the_same_name_and_other_extensions_get_their_own_projects(self):
+        (self.dir / "task.cpp").write_text("int main() {}\n")
+        (self.dir / "task.c").write_text("int main(void) { return 0; }\n")
+        (cpp,) = self.opened(self.run_wrapper((self.dir / "task.cpp").as_posix()))
+        (c,) = self.opened(self.run_wrapper((self.dir / "task.c").as_posix()))
+        self.assertNotEqual(cpp, c)
+        self.assertIn('filename="task.cpp"', Path(cpp).read_text())
+        self.assertIn('filename="task.c"', Path(c).read_text())
+        # Asked again, each file finds its own project, and no half-written file is left behind.
+        self.assertEqual(self.opened(self.run_wrapper((self.dir / "task.c").as_posix())), [c])
+        self.assertEqual(sorted(p.name for p in self.dir.glob(".ck-project.*")), [])
 
     def test_other_files_and_projects_are_passed_on_unchanged(self):
         project = self.dir / "x.cbp"

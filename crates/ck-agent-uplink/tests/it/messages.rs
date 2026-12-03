@@ -182,3 +182,53 @@ fn a_queued_team_name_is_saved_on_retry_and_queued_once() {
         json!({"team": "First", "person": "Ana Pop"})
     );
 }
+
+/// The agent restarts after a failed save: the new desk finishes the pair that was chosen first.
+#[test]
+fn a_restart_after_a_failed_save_keeps_the_first_pair_and_queues_it_once() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::create_dir_all(root.join("etc/ck")).expect("folder");
+    fs::write(
+        root.join("etc/ck/config.json"),
+        r#"{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
+            "team":"default team","site":"Lab 1","api":{"url":"http://127.0.0.1:9"}}"#,
+    )
+    .expect("settings");
+    let desk = || {
+        Uplink::load(root)
+            .expect("load")
+            .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"))
+    };
+    let names = |team: &str, person: &str| {
+        json!({ "team": team, "person": person })
+            .to_string()
+            .into_bytes()
+    };
+    let start = Instant::now();
+
+    let file = root.join("var/lib/ck/messages/team");
+    fs::create_dir_all(&file).expect("blocker");
+    assert!(
+        desk()
+            .answer(&names("First", "Ana Pop"), start, at())
+            .error
+            .is_some()
+    );
+    fs::remove_dir(&file).expect("unblock");
+
+    let retry = desk().answer(&names("Second", "Someone Else"), start, at());
+    assert_eq!((retry.error, retry.ask_team), (None, false));
+    assert_eq!(fs::read_to_string(&file).expect("saved"), "First");
+    let person = root.join("var/lib/ck/messages/person");
+    assert_eq!(fs::read_to_string(person).expect("saved"), "Ana Pop");
+    let events = Queue::open(root.join("var/lib/ck/queue"))
+        .expect("queue")
+        .pending()
+        .expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].1.payload,
+        json!({"team": "First", "person": "Ana Pop"})
+    );
+}

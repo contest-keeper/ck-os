@@ -21,6 +21,8 @@ const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
 const TEAM_FILE: &str = "var/lib/ck/messages/team";
 /// The contestant's own name, saved before the team file so the team file stays the "asked" marker.
 const PERSON_FILE: &str = "var/lib/ck/messages/person";
+/// The pair being queued and saved, so a restart between the two finishes the same pair, not a new one.
+const PENDING_FILE: &str = "var/lib/ck/messages/names.pending";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -203,25 +205,57 @@ impl Desk {
             tracing::warn!("the team name cannot be saved: {error}");
             "The team name cannot be saved. Please tell an organiser."
         };
-        // Once queued, the names are final even when saving fails: the retry saves them, whatever was typed.
+        // Once chosen, the names are final even when saving fails or the agent restarts: the retry saves them,
+        // whatever was typed. They are written down before the event is queued.
         let (team, person) = if let Some(names) = self.committed.clone() {
             names
         } else {
+            let names = self.pending_names().unwrap_or((team, person));
+            let pending = format!("{}\n{}\n", names.0, names.1);
+            if let Some(folder) = path.parent() {
+                fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
+            }
+            write_atomically(&self.root.join(PENDING_FILE), pending.as_bytes()).map_err(failed)?;
             // `person` is a new field of the payload; a Hub that does not know it ignores it.
-            let payload = serde_json::json!({ "team": team, "person": person });
-            self.queue
-                .push(&self.stick, &self.boot, EventKind::Team, payload, at)
-                .map_err(failed)?;
-            self.committed = Some((team.clone(), person.clone()));
-            (team, person)
+            let payload = serde_json::json!({ "team": names.0, "person": names.1 });
+            // After a restart the event may be queued already: the same pair is not queued twice.
+            let queued = self.queue.pending().is_ok_and(|events| {
+                events
+                    .iter()
+                    .any(|(_, event)| event.kind == EventKind::Team && event.payload == payload)
+            });
+            if !queued {
+                self.queue
+                    .push(&self.stick, &self.boot, EventKind::Team, payload, at)
+                    .map_err(failed)?;
+            }
+            self.committed = Some(names.clone());
+            names
         };
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
         }
         write_atomically(&self.root.join(PERSON_FILE), person.as_bytes()).map_err(failed)?;
         write_atomically(&path, team.as_bytes()).map_err(failed)?;
+        // Best effort: a left file is only read again while the team file is missing.
+        let _ = fs::remove_file(self.root.join(PENDING_FILE));
         self.committed = None;
         Ok(())
+    }
+
+    /// The pair a failed save or an agent restart left behind, if it is still valid.
+    fn pending_names(&self) -> Option<(String, String)> {
+        let text = fs::read_to_string(self.root.join(PENDING_FILE)).ok()?;
+        let mut lines = text.lines();
+        let (team, person) = (lines.next()?.to_owned(), lines.next()?.to_owned());
+        let valid = |text: &str| {
+            TeamName {
+                team: text.to_owned(),
+            }
+            .is_valid()
+        };
+        (valid(&team) && valid(&person) && team != Settings::default().team)
+            .then_some((team, person))
     }
 }
 

@@ -11,22 +11,37 @@ xml_escape() {
   sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<<"$1"
 }
 
-# make_project DIR FILE: writes DIR/<stem>.cbp for the source file FILE (a name inside DIR) unless it exists.
+# make_project DIR FILE: makes a project for the source file FILE (a name inside DIR) and prints its path.
+# <stem>.cbp is used when it is free or already holds FILE; otherwise <FILE>.cbp, so task.cpp and task.c
+# never share a project. A project that exists is not changed. It is written aside and moved into place only
+# when complete, so a failed write leaves nothing for the next start to mistake for a project.
 make_project() {
-  local dir=$1 file=$2 stem title std unit
+  local dir=$1 file=$2 stem project title std unit temp
   stem=${file%.*}
-  [[ -e "$dir/$stem.cbp" ]] && return 0
   title=$(xml_escape "$stem")
-  file=$(xml_escape "$file")
+  local escaped
+  escaped=$(xml_escape "$file")
+  for project in "$dir/$stem.cbp" "$dir/$file.cbp"; do
+    if [[ ! -e $project ]]; then
+      break
+    fi
+    if grep -qF "filename=\"$escaped\"" "$project"; then
+      printf '%s
+' "$project"
+      return 0
+    fi
+  done
+  [[ ! -e $project ]] || return 1
   std='<Add option="-std=c++20" />'
-  unit="<Unit filename=\"$file\" />"
+  unit="<Unit filename=\"$escaped\" />"
   case $file in
     *.c)
       std=""
-      unit="<Unit filename=\"$file\"><Option compilerVar=\"CC\" /></Unit>"
+      unit="<Unit filename=\"$escaped\"><Option compilerVar=\"CC\" /></Unit>"
       ;;
   esac
-  cat >"$dir/$stem.cbp" <<XML
+  temp=$(mktemp "$dir/.ck-project.XXXXXX") || return 1
+  if cat >"$temp" <<XML && mv -n -- "$temp" "$project"; then
 <?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
 <CodeBlocks_project_file>
 	<FileVersion major="1" minor="6" />
@@ -54,6 +69,12 @@ make_project() {
 	</Project>
 </CodeBlocks_project_file>
 XML
+    printf '%s
+' "$project"
+  else
+    rm -f -- "$temp"
+    return 1
+  fi
 }
 
 args=()
@@ -70,16 +91,15 @@ int main() {
 }
 CPP
     fi
-    make_project "$dir" main.cpp && args=("$dir/main.cbp")
+    if project=$(make_project "$dir" main.cpp); then args=("$project"); fi
   fi
 fi
 
 for arg in "$@"; do
   case $arg in
     *.c | *.cpp | *.cc | *.cxx)
-      if [[ -f $arg ]] && make_project "$(dirname -- "$arg")" "$(basename -- "$arg")"; then
-        stem=$(basename -- "$arg")
-        arg=$(dirname -- "$arg")/${stem%.*}.cbp
+      if [[ -f $arg ]] && project=$(make_project "$(dirname -- "$arg")" "$(basename -- "$arg")"); then
+        arg=$project
       fi
       ;;
   esac
