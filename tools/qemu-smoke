@@ -224,7 +224,7 @@ run_checks() {
     'echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_firefox'
     'dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_mozilla_deb_no_snap'
     'su - contestant -c "ck-toolchains --run"; echo CK16_exit_$?'
-    'for c in codium codeblocks geany clangd; do command -v $c >/dev/null || echo missing_$c; done; echo CK17_ms_repo_files_$(ls /etc/apt/sources.list.d/ | grep -ciE "vscode|microsoft"); test -f /usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd/package.json && echo CK19_clangd_$((3+4)); grep -q chat.disableAIFeatures /home/contestant/.config/VSCodium/User/settings.json && echo CK20_ai_$((1+1)); dpkg -l code 2>/dev/null | grep -c ^ii | sed s/^/CK21_msvscode_/'
+    'for c in codium codeblocks clangd; do command -v $c >/dev/null || echo missing_$c; done; echo CK17_ms_repo_files_$(ls /etc/apt/sources.list.d/ | grep -ciE "vscode|microsoft"); test -f /usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd/package.json && echo CK19_clangd_$((3+4)); grep -q chat.disableAIFeatures /home/contestant/.config/VSCodium/User/settings.json && echo CK20_ai_$((1+1)); dpkg -l code 2>/dev/null | grep -c ^ii | sed s/^/CK21_msvscode_/'
     '. /etc/os-release; echo CK22_name_${ID}_$((1+1)); grep -ciE "^(menuentry|submenu).*ubuntu" /boot/grub/grub.cfg | sed s/^/CK23_grub_ubuntu_/; dpkg -l "*xubuntu-artwork*" "ubuntu-mono" "xubuntu-wallpapers" "plymouth-theme-*ubuntu*" 2>/dev/null | grep -c ^ii | sed s/^/CK24_brandpkgs_/; test -s /usr/share/doc/keeper-os/SOURCE-OFFER.txt && echo CK25_offer_$((2+3))'
     'echo CK26_networkd_$(systemctl is-enabled systemd-networkd 2>&1)_$(systemctl is-active systemd-networkd 2>&1)_nm_$(systemctl is-active NetworkManager)'
     'echo CK27_terms_$(command -v gnome-terminal xfce4-terminal | wc -l)_xterm_$(command -v xterm | wc -l)'
@@ -314,7 +314,7 @@ run_checks() {
   if grep -q '^missing_' "$log"; then
     echo "FAIL an IDE is missing: $(grep -o '^missing_[a-z]*' "$log" | tr '\n' ' ')" >&2
     failed=1
-  else echo 'ok   VSCodium, Code::Blocks, Geany and clangd are installed'; fi
+  else echo 'ok   VSCodium, Code::Blocks and clangd are installed'; fi
   expect 'CK17_ms_repo_files_0' 'no Microsoft apt repository is configured'
   expect 'CK19_clangd_7' 'the clangd extension is preinstalled in VSCodium'
   expect 'CK20_ai_2' 'the VSCodium AI assistant is disabled in the default settings'
@@ -327,8 +327,8 @@ run_checks() {
   expect 'CK27_terms_0_xterm_1' 'no terminal program except xterm (kept for the IDEs'"'"' Run)'
   expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
   expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
-  expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (four programs and Refresh Connection)'
-  expect 'CK31_menu_4_panel_1' 'the application menu lists four programs and the panel is running'
+  expect 'CK30_desktop_4_exec_4_owner_contestant' 'the contestant has four executable launchers on the Desktop (three programs and Refresh Connection)'
+  expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
   expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
   expect 'CK33_squidrestart_1' 'the contestant still cannot restart Squid itself'
@@ -341,7 +341,7 @@ run_checks() {
     failed=1
   fi
   expect 'CK37_reset_0' 'the reset unit runs to the end'
-  expect 'CK38_after_0_junk_launchers_5_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the five launchers, the same uid, and the desktop session came back by itself'
+  expect 'CK38_after_0_junk_launchers_4_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the four launchers, the same uid, and the desktop session came back by itself'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
   expect 'CK56_regen_changed_0_1_trusted' 'a CA that is about to expire is replaced at boot, trusted by the system and in the Java store'
   expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
