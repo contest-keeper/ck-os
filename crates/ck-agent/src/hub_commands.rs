@@ -40,7 +40,10 @@ impl Executor for SystemExecutor {
         // The reload is only a signal, so the check comes first: a proxy that reads a bad file dies.
         // Both are timed, so a hang cannot stop the heartbeats.
         run("timeout", &["-k", "5", "30", "squid", "-k", "parse"])?;
-        // A proxy that is down is started, which brings it back with the old list after a failure.
+        // Only a proxy that died is started again, which brings it back with the old list after a
+        // failure. One that was stopped on purpose (the CA renewal) stays stopped: the reload fails.
+        let died = run("systemctl", &["is-failed", "--quiet", "squid.service"]).is_ok();
+        let verb = if died { "restart" } else { "reload" };
         run(
             "timeout",
             &[
@@ -49,7 +52,7 @@ impl Executor for SystemExecutor {
                 "60",
                 "systemctl",
                 "--no-ask-password",
-                "reload-or-restart",
+                verb,
                 "squid.service",
             ],
         )?;
