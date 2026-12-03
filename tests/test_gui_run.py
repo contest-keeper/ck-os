@@ -12,6 +12,7 @@ from xml.etree import ElementTree
 BASE = Path(__file__).resolve().parents[1]
 USER = BASE / "image/keeper/rootfs/etc/skel/.config/VSCodium/User"
 RUN_FILE = BASE / "image/keeper/rootfs/usr/local/bin/ck-run-file"
+TOOLBAR = BASE / "image/keeper/rootfs/usr/share/codium/resources/app/extensions/ck.toolbar"
 CODEBLOCKS = BASE / "image/keeper/rootfs/etc/skel/.config/codeblocks/default.conf"
 
 
@@ -110,6 +111,35 @@ class VSCodiumRunTests(unittest.TestCase):
         packages = [line for line in (BASE / "tools/build-image").read_text().splitlines() if "codeblocks" in line and "--include" in line]
         self.assertTrue(packages)
         self.assertIn(",gdb,", packages[0])
+
+
+class VSCodiumButtonTests(unittest.TestCase):
+    def test_run_and_debug_buttons_sit_in_the_editor_title_for_c_and_cpp(self):
+        package = json.loads((TOOLBAR / "package.json").read_text())
+        commands = {c["command"]: c for c in package["contributes"]["commands"]}
+        self.assertEqual(set(commands), {"ck.run", "ck.debug"})
+        for item in package["contributes"]["menus"]["editor/title"]:
+            self.assertIn(item["command"], commands)
+            self.assertTrue(item["group"].startswith("navigation"))
+            self.assertIn("resourceLangId == cpp", item["when"])
+        self.assertIn("onLanguage:cpp", package["activationEvents"])
+        self.assertTrue(all("icon" in c for c in commands.values()))
+
+    def test_buttons_do_what_the_keys_do_after_saving_the_file(self):
+        source = (TOOLBAR / "extension.js").read_text()
+        # Same task as Ctrl+F5 and same command as F5, so a button and a key can never differ.
+        self.assertIn('"workbench.action.tasks.runTask", "Run current file"', source)
+        self.assertIn('"workbench.action.debug.start"', source)
+        self.assertIn('"workbench.action.files.save"', source)
+        # The build reads the file on disk, so the task label has to exist.
+        self.assertEqual(task("Run current file")["label"], "Run current file")
+
+    def test_extension_is_plain_javascript_without_dependencies(self):
+        package = json.loads((TOOLBAR / "package.json").read_text())
+        self.assertNotIn("dependencies", package)
+        self.assertEqual(package["license"], "Apache-2.0")
+        self.assertEqual(package["main"], "./extension.js")
+        self.assertTrue((TOOLBAR / "extension.js").is_file())
 
 
 class HelperRunTests(unittest.TestCase):
