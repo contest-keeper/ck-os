@@ -1,11 +1,11 @@
 //! Uploads completed clips separately from heartbeats.
 
 use std::fs::{self, DirEntry, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode};
+use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode, screenshot_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime};
@@ -25,6 +25,10 @@ const BYTES_PER_SECOND: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// A chunk is up to 4 MiB; a slow venue link needs longer than the small requests do.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(90);
+/// A screenshot is uploaded between two heartbeats, which wait for it: one JPEG fits in one chunk,
+/// and a link too slow for that fails the command.
+const SCREENSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+const SCREENSHOT_CHUNKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
@@ -36,6 +40,8 @@ pub enum RecordingError {
     Connection,
     #[error("The Hub returned invalid recording progress.")]
     Reply,
+    #[error("The picture is too large to upload at once.")]
+    TooLarge,
     #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
 }
@@ -69,6 +75,33 @@ struct Complete {
 }
 
 impl Uplink {
+    /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
+    /// so the recording upload setting does not apply.
+    pub(crate) fn upload_screenshot(
+        &self,
+        command_id: &str,
+        jpeg: &[u8],
+    ) -> Result<(), RecordingError> {
+        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
+        let sha256 = ck_crypto::sha256_hex(jpeg);
+        let name = screenshot_file(command_id);
+        let start = Start {
+            file: &name,
+            kind: "snapshot",
+            size: jpeg.len() as u64,
+            sha256: &sha256,
+            duration_s: None,
+        };
+        let mut hub = RecordingHub::new(self, url);
+        hub.chunk_timeout = SCREENSHOT_CHUNK_TIMEOUT;
+        let mut chunks = SCREENSHOT_CHUNKS;
+        if hub.upload(&mut Cursor::new(jpeg), &start, &mut chunks)? {
+            Ok(())
+        } else {
+            Err(RecordingError::TooLarge)
+        }
+    }
+
     /// Uploads a bounded batch of closed clips. The caller can run another pass after a failure.
     pub fn upload_recordings(&self) -> Result<usize, RecordingError> {
         let settings = &self.config.settings;
@@ -295,6 +328,7 @@ struct RecordingHub<'a> {
     stick: &'a Uplink,
     base: String,
     agent: ureq::Agent,
+    chunk_timeout: Duration,
 }
 
 impl<'a> RecordingHub<'a> {
@@ -305,12 +339,17 @@ impl<'a> RecordingHub<'a> {
             .timeout_global(Some(TIMEOUT))
             .build()
             .into();
-        Self { stick, base, agent }
+        Self {
+            stick,
+            base,
+            agent,
+            chunk_timeout: CHUNK_TIMEOUT,
+        }
     }
 
     fn upload(
         &self,
-        file: &mut File,
+        file: &mut (impl Read + Seek),
         start: &Start<'_>,
         remaining: &mut usize,
     ) -> Result<bool, RecordingError> {
@@ -401,7 +440,7 @@ impl<'a> RecordingHub<'a> {
         }
         let request = builder.body(body).map_err(|_| RecordingError::Connection)?;
         let timeout = if chunk.is_some() {
-            CHUNK_TIMEOUT
+            self.chunk_timeout
         } else {
             TIMEOUT
         };
