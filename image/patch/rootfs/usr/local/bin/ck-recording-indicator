@@ -12,8 +12,8 @@ if ! systemctl is-active --quiet ck-recorder.service; then
   state=stopped
 fi
 case "$state" in
-  recording) label="Recording" ;;
-  waiting) label="Recording: starting" ;;
+  recording) label="<span foreground='#d92d20'>●</span> Recording" ;;
+  waiting) label="<span foreground='#b54708'>●</span> Recording: starting" ;;
   lowdisk) label="Recording stopped: disk full" ;;
   *) label="Recording: not working" ;;
 esac

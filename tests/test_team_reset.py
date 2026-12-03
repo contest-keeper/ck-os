@@ -46,7 +46,7 @@ class TeamResetTests(unittest.TestCase):
     def run_reset(self, account=True):
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
                    CK_CALLS=str(self.calls), CK_ACCOUNT="yes" if account else "")
-        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+        return subprocess.run(["bash", str(SCRIPT)], env=env, cwd=self.root, capture_output=True, text=True)
 
     def calls_text(self):
         return self.calls.read_text()
@@ -86,12 +86,18 @@ class TeamResetTests(unittest.TestCase):
         history.write_text("[]")
         team = history.with_name("team")
         team.write_text("Old team")
+        person = history.with_name("person")
+        person.write_text("Old person")
+        # The cleanup must name its files exactly: an unrelated file in the working directory stays.
+        (self.root / "n").write_text("keep")
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(crontab.exists())
         self.assertFalse(linger.exists())
         self.assertFalse(history.exists(), "the next team would read these messages")
         self.assertFalse(team.exists(), "the next team would not be asked for its name")
+        self.assertFalse(person.exists(), "the next team would see the old contestant's name")
+        self.assertTrue((self.root / "n").exists())
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("systemctl start ck-uplink.service"),
                         "the agent kept writing the history while it was removed")

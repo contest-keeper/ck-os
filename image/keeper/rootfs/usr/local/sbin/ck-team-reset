@@ -72,7 +72,8 @@ rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
 # The next team does not read this team's messages and is asked for its own name. ck-agent writes the history from its own process, so it is
 # stopped while the file goes: a write between its read and the delete would bring the old messages back.
 systemctl stop ck-uplink.service 2>/dev/null || true
-rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/team"
+rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/team" \
+  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
 systemctl start ck-uplink.service 2>/dev/null || true
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
