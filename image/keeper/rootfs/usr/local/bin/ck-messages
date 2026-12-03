@@ -120,7 +120,7 @@ class Messages(Gtk.Application):
         box.add(row)
 
         show = Gio.SimpleAction.new("show", None)
-        show.connect("activate", lambda *_: self.open())
+        show.connect("activate", self.show)
         self.add_action(show)
         self.window.connect("delete-event", lambda window, _: window.hide() or True)
         self.window.connect("key-press-event", self.key)
@@ -299,6 +299,12 @@ class Messages(Gtk.Application):
             self.acknowledged = newest
             self.remember(newest)
             self.notify(newest)
+
+    def show(self, *_):
+        # Opened by the contestant: a dismissed naming question is asked again, as with the desktop icon.
+        self.open()
+        self.put_off = False
+        self.refresh()
 
     def notify(self, newest):
         # The window is opened only by the contestant: from the desktop icon or by clicking this notification.

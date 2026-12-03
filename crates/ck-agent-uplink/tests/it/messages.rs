@@ -154,8 +154,8 @@ fn a_queued_team_name_is_saved_on_retry_and_queued_once() {
         .expect("load")
         .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"));
     let start = Instant::now();
-    let name = |team: &str| {
-        json!({ "team": team, "person": "Ana Pop" })
+    let name = |team: &str, person: &str| {
+        json!({ "team": team, "person": person })
             .to_string()
             .into_bytes()
     };
@@ -163,13 +163,15 @@ fn a_queued_team_name_is_saved_on_retry_and_queued_once() {
     // A folder where the file belongs makes the save fail after the event was queued.
     let file = root.join("var/lib/ck/messages/team");
     fs::create_dir_all(&file).expect("blocker");
-    let first = desk.answer(&name("First"), start, at());
+    let first = desk.answer(&name("First", "Ana Pop"), start, at());
     assert!(first.error.is_some() && first.ask_team);
     fs::remove_dir(&file).expect("unblock");
 
-    let retry = desk.answer(&name("Second"), start, at());
+    let retry = desk.answer(&name("Second", "Someone Else"), start, at());
     assert_eq!((retry.error, retry.ask_team), (None, false));
     assert_eq!(fs::read_to_string(&file).expect("saved"), "First");
+    let person = root.join("var/lib/ck/messages/person");
+    assert_eq!(fs::read_to_string(person).expect("saved"), "Ana Pop");
     let events = Queue::open(root.join("var/lib/ck/queue"))
         .expect("queue")
         .pending()

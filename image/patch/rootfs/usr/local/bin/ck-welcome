@@ -42,13 +42,23 @@ try:
         with link.makefile("rb") as answer:
             asked = json.loads(answer.read()).get("ask_team") is True
 except (OSError, ValueError, AttributeError):
-    sys.exit(1)
+    # Not reachable: the agent may not have made its socket yet.
+    sys.exit(2)
 sys.exit(0 if asked else 1)
 PY
 }
 if [[ -x /usr/local/bin/ck-messages ]]; then
+  unreachable=0
   for _ in $(seq 1 150); do
-    asking || break
+    status=0
+    asking || status=$?
+    if [[ $status -ne 0 ]]; then
+      # The socket may not exist yet at login, so an unreachable agent is waited for too, but only a minute:
+      # an agent with no Hub address never makes one.
+      [[ $status -eq 2 ]] || break
+      unreachable=$((unreachable + 1))
+      [[ $unreachable -le 30 ]] || break
+    fi
     sleep 2
   done
 fi

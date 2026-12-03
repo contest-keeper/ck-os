@@ -10,7 +10,7 @@ SCRIPT = (ROOTFS / "usr/local/bin/ck-messages").read_text(encoding="utf-8")
 
 class MessagesWindowTests(unittest.TestCase):
     def test_an_organiser_message_does_not_open_the_window_by_itself(self):
-        body = SCRIPT.split("def show_history", 1)[1].split("def notify", 1)[0]
+        body = SCRIPT.split("def show_history", 1)[1].split("def show(self", 1)[0]
         self.assertNotIn("self.open()", body, "the window must open only when the contestant asks for it")
         self.assertIn("self.notify(", body)
 
@@ -30,6 +30,11 @@ class MessagesWindowTests(unittest.TestCase):
         ):
             text = (ROOTFS / name).read_text(encoding="utf-8")
             self.assertRegex(text, r"(?m)^Icon=ck-messages$", name)
+
+    def test_a_notification_click_asks_a_dismissed_naming_question_again(self):
+        show = SCRIPT.split("def show(self", 1)[1].split("def notify", 1)[0]
+        self.assertIn("self.put_off = False", show)
+        self.assertIn('connect("activate", self.show)', SCRIPT)
 
     def test_the_names_dialog_asks_for_both_names(self):
         self.assertIsNotNone(re.search(r'"team": team_name, "person": person_name', SCRIPT))
