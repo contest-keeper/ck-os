@@ -90,6 +90,9 @@ class TeamResetTests(unittest.TestCase):
         self.assertFalse(linger.exists())
         self.assertFalse(history.exists(), "the next team would read these messages")
         calls = self.calls_text()
+        self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("systemctl start ck-uplink.service"),
+                        "the agent kept writing the history while it was removed")
+        calls = self.calls_text()
         self.assertIn("ipcrm -m 7", calls)
         self.assertNotIn("ipcrm -m 8", calls, "another account's shared memory was removed")
 

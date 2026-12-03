@@ -11,6 +11,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 
 import gi
@@ -50,6 +51,8 @@ class Messages(Gtk.Application):
         super().__init__(application_id="dev.contestkeeper.Messages", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.window = None
         self.shown = None
+        self.acknowledged = 0
+        self.busy = False
         self.seen_file = os.path.join(GLib.get_user_config_dir(), "ck-messages-seen")
 
     def do_startup(self):
@@ -111,35 +114,55 @@ class Messages(Gtk.Application):
 
     def send(self, *_):
         buffer = self.entry.get_buffer()
-        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).replace("\t", "    ").strip()
+        text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).replace("	", "    ").strip()
         if not text:
             return
         if len(text) > LIMIT:
             self.status.set_text(f"The message has {len(text)} characters; at most {LIMIT} fit.")
             return
-        answer = self.exchange({"message": text})
-        if answer is None:
+        if self.busy:
+            self.status.set_text("One moment, then send it again.")
             return
+        self.exchange({"message": text}, self.sent)
+
+    def sent(self, answer):
         if answer["error"]:
             self.status.set_text(answer["error"])
         else:
-            buffer.set_text("")
+            self.entry.get_buffer().set_text("")
             self.status.set_text("Saved. It is sent as soon as this computer reaches the contest server.")
 
     def refresh(self):
-        self.exchange({})
+        self.exchange({}, None)
         return True
 
-    def exchange(self, request):
-        try:
-            answer = ask(request)
-            self.show_history(answer["messages"])
-            if self.status.get_text() == UNAVAILABLE:
-                self.status.set_text("")
-        except (OSError, ValueError, KeyError):
+    def exchange(self, request, done):
+        # The socket is asked off the GTK thread, so a stalled agent never freezes the window; one ask at a time.
+        if self.busy:
+            return
+        self.busy = True
+
+        def work():
+            try:
+                answer = ask(request)
+                answer["messages"]
+            except (OSError, ValueError, KeyError, TypeError):
+                answer = None
+            GLib.idle_add(self.answered, answer, done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def answered(self, answer, done):
+        self.busy = False
+        if answer is None:
             self.status.set_text(UNAVAILABLE)
-            return None
-        return answer
+            return False
+        self.show_history(answer["messages"])
+        if self.status.get_text() == UNAVAILABLE:
+            self.status.set_text("")
+        if done:
+            done(answer)
+        return False
 
     def show_history(self, messages):
         text = "\n".join(line(message) for message in messages) or "No messages yet."
@@ -151,7 +174,9 @@ class Messages(Gtk.Application):
             self.history.scroll_to_mark(end, 0, True, 0, 1)
             buffer.delete_mark(end)
         newest = max((message["id"] for message in messages if message["from"] == "organisers"), default=0)
-        if newest and newest != self.seen():
+        # Kept in memory too: a full disk must not bring the same message up again at every poll.
+        if newest and newest != self.acknowledged and newest != self.seen():
+            self.acknowledged = newest
             self.remember(newest)
             self.window.set_keep_above(True)
             self.open()
