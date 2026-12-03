@@ -94,6 +94,15 @@ pub fn screenshot_supported(root: &Path) -> bool {
     root.join("usr/local/bin/ck-screenshot").is_file()
 }
 
+/// Whether this image carries the recorder and the service that runs it, which the Hub can then start
+/// and stop.
+pub fn recording_control_supported(root: &Path) -> bool {
+    root.join("usr/local/bin/ck-recorder").is_file()
+        && root
+            .join("etc/systemd/system/ck-recorder.service")
+            .is_file()
+}
+
 /// One stick's reporting state: who it is, which boot this is, and the next sequence number.
 pub struct Uplink {
     root: PathBuf,
@@ -174,6 +183,7 @@ impl Uplink {
         Heartbeat {
             screen_unlock: screen_unlock_supported(&self.root),
             screenshot: screenshot_supported(&self.root),
+            recording_control: recording_control_supported(&self.root),
             stick_id: self.config.stick_id.clone(),
             boot_id: self.boot_id.clone(),
             seq: self.seq,

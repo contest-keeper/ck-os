@@ -167,6 +167,8 @@ fn kind_of(action: &Action) -> &'static str {
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
         Action::Screenshot => "screenshot",
+        Action::StartRecording => "start_recording",
+        Action::StopRecording => "stop_recording",
         _ => "unknown",
     }
 }
