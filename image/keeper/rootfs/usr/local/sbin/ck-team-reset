@@ -30,14 +30,18 @@ else
   }
 fi
 
+# Nobody signs the old account in again while it is being removed; useradd below puts the new one back. A failure
+# stops the reset here, before a Hub lock is lifted.
+if [[ " $(id -nG "$user" 2>/dev/null) " == *" nopasswdlogin "* ]]; then
+  gpasswd --delete "$user" nopasswdlogin >/dev/null
+fi
+
 rm -f "$root/run/ck-reset-allowed"
 # A Hub screen lock freezes the contestant's slice and leaves its marker in /run/ck-screen. The reset ends the lock
 # as well: otherwise the new desktop would be refused (ck-screen pam) and ck-screen unlock could not find the old
 # session, so the stick would stay on the login screen until reboot.
 systemctl thaw "user-$uid.slice" 2>/dev/null || true
 rm -f "$root/run/ck-screen/session"
-# Nobody signs the old account in again while it is being removed; useradd below puts the new one back.
-gpasswd --delete "$user" nopasswdlogin >/dev/null 2>&1 || true
 loginctl terminate-user "$user" 2>/dev/null || true
 pkill -KILL -u "$user" 2>/dev/null || true
 for _ in $(seq 1 20); do

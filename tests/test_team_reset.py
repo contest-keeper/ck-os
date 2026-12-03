@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "image/keeper/rootfs/usr/local/sb
 LOG = '#!/bin/sh\necho "$(basename "$0") $*" >>"$CK_CALLS"\n'
 STUBS = {
     # id knows the account only while CK_ACCOUNT is set.
-    "id": '#!/bin/sh\n[ -n "$CK_ACCOUNT" ] && echo 1000 || exit 1\n',
+    "id": '#!/bin/sh\n[ -n "$CK_ACCOUNT" ] || exit 1\n[ "$1" = -nG ] && echo contestant nopasswdlogin || echo 1000\n',
     "pgrep": "#!/bin/sh\nexit 1\n",  # no process of the account is left
     "ipcs": '#!/bin/sh\nprintf "shmid perms cuid cgid uid gid\n7 600 contestant x contestant x\n8 600 root x root x\n"\n',
     "sleep": "#!/bin/sh\n",
@@ -66,6 +66,15 @@ class TeamResetTests(unittest.TestCase):
         self.assertIn("useradd --uid 1000 --create-home --shell /bin/bash --groups nopasswdlogin contestant", calls)
         # Out of the group before the session ends, or the sign-in screen would let the old account back in mid-reset.
         self.assertLess(calls.index("gpasswd --delete contestant nopasswdlogin"), calls.index("loginctl terminate-user"))
+
+    def test_a_reset_that_cannot_shut_the_old_account_out_keeps_the_hub_lock(self):
+        marker = self.root / "run/ck-screen/session"
+        marker.write_text("c2\n")
+        (self.bin / "gpasswd").write_text("#!/bin/sh\nexit 1\n")
+        result = self.run_reset()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(marker.exists(), "the lock was lifted although the old account can still sign in")
+        self.assertNotIn("userdel", self.calls_text())
 
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"
