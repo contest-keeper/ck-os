@@ -36,6 +36,8 @@ rm -f "$root/run/ck-reset-allowed"
 # session, so the stick would stay on the login screen until reboot.
 systemctl thaw "user-$uid.slice" 2>/dev/null || true
 rm -f "$root/run/ck-screen/session"
+# Nobody signs the old account in again while it is being removed; useradd below puts the new one back.
+gpasswd --delete "$user" nopasswdlogin >/dev/null 2>&1 || true
 loginctl terminate-user "$user" 2>/dev/null || true
 pkill -KILL -u "$user" 2>/dev/null || true
 for _ in $(seq 1 20); do

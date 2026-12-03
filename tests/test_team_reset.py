@@ -20,7 +20,7 @@ STUBS = {
     "ipcs": '#!/bin/sh\nprintf "shmid perms cuid cgid uid gid\n7 600 contestant x contestant x\n8 600 root x root x\n"\n',
     "sleep": "#!/bin/sh\n",
 }
-for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "chage", "ipcrm", "chmod", "sync"):
+for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync"):
     STUBS[name] = LOG
 # mv is logged and then really done, so the order of the rename and the syncs can be checked.
 STUBS["mv"] = LOG + 'exec /bin/mv "$@"\n'
@@ -62,7 +62,10 @@ class TeamResetTests(unittest.TestCase):
     def test_the_new_account_still_signs_in_without_a_password(self):
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("useradd --uid 1000 --create-home --shell /bin/bash --groups nopasswdlogin contestant", self.calls_text())
+        calls = self.calls_text()
+        self.assertIn("useradd --uid 1000 --create-home --shell /bin/bash --groups nopasswdlogin contestant", calls)
+        # Out of the group before the session ends, or the sign-in screen would let the old account back in mid-reset.
+        self.assertLess(calls.index("gpasswd --delete contestant nopasswdlogin"), calls.index("loginctl terminate-user"))
 
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"
