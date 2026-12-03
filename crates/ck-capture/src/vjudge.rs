@@ -425,8 +425,11 @@ mod tests {
         );
         let _ = rule.on_request(&post);
         assert_eq!(
-            events(rule.on_response(&head, &json_answer(204, ""))),
-            [json!({"platform": "vjudge", "username": "ana"})]
+            rule.on_response(&head, &json_answer(204, "")),
+            [Output::Event {
+                kind: EventKind::Login,
+                payload: json!({"platform": "vjudge", "username": "ana"}),
+            }]
         );
     }
 
