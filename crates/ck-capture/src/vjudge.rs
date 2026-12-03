@@ -103,9 +103,15 @@ fn is_vjudge(head: &Head) -> bool {
 /// The user name of a sign-in form; the password and the token next to it are never read.
 fn sign_in_name(request: &Request) -> Option<String> {
     let head = &request.head;
+    let mut body = request.body.as_slice();
+    // The last field of a cut form may be half a value.
+    if request.body_truncated {
+        let whole = body.iter().rposition(|&byte| byte == b'&').unwrap_or(0);
+        body = &body[..whole];
+    }
     let fields = pick(
         head.header("content-type").unwrap_or(""),
-        &request.body,
+        body,
         &["username"],
     );
     text(&fields, "username").filter(|name| is_name(name))
@@ -473,6 +479,16 @@ mod tests {
         }
         let _ = rule.on_request(&post);
         assert_eq!(rule.on_response(&head, &json_answer(200, "")).len(), 1);
+    }
+
+    #[test]
+    fn a_cut_form_never_names_half_a_user() {
+        let (mut post, _) = submit("/user/login", "unused");
+        post.body_truncated = true;
+        post.body = b"token=t&username=an".to_vec();
+        assert_eq!(sign_in_name(&post), None);
+        post.body = b"username=ana&password=hunt".to_vec();
+        assert_eq!(sign_in_name(&post).as_deref(), Some("ana"));
     }
 
     #[test]
