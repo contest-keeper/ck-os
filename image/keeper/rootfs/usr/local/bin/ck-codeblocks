@@ -1,0 +1,89 @@
+#!/bin/bash
+# Starts Code::Blocks so that Debug always has something to debug.
+# Code::Blocks debugs only the targets of a project: a loose file has none, and the Debug button stays grey.
+# So a C or C++ file given on the command line is opened through a project made for it (<name>.cbp next to the
+# file, made once), and with no file the first program of the contestant is opened: ~/Documents/first-program.
+# The project has one Debug target: -g, no optimisation, a console program (Code::Blocks runs it in xterm, where
+# it reads the keyboard). Nothing already there is overwritten.
+set -u
+
+xml_escape() {
+  sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' <<<"$1"
+}
+
+# make_project DIR FILE: writes DIR/<stem>.cbp for the source file FILE (a name inside DIR) unless it exists.
+make_project() {
+  local dir=$1 file=$2 stem title std unit
+  stem=${file%.*}
+  [[ -e "$dir/$stem.cbp" ]] && return 0
+  title=$(xml_escape "$stem")
+  file=$(xml_escape "$file")
+  std='<Add option="-std=c++20" />'
+  unit="<Unit filename=\"$file\" />"
+  case $file in
+    *.c)
+      std=""
+      unit="<Unit filename=\"$file\"><Option compilerVar=\"CC\" /></Unit>"
+      ;;
+  esac
+  cat >"$dir/$stem.cbp" <<XML
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<CodeBlocks_project_file>
+	<FileVersion major="1" minor="6" />
+	<Project>
+		<Option title="$title" />
+		<Option pch_mode="2" />
+		<Option compiler="gcc" />
+		<Build>
+			<Target title="Debug">
+				<Option output="bin/Debug/$title" prefix_auto="1" extension_auto="1" />
+				<Option object_output="obj/Debug/" />
+				<Option type="1" />
+				<Option compiler="gcc" />
+				<Compiler>
+					<Add option="-g" />
+				</Compiler>
+			</Target>
+		</Build>
+		<Compiler>
+			<Add option="-Wall" />
+			$std
+		</Compiler>
+		$unit
+		<Extensions />
+	</Project>
+</CodeBlocks_project_file>
+XML
+}
+
+args=()
+if [[ $# -eq 0 ]]; then
+  dir=$HOME/Documents/first-program
+  if mkdir -p "$dir"; then
+    if [[ ! -e "$dir/main.cpp" ]]; then
+      cat >"$dir/main.cpp" <<'CPP'
+#include <iostream>
+
+int main() {
+    std::cout << "Hello\n";
+    return 0;
+}
+CPP
+    fi
+    make_project "$dir" main.cpp && args=("$dir/main.cbp")
+  fi
+fi
+
+for arg in "$@"; do
+  case $arg in
+    *.c | *.cpp | *.cc | *.cxx)
+      if [[ -f $arg ]] && make_project "$(dirname -- "$arg")" "$(basename -- "$arg")"; then
+        stem=$(basename -- "$arg")
+        arg=$(dirname -- "$arg")/${stem%.*}.cbp
+      fi
+      ;;
+  esac
+  args+=("$arg")
+done
+
+exec codeblocks "${args[@]}"
