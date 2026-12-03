@@ -9,6 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+use ck_agent_config::Root;
 use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,15 @@ pub trait Executor {
     /// A short reason, shown in the log only.
     fn picture(&self) -> Result<Vec<u8>, String> {
         Err("this machine cannot take a picture of its screen".to_owned())
+    }
+
+    /// Checks the proxy's configuration and makes the proxy read it, for
+    /// [`Action::SetAllowedSites`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only. The proxy still has its old list then.
+    fn reload_proxy(&self) -> Result<(), String> {
+        Err("this machine cannot reload its proxy".to_owned())
     }
 }
 
@@ -144,6 +154,12 @@ impl Uplink {
                 self.upload_screenshot(&command.id, &jpeg)
                     .map_err(|error| error.to_string())
             }),
+            Action::SetAllowedSites { sites } => ck_agent_config::apply_allowed_sites(
+                &Root::new(&self.root),
+                &self.config.settings,
+                sites,
+                &|| executor.reload_proxy(),
+            ),
             action => executor.run(action),
         };
         match outcome {
@@ -169,6 +185,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::Screenshot => "screenshot",
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
+        Action::SetAllowedSites { .. } => "set_allowed_sites",
         _ => "unknown",
     }
 }

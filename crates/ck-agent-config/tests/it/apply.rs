@@ -90,7 +90,7 @@ fn applies_the_settings_to_the_system_files() {
 
     let list = read(&dir, "etc/squid/acl_allowed_domains.txt");
     let sites: Vec<&str> = list.lines().filter(|line| !line.starts_with('#')).collect();
-    assert_eq!(sites, [".example.org", ".docs.example.org"]);
+    assert_eq!(sites, [".example.org"]);
 
     #[cfg(unix)]
     {
