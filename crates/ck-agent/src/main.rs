@@ -565,13 +565,8 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     if !once {
         answer_messages(root, &uplink);
     }
-    // Nothing is reported before the enrolment, but a message can already be written: the queue keeps it.
-    while let Err(error) = uplink.claim_enrolment() {
-        tracing::warn!("the stick could not enrol: {error}");
-        if once {
-            return ExitCode::FAILURE;
-        }
-        std::thread::sleep(ENROLMENT_RETRY);
+    if !enrolled(&uplink, once) {
+        return ExitCode::FAILURE;
     }
 
     let mut failing = false;
@@ -650,6 +645,19 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         }
         std::thread::sleep(uplink.wait_after(stuck));
     }
+}
+
+/// Claims the stick's enrolment, trying again until the Hub takes it; one try with `once`. Nothing is reported before it,
+/// but a message can already be written: the queue keeps it.
+fn enrolled(uplink: &Uplink, once: bool) -> bool {
+    while let Err(error) = uplink.claim_enrolment() {
+        tracing::warn!("the stick could not enrol: {error}");
+        if once {
+            return false;
+        }
+        std::thread::sleep(ENROLMENT_RETRY);
+    }
+    true
 }
 
 /// Takes the contestant's messages from the window on this computer. Without it the stick still reports.
