@@ -682,11 +682,7 @@ fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
         let served = Queue::open(root.join(QUEUE_FOLDER))
             .map_err(|e| e.to_string())
             .and_then(|queue| {
-                ck_agent_uplink::serve_messages(
-                    &socket,
-                    contestant_group(root),
-                    uplink.desk(queue),
-                )
+                ck_agent_uplink::serve_messages(&socket, contestant_group(root), uplink.desk(queue))
                     .map_err(|e| e.to_string())
             });
         if let Err(error) = served {
