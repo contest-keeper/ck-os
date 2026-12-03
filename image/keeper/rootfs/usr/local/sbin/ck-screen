@@ -15,7 +15,7 @@ if [[ ${1:-} == pam ]]; then
     [[ ! -e $state ]] && (( $(date +%s) - allowed_at < 120 ))
     exit
   fi
-  [[ ! -e $state || ${PAM_USER:-} == ckadmin ]]
+  [[ ! -e $state || ${PAM_USER:-} == admin ]]
   exit
 fi
 
@@ -95,7 +95,11 @@ case ${1:-} in
     fi
     session=$(active_session)
     if ! contestant_session "$session"; then
-      echo "The contestant desktop is not active on $seat." >&2
+      # After Switch User the contestant's desktop waits behind the greeter; the lock must still take it.
+      session=$(timeout 3s loginctl show-user contestant -p Display --value) || session=
+    fi
+    if ! contestant_session "$session"; then
+      echo "The contestant has no desktop on $seat." >&2
       exit 1
     fi
     printf '%s\n' "$session" >"$state"

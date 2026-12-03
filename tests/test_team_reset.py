@@ -59,6 +59,11 @@ class TeamResetTests(unittest.TestCase):
         self.assertFalse(marker.exists(), "the lock marker stayed, so the new session would be refused")
         self.assertIn("systemctl thaw user-1000.slice", self.calls_text())
 
+    def test_the_new_account_still_signs_in_without_a_password(self):
+        result = self.run_reset()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("useradd --uid 1000 --create-home --shell /bin/bash --groups nopasswdlogin contestant", self.calls_text())
+
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"
         linger = self.root / "var/lib/systemd/linger/contestant"

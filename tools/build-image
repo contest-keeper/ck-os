@@ -552,7 +552,13 @@ if [[ -f $MNT/etc/grub.d/30_uefi-firmware ]]; then chmod -x "$MNT/etc/grub.d/30_
 # The password change date is fixed, or /etc/shadow would differ between two builds.
 last_change=$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)
 chroot "$MNT" useradd --create-home --shell /bin/bash contestant
-chroot "$MNT" useradd --create-home --shell /bin/bash --groups sudo ckadmin
+# Ubuntu's sudoers gives a group named admin sudo, so one that a package left behind must have no members.
+chroot "$MNT" groupadd --force admin
+[[ -z $(chroot "$MNT" getent group admin | cut -d: -f4) ]] || {
+  echo "ERROR: the group admin already has members" >&2
+  exit 1
+}
+chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo admin
 # The reset login : no password, listed on the login screen, its session only starts
 # the reset (ck-reset-screen and polkit rule 52-ck-reset.rules). lightdm lets members of nopasswdlogin in without one, but ck-screen pam only lets ckreset in after the organizer ran ck-reset-allow.
 if [[ $PROFILE == debian ]]; then
@@ -563,10 +569,12 @@ grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
   exit 1
 }
 chroot "$MNT" groupadd --force nopasswdlogin
+# The contestant signs in again without a password after Switch User or a log out; its password stays locked.
+chroot "$MNT" usermod --append --groups nopasswdlogin contestant
 chroot "$MNT" useradd --create-home --shell /bin/bash --groups nopasswdlogin ckreset
 # Nobody reads another account's files: homes are owner and group only.
-chmod 0750 "$MNT"/home/contestant "$MNT"/home/ckadmin "$MNT"/home/ckreset
-for account in contestant ckadmin ckreset root; do
+chmod 0750 "$MNT"/home/contestant "$MNT"/home/admin "$MNT"/home/ckreset
+for account in contestant admin ckreset root; do
   chroot "$MNT" passwd --lock "$account" >/dev/null
   chroot "$MNT" chage --lastday "$last_change" "$account"
 done
@@ -580,8 +588,8 @@ for pam_service in lightdm lightdm-autologin; do
   }
   sed -i '/^#%PAM-1\.0/a auth requisite pam_exec.so quiet /usr/local/sbin/ck-screen pam' "$pam_file"
 done
-chroot "$MNT" install -m 0755 -o ckadmin -g ckadmin /usr/local/share/keeper/ck-unlock-screen.desktop \
-  /home/ckadmin/Desktop/ck-unlock-screen.desktop
+chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
+  /home/admin/Desktop/ck-unlock-screen.desktop
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then
   chroot "$MNT" passwd -d root
