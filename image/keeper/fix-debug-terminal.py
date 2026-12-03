@@ -8,7 +8,7 @@ from pathlib import Path
 
 CONSOLE_JS = "usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js"
 OLD = "if (fs.existsSync(ttyFileOutput)) {"
-NEW = 'if (fs.existsSync(ttyFileOutput) && fs.readFileSync(ttyFileOutput).includes("\n")) {'
+NEW = r'if (fs.existsSync(ttyFileOutput) && fs.readFileSync(ttyFileOutput).includes("\n")) {'
 
 root = Path(sys.argv[1]).resolve()
 path = (root / CONSOLE_JS).resolve()

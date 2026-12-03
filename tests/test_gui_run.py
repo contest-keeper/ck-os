@@ -79,7 +79,8 @@ class VSCodiumRunTests(unittest.TestCase):
             console.parent.mkdir(parents=True)
             console.write_text("    if (fs.existsSync(ttyFileOutput)) {")
             subprocess.run([sys.executable, fix, d], check=True)
-            self.assertIn("fs.readFileSync(ttyFileOutput).includes(", console.read_text())
+            # The JavaScript must keep the two characters backslash and n, not a raw newline inside the quotes.
+            self.assertIn(r'.includes("\n")) {', console.read_text())
             # Run again, the line is gone: a new extension version must not slip through unfixed.
             self.assertNotEqual(subprocess.run([sys.executable, fix, d], capture_output=True).returncode, 0)
         self.assertIn("fix-debug-terminal.py", (BASE / "tools/build-image").read_text())
