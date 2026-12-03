@@ -59,7 +59,9 @@ class VSCodiumRunTests(unittest.TestCase):
 
     def test_both_editors_compile_and_complete_the_same_standard(self):
         codeblocks = ElementTree.parse(CODEBLOCKS).getroot()
-        self.assertEqual(codeblocks.findtext("compiler/sets/gcc/COMPILER_OPTIONS/str").strip(), "-std=c++20;")
+        self.assertEqual(codeblocks.findtext("compiler/sets/gcc/COMPILER_OPTIONS/str").strip(), "-std=c++20;-g;")
+        # Without -g a loose file is built with no symbols and no breakpoint can ever hit.
+        self.assertIn("-g;", codeblocks.findtext("compiler/sets/gcc/COMPILER_OPTIONS/str"))
         self.assertIn("-std=c++20", task("Build for debugging")["args"])
         self.assertIn("-std=c++20", user_json("settings.json")["clangd.fallbackFlags"])
         self.assertIn("g++ -std=c++20 ", RUN_FILE.read_text())
