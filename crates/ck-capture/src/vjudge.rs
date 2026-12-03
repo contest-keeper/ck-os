@@ -4,7 +4,7 @@
 //! A submit is `POST /contest/submit/{contest}/{problem}` with a form; `VJudge` answers `{"runId": n}`.
 //! The page then asks `POST /solution/data/{runId}`, whose answer names the author and `VJudge`'s own
 //! submit time. The Hub compares that time with what `VJudge` lists, so the stick's clock is not
-//! involved. A sign-in (`POST /user/login`, 200 when taken) names the user before any submit.
+//! involved. A sign-in (`POST /user/login`, a 2xx when taken) names the user before any submit.
 //! Only public facts leave this module: no password, cookie, access code or source code.
 
 use std::time::{Duration, Instant};
@@ -187,7 +187,11 @@ impl Rule for Vjudge {
         }
         if request.path() == "/user/login" {
             // A refused sign-in is answered with an error status and names nobody.
-            let Some(name) = self.signing_in.take().filter(|_| response.status == 200) else {
+            let Some(name) = self
+                .signing_in
+                .take()
+                .filter(|_| (200..300).contains(&response.status))
+            else {
                 return Vec::new();
             };
             let event = login(&name);
@@ -421,7 +425,7 @@ mod tests {
         );
         let _ = rule.on_request(&post);
         assert_eq!(
-            events(rule.on_response(&head, &json_answer(200, ""))),
+            events(rule.on_response(&head, &json_answer(204, ""))),
             [json!({"platform": "vjudge", "username": "ana"})]
         );
     }
