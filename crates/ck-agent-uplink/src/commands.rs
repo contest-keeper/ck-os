@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
 use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -60,19 +61,22 @@ impl Uplink {
     ) -> usize {
         let mut ran = 0;
         let mut pictured = false;
+        let started = Instant::now();
         for signed in commands.iter().take(MAX_PER_REPLY) {
             // One picture a reply: each upload holds up the next heartbeat. Left unanswered, the rest come again.
             if signed.command.action == Action::Screenshot && std::mem::replace(&mut pictured, true)
             {
                 continue;
             }
-            let ack = self.run_command(signed, now, executor);
+            // An upload before this command may have taken long: it is checked against the time it runs.
+            let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
+            let ack = self.run_command(signed, at, executor);
             if ack.result == AckResult::Ok {
                 ran += 1;
             }
             let payload = serde_json::to_value(&ack).expect("an ack always serializes");
             let (stick, boot) = self.identity();
-            if let Err(error) = queue.push(stick, boot, EventKind::CommandAck, payload, now) {
+            if let Err(error) = queue.push(stick, boot, EventKind::CommandAck, payload, at) {
                 tracing::warn!(command = %ack.command_id, "the acknowledgement cannot be queued: {error}");
             }
         }
