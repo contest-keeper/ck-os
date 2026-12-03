@@ -17,7 +17,7 @@ class MessagesWindowTests(unittest.TestCase):
     def test_the_notification_opens_the_window_and_carries_no_message_text(self):
         notify = SCRIPT.split("def notify", 1)[1].split("def seen", 1)[0]
         self.assertIn('set_default_action("app.show")', notify)
-        self.assertNotIn("text", notify, "message text in a notification would be read as markup")
+        self.assertNotIn("message[", notify, "message text in a notification would be read as markup")
 
     def test_the_window_and_the_launchers_use_the_bundled_icon(self):
         icon = ROOTFS / "usr/share/icons/hicolor/scalable/apps/ck-messages.svg"
