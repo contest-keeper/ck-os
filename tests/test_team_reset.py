@@ -84,11 +84,14 @@ class TeamResetTests(unittest.TestCase):
         history = self.root / "var/lib/ck/messages/history.json"
         history.parent.mkdir(parents=True)
         history.write_text("[]")
+        team = history.with_name("team")
+        team.write_text("Old team")
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(crontab.exists())
         self.assertFalse(linger.exists())
         self.assertFalse(history.exists(), "the next team would read these messages")
+        self.assertFalse(team.exists(), "the next team would not be asked for its name")
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("systemctl start ck-uplink.service"),
                         "the agent kept writing the history while it was removed")
