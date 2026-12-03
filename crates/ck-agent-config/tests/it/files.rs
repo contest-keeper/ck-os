@@ -354,4 +354,54 @@ fn taking_back_never_goes_through_a_folder_that_became_a_link() {
         fs::read(elsewhere.path().join("a.txt")).expect("decoy"),
         bytes
     );
+
+    // The real folder comes back: the file placed there is still taken back.
+    fs::remove_file(dir.path().join("home/contestant/Desktop")).expect("unlink");
+    fs::rename(
+        dir.path().join("home/contestant/Desktop.old"),
+        dir.path().join("home/contestant/Desktop"),
+    )
+    .expect("move back");
+    run(&root).expect("third boot");
+    assert!(!exists(&dir, "home/contestant/Desktop/a.txt"));
+    assert!(exists(&elsewhere, "a.txt"));
+}
+
+#[test]
+fn a_file_that_was_already_there_is_not_taken_back_even_with_the_same_bytes() {
+    let bytes = b"same".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    put(&dir, "etc/skel/Desktop/a.txt", bytes);
+    run(&root).expect("first boot");
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("second boot");
+    assert_eq!(read(&dir, "etc/skel/Desktop/a.txt"), bytes);
+}
+
+#[test]
+fn an_entry_at_the_temporary_name_that_is_not_the_agents_stays() {
+    let bytes = b"x".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    // A link, since a test cannot make a file of another owner.
+    let temporary = dir.path().join("home/contestant/Desktop/.a.txt.ck-tmp");
+    symlink("nowhere", &temporary).expect("link");
+    run(&root).expect("apply");
+    assert!(exists(&dir, "home/contestant/Desktop/.a.txt.ck-tmp"));
+    assert_eq!(read(&dir, "etc/skel/Desktop/a.txt"), bytes);
+}
+
+#[test]
+fn a_leftover_is_removed_when_its_file_never_arrived_and_is_no_longer_listed() {
+    let bytes = b"x".as_slice();
+    let (dir, root) = stick(&[entry("a.txt", "desktop", 1, bytes)], &[("file-1", bytes)]);
+    run(&root).expect("first boot");
+    // As a power cut before the final name leaves it.
+    fs::rename(
+        dir.path().join("home/contestant/Desktop/a.txt"),
+        dir.path().join("home/contestant/Desktop/.a.txt.ck-tmp"),
+    )
+    .expect("rename");
+    put(&dir, "ck-config/config.json", settings(&[]).as_bytes());
+    run(&root).expect("second boot");
+    assert!(!exists(&dir, "home/contestant/Desktop/.a.txt.ck-tmp"));
 }

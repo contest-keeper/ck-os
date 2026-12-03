@@ -66,6 +66,15 @@ pub fn apply_files(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         let paths: Vec<String> = places(root, file, account.is_some())
             .into_iter()
             .filter(|path| !present.contains(path))
+            .filter(|path| {
+                // A taken name is never noted as placed: with the same bytes and owner, a later
+                // boot would take back a file this agent did not put there.
+                let taken = fs::symlink_metadata(root.path(path)).is_ok();
+                if taken {
+                    tracing::warn!("{path} already exists; not replaced");
+                }
+                !taken
+            })
             .collect();
         if paths.is_empty() {
             continue;
@@ -80,17 +89,25 @@ pub fn apply_files(root: &Root, loaded: &Loaded) -> Result<(), Error> {
     for (paths, bytes) in &contents {
         let sha256 = ck_crypto::sha256_hex(bytes);
         for path in paths {
-            kept.push(Placed {
-                path: path.clone(),
-                sha256: sha256.clone(),
-            });
+            // A record kept for a folder that cannot be checked must not repeat at every boot.
+            if !kept.iter().any(|e| e.path == *path && e.sha256 == sha256) {
+                kept.push(Placed {
+                    path: path.clone(),
+                    sha256: sha256.clone(),
+                });
+            }
         }
     }
     write_placed(root, &kept)?;
+    if contents.is_empty() {
+        return Ok(());
+    }
+    let record = fs::metadata(root.path(PLACED))
+        .map_err(|e| Error::io("checking the record of placed files".to_owned(), e))?;
 
     for (paths, bytes) in &contents {
         for path in paths {
-            place(root, path, bytes, account.as_ref())?;
+            place(root, path, bytes, account.as_ref(), &record)?;
         }
     }
     Ok(())
@@ -172,6 +189,7 @@ fn place(
     absolute: &str,
     bytes: &[u8],
     account: Option<&Account>,
+    record: &fs::Metadata,
 ) -> Result<(), Error> {
     let target = root.path(absolute);
     let Some(folder) = target.parent() else {
@@ -187,16 +205,21 @@ fn place(
     // a power cut leaves a whole file at the name or none: a half-written file there would be kept
     // by every later boot, which never replaces a name that is taken.
     let temporary = folder.join(leftover_name(name));
-    // A leftover of an interrupted run; `create_new` below never follows a link put in its place.
-    let _ = fs::remove_file(&temporary);
+    // Only a leftover of an interrupted run is cleared; anything else at that name stays, and
+    // `create_new` below then refuses it without following a link.
+    remove_leftover(&target, record);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     set_mode(&mut options, 0o644);
-    let written = options.open(&temporary).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if let Err(e) = written {
+    let mut file = match options.open(&temporary) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            tracing::warn!("the temporary name for {absolute} is taken; not placed");
+            return Ok(());
+        }
+        Err(e) => return Err(Error::io(format!("placing {absolute}"), e)),
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
         let _ = fs::remove_file(&temporary);
         return Err(Error::io(format!("placing {absolute}"), e));
     }
@@ -246,11 +269,12 @@ fn prepare_folder(
 
 /// Takes back what an earlier boot placed and the settings no longer list, when it is still that
 /// file: a regular file of root with the bytes that were placed, in a folder that is not a link. A
-/// file the contestant replaced, or a link, is left alone.
+/// file the contestant replaced, or a link, is left alone. Checking and removing by path is safe
+/// because this runs once at boot, before anyone can log in (`ck-config.service`).
 ///
 /// Returns the records to keep, and the paths of placements that are intact and still listed
-/// (`plan`), which need nothing more. Records of files that could not be removed are kept to try
-/// again.
+/// (`plan`), which need nothing more. Records of files that could not be checked or removed are
+/// kept to try again.
 fn take_back(
     root: &Root,
     before: Vec<Placed>,
@@ -265,27 +289,32 @@ fn take_back(
     for entry in before {
         let path = root.path(&entry.path);
         // A link as the folder would lead the removal to a file elsewhere that happens to have the
-        // same name and bytes.
+        // same name and bytes. The record stays, for when the real folder is back.
         if !in_real_folder(&path) {
+            kept.push(entry);
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() || !same_owner(&meta, &record) || !has_hash(&path, &entry.sha256) {
-            continue;
+        let ours = fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_file() && same_owner(&meta, &record) && has_hash(&path, &entry.sha256)
+        });
+        if ours {
+            let listed = plan
+                .iter()
+                .any(|(wanted, file)| *wanted == entry.path && file.sha256 == entry.sha256);
+            if listed {
+                present.push(entry.path.clone());
+                kept.push(entry);
+                continue;
+            }
+            if let Err(e) = fs::remove_file(&path) {
+                tracing::warn!("cannot take back {}: {e}", entry.path);
+                kept.push(entry);
+                continue;
+            }
         }
-        let listed = plan
-            .iter()
-            .any(|(wanted, file)| *wanted == entry.path && file.sha256 == entry.sha256);
-        if listed {
-            present.push(entry.path.clone());
+        // A boot cut short can leave the temporary file with or without the final one.
+        if !remove_leftover(&path, &record) {
             kept.push(entry);
-        } else if let Err(e) = fs::remove_file(&path) {
-            tracing::warn!("cannot take back {}: {e}", entry.path);
-            kept.push(entry);
-        } else {
-            remove_leftover(&path, &record);
         }
     }
     (kept, present)
@@ -299,17 +328,21 @@ fn in_real_folder(path: &Path) -> bool {
 }
 
 /// Removes the temporary file of an interrupted placement beside `path`, when it is a plain file
-/// of the agent's.
-fn remove_leftover(path: &Path, record: &fs::Metadata) {
+/// of the agent's: the contestant cannot make one owned by root. False when it could not be removed.
+fn remove_leftover(path: &Path, record: &fs::Metadata) -> bool {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
-        return;
+        return true;
     };
     let leftover = folder.join(leftover_name(name));
-    if fs::symlink_metadata(&leftover).is_ok_and(|meta| meta.is_file() && same_owner(&meta, record))
+    if !fs::symlink_metadata(&leftover)
+        .is_ok_and(|meta| meta.is_file() && same_owner(&meta, record))
     {
-        let _ = fs::remove_file(leftover);
+        return true;
     }
+    fs::remove_file(&leftover)
+        .inspect_err(|e| tracing::warn!("cannot remove a leftover temporary file: {e}"))
+        .is_ok()
 }
 
 fn has_hash(path: &Path, sha256: &str) -> bool {
