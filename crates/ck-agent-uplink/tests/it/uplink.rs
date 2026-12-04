@@ -310,6 +310,34 @@ fn recordings_resume_with_signed_requests_after_the_hub_fails() {
 }
 
 #[test]
+fn a_recording_the_hub_refuses_does_not_stop_the_ones_after_it() {
+    let hub = fake_hub_replies(vec![
+        recording_reply(400, &json!({"error": "the picture is not a JPEG"})),
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 4, "next_chunk": 2, "complete": true}),
+        ),
+    ]);
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    fs::write(pending.join("screen-1.mkv"), b"damaged").expect("refused");
+    fs::write(pending.join("screen-2.mkv"), b"abcdefg").expect("good");
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+    assert!(pending.join("screen-1.mkv").exists());
+    assert!(!pending.join("screen-2.mkv").exists());
+}
+
+#[test]
 fn a_recording_whose_name_was_uploaded_before_is_kept_under_a_new_name() {
     let hub = fake_hub_replies(vec![recording_reply(
         200,

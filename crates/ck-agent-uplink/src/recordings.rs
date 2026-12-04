@@ -127,6 +127,7 @@ impl Uplink {
         let hub = RecordingHub::new(self, url);
         let mut chunks = CHUNKS_PER_PASS;
         let mut sent = 0;
+        let mut refused = None;
         for path in closed_files(&pending)? {
             if sent == FILES_PER_PASS || chunks == 0 {
                 break;
@@ -165,8 +166,17 @@ impl Uplink {
                 sha256: &sha256,
                 duration_s,
             };
-            if !hub.upload(&mut file, &start, &mut chunks)? {
-                break;
+            match hub.upload(&mut file, &start, &mut chunks) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // About this file only (a picture that is not one, a name already used): it stays queued, and
+                // must not stop the files after it. Anything else is about the Hub or the stick, so the pass ends.
+                Err(error @ RecordingError::Rejected(400 | 409)) => {
+                    tracing::warn!("the Hub refuses a recording, going on with the next: {error}");
+                    refused = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
             // Keep the verified local copy, but out of the upload queue.
             drop(file);
@@ -175,7 +185,10 @@ impl Uplink {
             fs::rename(path.as_path(), destination)?;
             sent += 1;
         }
-        Ok(sent)
+        match refused {
+            Some(error) if sent == 0 => Err(error),
+            _ => Ok(sent),
+        }
     }
 }
 
