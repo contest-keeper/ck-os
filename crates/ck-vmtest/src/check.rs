@@ -130,6 +130,12 @@ pub fn problems(config: &ExpectedConfig, report: &Report) -> Vec<String> {
     if wanted_ssid.is_some() && applied.wifi_profile_private == Some(false) {
         problems.push("the Wi-Fi connection file can be read by other users".to_owned());
     }
+    if applied.netlock_enforcing != Some(true) {
+        problems.push(
+            "the network lock has no rules in the kernel (or they do not drop by default)"
+                .to_owned(),
+        );
+    }
     if !applied.config_hash_matches {
         problems.push("the stored copy of the settings does not match its hash".to_owned());
     }
@@ -254,6 +260,7 @@ mod tests {
                 config_hash_matches: true,
                 computer_name: Some("team-a-1".to_owned()),
                 running_hostname: Some("team-a-1".to_owned()),
+                netlock_enforcing: Some(true),
                 ..Applied::default()
             },
             units: vec![

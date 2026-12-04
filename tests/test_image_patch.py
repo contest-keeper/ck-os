@@ -514,6 +514,17 @@ class ImagePatchTests(unittest.TestCase):
                 self.assertIn("\nRequires=cknet.slice\n", text)
         self.assertIn("\nRequires=cknet.slice\n", (unit_dir / "ck-netlock.service").read_text())
 
+    def test_the_lock_lets_the_kernels_ipv6_neighbour_messages_out_and_nothing_can_flush_it(self):
+        lock = (PATCH / "rootfs" / "etc" / "ck" / "netlock.nft").read_text()
+        # The kernel sends these from a socket in no slice; without them IPv6 on Wi-Fi stops working.
+        self.assertIn("icmpv6 type { 133, 135, 136 } accept", lock.split("chain input")[0])
+        # The stock nftables service starts with "flush ruleset", which would delete the lock.
+        self.assertIn("nftables.service", (PATCH / "mask-units.txt").read_text().split())
+
+    def test_the_ubuntu_image_ships_wifi_firmware(self):
+        build = (PATCH.parents[1] / "tools" / "build-image").read_text()
+        self.assertRegex(build, r"(?m)^KERNEL_PACKAGES=linux-image-generic,linux-firmware$")
+
     def test_fails_when_filesystem_check_fails(self):
         result = self.run_patch(FAIL_FSCK="1")
         self.assertNotEqual(result.returncode, 0)

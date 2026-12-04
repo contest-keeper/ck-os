@@ -127,7 +127,27 @@ fn applied(root: &Path) -> Applied {
         )),
         wifi_ssid: wifi_ssid(root),
         wifi_profile_private: wifi_profile_private(root),
+        netlock_enforcing: netlock_enforcing(root),
     }
+}
+
+/// Asks the kernel for the lock's rules. A unit that says "active" only says the loader ran: a later
+/// `flush ruleset` would leave it active with no rules. Only on the real machine, never in a scratch root.
+fn netlock_enforcing(root: &Path) -> Option<bool> {
+    if root != Path::new("/") {
+        return None;
+    }
+    let output = Command::new("nft")
+        .args(["list", "table", "inet", "ck_netlock"])
+        .output()
+        .ok()?;
+    // A missing table is an answer too: the lock is not there.
+    Some(output.status.success() && lock_drops_by_default(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether the listed table drops input and output by default and lets the network slice out.
+fn lock_drops_by_default(listing: &str) -> bool {
+    listing.matches("policy drop;").count() == 2 && listing.contains("cknet.slice")
 }
 
 /// Whether every Bluetooth radio is blocked, from the kernel's own files. A radio is blocked when
@@ -326,6 +346,25 @@ mod tests {
         assert!(!oem_string_present(dir.path(), "ck-observe=1"));
         assert!(oem_string_present(dir.path(), "ck-observe=10"));
         assert!(oem_string_present(dir.path(), "other"));
+    }
+
+    #[test]
+    fn a_lock_that_does_not_drop_both_ways_is_not_enforcing() {
+        let both = "chain output { type filter hook output priority filter; policy drop;
+ socket cgroupv2 level 1 \"cknet.slice\" accept }
+chain input { type filter hook input priority filter; policy drop; }";
+        assert!(lock_drops_by_default(both));
+        assert!(!lock_drops_by_default(
+            &both.replace("policy drop;", "policy accept;")
+        ));
+        assert!(!lock_drops_by_default(&both.replace(
+            "input priority filter; policy drop;",
+            "input priority filter;"
+        )));
+        assert!(!lock_drops_by_default(
+            &both.replace("cknet.slice", "other.slice")
+        ));
+        assert!(!lock_drops_by_default(""));
     }
 
     #[test]
