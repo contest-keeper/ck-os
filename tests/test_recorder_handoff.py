@@ -49,7 +49,7 @@ class RecorderHandoffTests(unittest.TestCase):
             .replace("/etc/ck/recording.conf", str(self.config))
             .replace("/var/lib/ck/recordings", str(self.folder))
             .replace("/run/ck-recorder/state", str(self.work / "state"))
-            .replace("PROVE_S=5", "PROVE_S=0.2")
+            .replace("PROVE_S=5", "PROVE_S=1")
         )
         self.tool("xdpyinfo", "#!/bin/sh\nprintf 'dimensions: 800x600\\n'\n")
         self.tool("ffmpeg", ENCODER)
@@ -98,6 +98,7 @@ class RecorderHandoffTests(unittest.TestCase):
         self.assertTrue(active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
         state = self.work / "state"
+        self.assertNotEqual(state.read_text().strip(), "recording", "claimed before the encoder proved itself")
         self.wait_for(lambda: state.read_text().strip() == "recording")
         (self.work / "finished").touch()
         self.wait_for(lambda: any(self.pending.glob("*.mkv")))
