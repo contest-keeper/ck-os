@@ -126,7 +126,9 @@ done
 SUITE=noble
 SNAPSHOT=${CK_SNAPSHOT:-20261117T000000Z}
 MIRROR=${CK_MIRROR:-https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT}
-KERNEL_PACKAGES=linux-image-generic
+# linux-image-generic does not pull in linux-firmware, and the build installs no Recommends: without it most Wi-Fi
+# chips (Intel, Realtek, Broadcom, Mediatek) have no driver blob and no network card shows up.
+KERNEL_PACKAGES=linux-image-generic,linux-firmware
 DESKTOP_PACKAGES=xubuntu-core
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
