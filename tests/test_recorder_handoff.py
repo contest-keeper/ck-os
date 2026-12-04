@@ -126,6 +126,28 @@ class RecorderHandoffTests(unittest.TestCase):
         self.assertEqual(kept.read_bytes(), b"recording")
         self.assertFalse(active.exists())
 
+    def test_a_stop_during_the_start_delay_does_not_wait_for_the_scheduled_start(self):
+        self.config.write_text("MODE=low\nSTART_DELAY=30\nSTART_AT=2999-01-01\nMIN_FREE_MB=0\n")
+        log = self.work / "log"
+        with log.open("w") as out:
+            process = subprocess.Popen(
+                ["bash", self.recorder], start_new_session=True, stdout=out, stderr=subprocess.STDOUT,
+                env=dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}"),
+            )
+
+        def stop():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+
+        self.addCleanup(stop)
+        self.wait_for(lambda: "desktop is up" in log.read_text())
+        time.sleep(.5)  # now in the delay
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 0)
+
     def test_a_segment_left_by_a_kill_is_published_at_the_next_start(self):
         self.folder.mkdir(parents=True)
         (self.folder / ".capturing.mkv").write_bytes(b"left over")
