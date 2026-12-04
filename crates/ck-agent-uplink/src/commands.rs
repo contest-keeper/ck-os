@@ -73,14 +73,11 @@ impl Uplink {
         let mut pictured = false;
         let started = Instant::now();
         for signed in commands.iter().take(MAX_PER_REPLY) {
-            // One picture a reply: each upload holds up the next heartbeat. Left unanswered, the rest come again.
-            if signed.command.action == Action::Screenshot && std::mem::replace(&mut pictured, true)
-            {
-                continue;
-            }
             // An upload before this command may have taken long: it is checked against the time it runs.
             let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
-            let ack = self.run_command(signed, at, executor);
+            let Some(ack) = self.run_command(signed, at, executor, &mut pictured) else {
+                continue;
+            };
             if ack.result == AckResult::Ok {
                 ran += 1;
             }
@@ -98,7 +95,8 @@ impl Uplink {
         signed: &SignedCommand,
         now: Timestamp,
         executor: &dyn Executor,
-    ) -> CommandAck {
+        pictured: &mut bool,
+    ) -> Option<CommandAck> {
         let command = &signed.command;
         let refuse = |reason: Refusal| {
             tracing::warn!(command = %command.id, %reason, "a command was refused");
@@ -115,22 +113,27 @@ impl Uplink {
         };
 
         if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
 
         let mut seen = load_seen(&self.root, now);
         if seen.iter().any(|entry| entry.id == command.id) {
-            return refuse(Refusal::Replayed);
+            return Some(refuse(Refusal::Replayed));
         }
         if seen.len() >= MAX_SEEN {
             tracing::warn!(
                 "too many commands in the last hour, not running {}",
                 command.id
             );
-            return failed();
+            return Some(failed());
+        }
+        // One picture a reply: each upload holds up the next heartbeat. Left unanswered, and not yet marked as
+        // run, the rest come again. Only a command that would really take a picture uses up the allowance.
+        if command.action == Action::Screenshot && std::mem::replace(pictured, true) {
+            return None;
         }
         // The id is kept before the command runs. A shutdown never returns, and a crash after the
         // run must not let the same command run again after the reboot.
@@ -143,7 +146,7 @@ impl Uplink {
                 "the list of run commands cannot be kept, so {} is not run: {error}",
                 command.id
             );
-            return failed();
+            return Some(failed());
         }
 
         // The kind is logged, never the text of a message.
@@ -162,7 +165,7 @@ impl Uplink {
             ),
             action => executor.run(action),
         };
-        match outcome {
+        Some(match outcome {
             Ok(()) => CommandAck {
                 command_id: command.id.clone(),
                 result: AckResult::Ok,
@@ -172,7 +175,7 @@ impl Uplink {
                 tracing::warn!(command = %command.id, "the command failed: {error}");
                 failed()
             }
-        }
+        })
     }
 }
 
