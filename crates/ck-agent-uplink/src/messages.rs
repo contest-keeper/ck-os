@@ -222,18 +222,19 @@ impl Desk {
             tracing::warn!("the name cannot be saved: {error}");
             "The name cannot be saved. Please tell an organiser."
         };
-        // Queued before it is saved, and not twice. A note of what was queued is written first and stays until
-        // the marker is saved: the queue cannot tell, because the flush may have sent the event and moved it away.
+        // Queued before it is saved, and not twice. The note is written only after the event is queued, so it is proof
+        // of that and stays until the marker is saved: the queue cannot tell, because the flush may have sent the
+        // event and moved it away. A stop between the queueing and the note repeats the event, which is harmless.
         let pending_path = self.root.join(IDENTITY_PENDING_FILE);
         let queued = fs::read_to_string(&pending_path).is_ok_and(|note| note == marker);
         if !queued {
+            self.queue
+                .push(&self.stick, &self.boot, kind, payload, at)
+                .map_err(failed)?;
             if let Some(folder) = pending_path.parent() {
                 fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
             }
             write_atomically(&pending_path, marker.as_bytes()).map_err(failed)?;
-            self.queue
-                .push(&self.stick, &self.boot, kind, payload, at)
-                .map_err(failed)?;
         }
         let path = self.root.join(IDENTITY_FILE);
         if let Some(folder) = path.parent() {
