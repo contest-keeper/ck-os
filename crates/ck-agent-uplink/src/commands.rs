@@ -10,7 +10,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use ck_agent_config::Root;
-use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
+use ck_protocol::{
+    AckResult, Action, CommandAck, EventKind, NetworkAlert, Refusal, SignedCommand, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
@@ -179,6 +181,44 @@ impl Uplink {
                 failed()
             }
         })
+    }
+}
+
+impl Uplink {
+    /// Reports that the firewall blocked `what`: takes a picture of the screen at once, uploads it and queues a
+    /// `network_alert` event that names the picture. The event is queued even when the picture could not be taken
+    /// or sent (no screen, the Hub is away), without the picture, so the alert itself is never lost.
+    ///
+    /// # Errors
+    /// [`Error::Queue`] when the event cannot be queued.
+    pub fn network_alert(
+        &self,
+        queue: &Queue,
+        executor: &dyn Executor,
+        what: &str,
+        at: Timestamp,
+    ) -> Result<(), Error> {
+        // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
+        let id = format!("alert-{}", at.as_offset_date_time().unix_timestamp());
+        let screenshot = match executor.picture().and_then(|jpeg| {
+            self.upload_screenshot(&id, &jpeg)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => Some(ck_protocol::screenshot_file(&id)),
+            Err(error) => {
+                tracing::warn!("the alert has no picture: {error}");
+                None
+            }
+        };
+        let alert = NetworkAlert {
+            what: what.to_owned(),
+            screenshot,
+        };
+        let payload = serde_json::to_value(&alert).expect("an alert always serializes");
+        let (stick, boot) = self.identity();
+        queue
+            .push(stick, boot, EventKind::NetworkAlert, payload, at)
+            .map(|_| ())
     }
 }
 
