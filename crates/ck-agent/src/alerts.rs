@@ -1,0 +1,147 @@
+//! A picture of the screen at the moment the firewall blocks something.
+//!
+//! `tail -F` hands over each line of Squid's log as it is written, so nothing waits for a timer and a rotated
+//! log is followed. A refused request is an event; the alert goes out at once, but not for every refusal: a
+//! browser asks for many things nobody typed.
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ck_agent_uplink::{Queue, Uplink};
+
+use crate::hub_commands::SystemExecutor;
+
+/// The least time between two alerts, so a page full of blocked trackers is one alert.
+const PAUSE: Duration = Duration::from_secs(30);
+/// Alerts in one boot, so a stuck loop of refusals cannot fill the Hub with pictures.
+const MOST: usize = 20;
+
+/// The host of a line of Squid's log when the proxy refused the request.
+pub fn blocked_host(line: &str) -> Option<String> {
+    let entry = ck_capture::parse_network_line(line)?;
+    let refused = entry["result"].as_str()?.starts_with("TCP_DENIED");
+    refused.then(|| entry["host"].as_str().unwrap_or_default().to_owned())
+}
+
+/// Says which refusals become alerts: a host once, and not too many, not too close together.
+pub struct Limiter {
+    seen: HashSet<String>,
+    last: Option<Instant>,
+}
+
+impl Limiter {
+    pub fn new() -> Self {
+        Self {
+            seen: HashSet::new(),
+            last: None,
+        }
+    }
+
+    pub fn allow(&mut self, host: &str, now: Instant) -> bool {
+        if self.seen.contains(host) || self.seen.len() >= MOST {
+            return false;
+        }
+        if self
+            .last
+            .is_some_and(|last| now.saturating_duration_since(last) < PAUSE)
+        {
+            return false;
+        }
+        self.seen.insert(host.to_owned());
+        self.last = Some(now);
+        true
+    }
+}
+
+/// Follows the proxy's log from a thread of its own. A stick with no Hub address has no use for it.
+pub fn watch(root: &Path, log: &Path) {
+    let root = root.to_owned();
+    let log = log.to_owned();
+    let queue = root.join(crate::QUEUE_FOLDER);
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let (Ok(uplink), Ok(queue)) = (Uplink::load(&root), Queue::open(queue)) else {
+            tracing::warn!(
+                "blocked sites will not be reported: the settings or the queue cannot be read"
+            );
+            return;
+        };
+        run(&uplink, &queue, &log);
+    });
+    if let Err(error) = spawned {
+        tracing::warn!("blocked sites will not be reported: {error}");
+    }
+}
+
+fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf) {
+    let mut limiter = Limiter::new();
+    loop {
+        // -n 0: only what is written from now on. The log of an earlier boot is not an alert.
+        let child = Command::new("tail")
+            .args(["-F", "-n", "0"])
+            .arg(log)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                if let Some(out) = child.stdout.take() {
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        let Some(host) = blocked_host(&line) else {
+                            continue;
+                        };
+                        if !limiter.allow(&host, Instant::now()) {
+                            continue;
+                        }
+                        let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
+                        if let Err(error) = uplink.network_alert(queue, &SystemExecutor, &host, at)
+                        {
+                            tracing::warn!("a blocked site could not be reported: {error}");
+                        }
+                    }
+                }
+                let _ = child.wait();
+            }
+            Err(error) => tracing::warn!("cannot follow the proxy log: {error}"),
+        }
+        // tail ended (it was killed): start it again, not in a tight loop.
+        std::thread::sleep(Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DENIED: &str = "1763312345.123 4 127.0.0.1 TCP_DENIED/403 3920 CONNECT chat.example.org:443 - HIER_NONE/- text/html";
+
+    #[test]
+    fn only_a_refused_request_names_a_host() {
+        assert_eq!(
+            blocked_host(DENIED).as_deref(),
+            Some("chat.example.org:443")
+        );
+        let carried = DENIED.replace("TCP_DENIED/403", "TCP_TUNNEL/200");
+        assert_eq!(blocked_host(&carried), None);
+        assert_eq!(blocked_host("not a log line"), None);
+    }
+
+    #[test]
+    fn a_host_is_reported_once_and_alerts_keep_apart() {
+        let mut limiter = Limiter::new();
+        let start = Instant::now();
+        assert!(limiter.allow("a.example", start));
+        assert!(!limiter.allow("b.example", start + Duration::from_secs(5)));
+        assert!(limiter.allow("b.example", start + PAUSE));
+        assert!(!limiter.allow("a.example", start + PAUSE * 3));
+        for n in 0..MOST {
+            let _ = limiter.allow(
+                &format!("h{n}.example"),
+                start + PAUSE * (4 + u32::try_from(n).expect("small")),
+            );
+        }
+        assert!(!limiter.allow("new.example", start + PAUSE * 100));
+    }
+}

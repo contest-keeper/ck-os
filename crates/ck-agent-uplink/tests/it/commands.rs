@@ -517,3 +517,26 @@ fn a_reply_with_two_full_site_lists_is_read() {
     server.join().expect("server");
     assert_eq!(got, reply);
 }
+
+/// The alert is queued with or without a picture: a stick with no screen or no Hub still reports the block.
+#[test]
+fn a_network_alert_is_queued_even_without_a_picture() {
+    let stick = stick();
+    let uplink = stick.uplink();
+    // The fake executor cannot take a picture, so there is nothing to upload.
+    uplink
+        .network_alert(
+            &stick.queue,
+            &FakeExecutor::default(),
+            "chat.example.org:443",
+            now(),
+        )
+        .expect("queued");
+    let events = stick.queue.pending().expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.kind, EventKind::NetworkAlert);
+    assert_eq!(
+        events[0].1.payload,
+        serde_json::json!({"what": "chat.example.org:443"})
+    );
+}

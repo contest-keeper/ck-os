@@ -79,11 +79,7 @@ struct Complete {
 impl Uplink {
     /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
     /// so the recording upload setting does not apply.
-    pub(crate) fn upload_screenshot(
-        &self,
-        command_id: &str,
-        jpeg: &[u8],
-    ) -> Result<(), RecordingError> {
+    pub fn upload_screenshot(&self, command_id: &str, jpeg: &[u8]) -> Result<(), RecordingError> {
         let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let sha256 = ck_crypto::sha256_hex(jpeg);
         let name = screenshot_file(command_id);

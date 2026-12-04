@@ -14,6 +14,7 @@ use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
 
 mod admin_account;
+mod alerts;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -568,6 +569,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
 
     if !once {
         answer_messages(root, &uplink);
+        alerts::watch(root, &root.join(PROXY_LOG));
     }
     if !enrolled(&uplink, once) {
         return ExitCode::FAILURE;
