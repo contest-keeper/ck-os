@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/contest-keeper/ck-os/compare/v0.2.2...v0.2.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* give code::blocks projects of the same name their own build paths ([#208](https://github.com/contest-keeper/ck-os/issues/208)) ([7dbbcc5](https://github.com/contest-keeper/ck-os/commit/7dbbcc5faa55809a7a3cea234fbc1f089f330c20))
+
 ## [0.2.2](https://github.com/contest-keeper/ck-os/compare/v0.2.1...v0.2.2) (2026-12-04)
 
 
