@@ -69,7 +69,7 @@ Not verified yet: gym and group submit paths, Squid on the image, ICAP as Squid 
 - Create `image/patch/rootfs/etc/systemd/system/ck-capture.service`, `ck-capture-ca.service`, `image/patch/rootfs/etc/squid/conf.d/ck-capture.conf`; modify `image/patch/apply-to-image.sh`, `tests/test_image_patch.py`.
 - Create `docs/capture.md`: what Task 0 found, how to test.
 
-Branch from `develop`: `feature/codeforces-capture`. All commands run in `/Users/robertpopa/projects/ck-wt/ck-os`.
+Branch from `develop`: `feature/codeforces-capture`. All commands run in `/path/to/ck-wt/ck-os`.
 
 ---
 
