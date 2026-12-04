@@ -107,14 +107,21 @@ fn without_secrets(path: &str) -> String {
                 return "*";
             }
             let lower = segment.to_ascii_lowercase();
-            hide_rest = TOKEN_FOLLOWS.iter().any(|word| lower.contains(word))
-                || lower
-                    .split(['-', '_', '.', '+'])
-                    .any(|word| TOKEN_FOLLOWS_WORDS.contains(&word));
-            if plain(segment) { segment } else { "*" }
+            let words = || lower.split(['-', '_', '.', '+']);
+            hide_rest = words().any(names_a_token);
+            // A marker with anything attached (`reset-123456`) may carry the token itself.
+            if plain(segment) && (!hide_rest || words().all(names_a_token)) {
+                segment
+            } else {
+                "*"
+            }
         })
         .collect();
     segments.join("/")
+}
+
+fn names_a_token(word: &str) -> bool {
+    TOKEN_FOLLOWS_WORDS.contains(&word) || TOKEN_FOLLOWS.iter().any(|marker| word.contains(marker))
 }
 
 /// A number, or short words joined by `-`, `_`, `.` or `+`: `contest`, `2285`, `B1`,
@@ -450,7 +457,11 @@ mod tests {
             ("/password_reset/correcthorse", "/password_reset/*"),
             ("/enter/verify/123456", "/enter/verify/*"),
             ("/api/key/abcd", "/api/key/*"),
-            ("/api/key+download/123456", "/api/key+download/*"),
+            ("/api/key+download/123456", "/api/*/*"),
+            ("/reset-123456", "/*"),
+            ("/token-abc/page", "/*/*"),
+            ("/a/reset123456", "/a/*"),
+            ("/login/abcd", "/login/*"),
             ("/d/1a2B3c4D5e6F", "/d/*"),
             ("/u/9f86d081884c7d659a2feaa0c55ad015", "/u/*"),
             ("/f/550e8400-e29b-41d4-a716-446655440000", "/f/*"),
