@@ -49,6 +49,7 @@ class RecorderHandoffTests(unittest.TestCase):
             .replace("/etc/ck/recording.conf", str(self.config))
             .replace("/var/lib/ck/recordings", str(self.folder))
             .replace("/run/ck-recorder/state", str(self.work / "state"))
+            .replace("PROVE_S=5", "PROVE_S=0.2")
         )
         self.tool("xdpyinfo", "#!/bin/sh\nprintf 'dimensions: 800x600\\n'\n")
         self.tool("ffmpeg", ENCODER)
@@ -96,6 +97,8 @@ class RecorderHandoffTests(unittest.TestCase):
         active = Path(args[-1])
         self.assertTrue(active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
+        state = self.work / "state"
+        self.wait_for(lambda: state.read_text().strip() == "recording")
         (self.work / "finished").touch()
         self.wait_for(lambda: any(self.pending.glob("*.mkv")))
         [closed] = self.pending.glob("*.mkv")
@@ -109,6 +112,7 @@ class RecorderHandoffTests(unittest.TestCase):
         (self.work / "finished").touch()
         self.wait_for(lambda: not active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
+        self.assertEqual((self.work / "state").read_text().strip(), "failed")
 
     def test_a_stop_during_capture_publishes_the_partial_segment(self):
         args = self.start("low", upload=True)
