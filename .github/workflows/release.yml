@@ -57,6 +57,9 @@ jobs:
         run: |
           mkdir -p out stage/ck-os-patch
           cp out/THIRD-PARTY-LICENSES-ck-agent.txt stage/ck-os-patch/
+          # Apache-2.0 asks for a copy of the licence with the program: next to the agent and in the patch.
+          cp LICENSE out/
+          cp LICENSE stage/ck-os-patch/
           cp target/x86_64-unknown-linux-musl/release/ck-agent out/ck-agent-linux-x64
           cp -r image/patch/. stage/ck-os-patch/
           cp -r image/keeper/rootfs stage/ck-os-patch/keeper-rootfs

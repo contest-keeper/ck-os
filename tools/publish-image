@@ -69,7 +69,8 @@ def prepare(directory, version, publishing=False):
     packages = directory / f"{image_id}.packages.txt"
     offer = directory / "SOURCE-OFFER.txt"
     build = directory / f"{image_id}.build.txt"
-    for file in (image, checksum, packages, offer, build):
+    notices = directory / f"{image_id}.THIRD-PARTY-LICENSES.txt"
+    for file in (image, checksum, packages, offer, build, notices):
         if not file.is_file() or file.stat().st_size == 0:
             raise ValueError(f"missing or empty release file: {file}")
     info = read_build_info(build)
@@ -90,6 +91,7 @@ def prepare(directory, version, publishing=False):
         (checksum, f"images/{checksum.name}", "text/plain", sha256(checksum)),
         (packages, f"images/{packages.name}", "text/plain", sha256(packages)),
         (offer, entry["source_offer"], "text/plain", sha256(offer)),
+        (notices, f"images/{notices.name}", "text/plain", sha256(notices)),
     ]
     return entry, files
 
@@ -107,7 +109,7 @@ def prune(images):
 
 def release_blobs(image):
     return [image["blob"], f"images/{image['filename']}.sha256", f"images/{image['id']}.packages.txt",
-            image["source_offer"]]
+            image["source_offer"], f"images/{image['id']}.THIRD-PARTY-LICENSES.txt"]
 
 
 def publish(account, entry, files):
