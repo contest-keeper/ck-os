@@ -24,6 +24,7 @@ OUT=/var/lib/ck/recordings
 UPLOAD_STICK=""
 SEGMENT=600 # seconds per file
 MIN_FREE_MB=1500
+PROVE_S=5 # how long the encoder must run before the stick says it records
 DISPLAY_NAME=:0
 # The agent reads this file to tell the Hub what the recorder is really doing (systemd creates the
 # folder; see ck-recorder.service).
@@ -65,6 +66,22 @@ esac
 
 set_state() {
   echo "$1" >"$STATE_FILE" 2>/dev/null || true
+}
+
+# Claims "recording" only once the encoder has stayed up, so one that keeps failing at once never shows as recording.
+claim_recording() {
+  (sleep "$PROVE_S" && set_state recording) >/dev/null 2>&1 &
+}
+
+drop_claim() {
+  # By job, not by process id: bash signals nothing once the job has ended, even if its id was given out again.
+  kill %% 2>/dev/null
+  wait 2>/dev/null
+}
+
+encoder_failed() {
+  drop_claim
+  [ "$stopping" = 1 ] || set_state failed
 }
 
 set_state waiting
@@ -143,14 +160,19 @@ while true; do
     continue
   fi
 
-  set_state recording
+  claim_recording
   stamp=$(date +%Y%m%d-%H%M%S-%N)
   # A resolution change (e.g. a projector plugged in) ends the file; the loop starts a new one.
   if [ "$MODE" = snapshots ]; then
-    ffmpeg -hide_banner -loglevel error -nostdin \
+    if ffmpeg -hide_banner -loglevel error -nostdin \
       -f x11grab -framerate "1/$SNAPSHOT_INTERVAL" -video_size "$size" -draw_mouse 1 -i "$DISPLAY_NAME" \
       -t "$SEGMENT" -vf "$SCALE_F" -q:v "$QUALITY" \
-      -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg" || { [ "$stopping" = 1 ] || sleep 5; }
+      -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg"; then
+      drop_claim
+    else
+      encoder_failed
+      [ "$stopping" = 1 ] || sleep 5
+    fi
   else
     # The uploader only sees the final name once ffmpeg closes and finishes the segment.
     partial="$OUT/.capturing.mkv"
@@ -159,10 +181,13 @@ while true; do
       -t "$SEGMENT" -vf "$SCALE_F" \
       -c:v libx264 -preset "$PRESET" -tune stillimage -crf "$CRF" -threads 1 -pix_fmt yuv420p \
       -g $((FPS * 10)) -f matroska -y "$partial"; then
+      drop_claim
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || sleep 5
     elif [ "$stopping" = 1 ] && [ -s "$partial" ]; then
+      drop_claim
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || true
     else
+      encoder_failed
       rm -f -- "$partial"
       sleep 5
     fi

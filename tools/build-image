@@ -223,6 +223,19 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
   done
 fi
 
+# A mistyped key would build an image that refuses every settings file, and only the stick would say so.
+if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
+  key_lines=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$CONFIG_PUBLIC_KEYS")
+  if [[ -z $key_lines ]]; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
+    exit 1
+  fi
+  if grep -qvE '^[A-Za-z0-9+/]{43}=$' <<<"$key_lines"; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has a line that is not a public key (44 characters of base64)" >&2
+    exit 1
+  fi
+fi
+
 if [[ $EUID -ne 0 ]]; then
   echo "run as root" >&2
   exit 1
@@ -431,10 +444,6 @@ fi
 # settings signed. An agent that does not make the check must not be given keys, or the file would
 # promise a check nobody makes.
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
-  if ! grep -qvE '^[[:space:]]*(#|$)' "$CONFIG_PUBLIC_KEYS"; then
-    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
-    exit 1
-  fi
   if ! grep -aFq 'Checks settings signatures (signed settings 1).' "$AGENT"; then
     echo "ERROR: the agent does not check settings signatures, so the image must not carry keys" >&2
     exit 1
@@ -713,13 +722,17 @@ chmod 0600 "$MNT/boot/grub/grub.cfg"
 chroot "$MNT" dpkg-query -W -f='${Package} ${Version}\n' >"$OUT/keeper-os-$VERSION.packages.txt"
 # What kind of build this is, for tools/publish-image: it refuses to publish a test build (empty root password,
 # serial console, CI test key) and reads the family from here. The settings key list is "test" when it holds the
-# CI test key, "supplied" when it holds other keys (the build cannot know the Hub's keys; the release workflow checks that the list is set and is not the test key) and "none" when the image has no list.
+# CI test key, "develop" when it holds the develop Hub's key (never in a release), "supplied" when it holds only
+# other keys and "none" when the image has no list.
+# Whole key lines only: a comment that quotes a key does not put it in the image's list.
+holds_a_key_of() {
+  grep -qxF -f <(grep -vE '^[[:space:]]*(#|$)' "$1") <<<"$key_lines"
+}
 config_keys="none"
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   config_keys="supplied"
-  if grep -qF -f <(grep -vE '^[[:space:]]*(#|$)' "$REPO/tools/ci-test-config-keys") "$CONFIG_PUBLIC_KEYS"; then
-    config_keys="test"
-  fi
+  if holds_a_key_of "$REPO/tools/develop-config-keys"; then config_keys="develop"; fi
+  if holds_a_key_of "$REPO/tools/ci-test-config-keys"; then config_keys="test"; fi
 fi
 printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\nsigned_uki=%s\n' \
   "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
