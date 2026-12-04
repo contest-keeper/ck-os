@@ -279,13 +279,17 @@ fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
     }
 }
 
+/// The shortest wait after the desktop appears before the recorder starts.
+const MIN_START_DELAY_S: u64 = 30;
+
 /// Shell variables that `ck-recorder` reads with `.`.
 fn recording_conf(config: &StickConfig) -> String {
     let recording = &config.settings.recording;
     let mut conf = format!(
         "{GENERATED}MODE={}\nSTART_DELAY={}\n",
         recording.mode.as_str(),
-        recording.start_delay_s
+        // The contestant must have the privacy notice on screen before anything is recorded.
+        recording.start_delay_s.max(MIN_START_DELAY_S)
     );
     if let Some(start_at) = recording.start_at {
         let _ = writeln!(conf, "START_AT=\"{start_at}\"");

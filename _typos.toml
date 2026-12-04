@@ -3,6 +3,10 @@
 chage = "chage"
 # `gir1.2-gtk-3.0` is the Debian package of the GTK introspection data, not a misspelling of "git".
 gir = "gir"
+# Romanian words of the stick's privacy notice.
+configurat = "configurat"
+continuu = "continuu"
+permise = "permise"
 
 # release-please writes commit hashes into the changelog; typos reads parts of them ("2ba03c7") as words.
 [files]
