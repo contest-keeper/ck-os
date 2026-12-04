@@ -192,7 +192,16 @@ fn a_new_mode_from_the_hub_asks_again_and_a_failed_save_queues_once() {
     fs::create_dir_all(&marker).expect("blocker");
     assert!(desk.answer(&say("Team B"), start, at()).error.is_some());
     fs::remove_dir(&marker).expect("unblock");
+    // The flush may have sent the event and moved it out of the queue by now: the retry must not queue it again.
+    let queue = root.join("var/lib/ck/queue");
+    let mut events: Vec<_> = fs::read_dir(&queue)
+        .expect("queue")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("event-"))
+        .collect();
+    events.sort_by_key(fs::DirEntry::file_name);
+    fs::remove_file(events.last().expect("the team event").path()).expect("archived");
     assert_eq!(desk.answer(&say("Team B"), start, at()).error, None);
     let kinds: Vec<_> = queued(root).into_iter().map(|(kind, _)| kind).collect();
-    assert_eq!(kinds, [EventKind::Name, EventKind::Team]);
+    assert_eq!(kinds, [EventKind::Name]);
 }
