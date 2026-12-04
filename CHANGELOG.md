@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.1](https://github.com/contest-keeper/ck-os/compare/v0.2.0...v0.2.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep a screenshot allowance for a command that takes a picture ([#204](https://github.com/contest-keeper/ck-os/issues/204)) ([956a3fa](https://github.com/contest-keeper/ck-os/commit/956a3fa2a1ca258400c5eed620cd418c89573ecc))
+* never name a late vjudge sign-in answer after the next form ([#203](https://github.com/contest-keeper/ck-os/issues/203)) ([0f096b0](https://github.com/contest-keeper/ck-os/commit/0f096b0f92dc27183f44eee6d2351493f9f58431))
+* star out a path segment that carries a token next to its marker ([#202](https://github.com/contest-keeper/ck-os/issues/202)) ([6062d92](https://github.com/contest-keeper/ck-os/commit/6062d92a08131f3b03cbe76bc4174b9d7e40f723))
+
 ## [0.2.0](https://github.com/contest-keeper/ck-os/compare/v0.1.3...v0.2.0) (2026-12-04)
 
 
