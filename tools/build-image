@@ -724,8 +724,9 @@ chroot "$MNT" dpkg-query -W -f='${Package} ${Version}\n' >"$OUT/keeper-os-$VERSI
 # serial console, CI test key) and reads the family from here. The settings key list is "test" when it holds the
 # CI test key, "develop" when it holds the develop Hub's key (never in a release), "supplied" when it holds only
 # other keys and "none" when the image has no list.
+# Whole key lines only: a comment that quotes a key does not put it in the image's list.
 holds_a_key_of() {
-  grep -qF -f <(grep -vE '^[[:space:]]*(#|$)' "$1") "$CONFIG_PUBLIC_KEYS"
+  grep -qxF -f <(grep -vE '^[[:space:]]*(#|$)' "$1") <<<"$key_lines"
 }
 config_keys="none"
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then

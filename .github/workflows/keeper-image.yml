@@ -130,7 +130,8 @@ jobs:
           fi
           # The develop value can be pasted by mistake, or fill in for a variable the production environment lacks.
           if [[ -n "$RELEASE_TAG" ]] &&
-            grep -qF -f <(grep -vE '^[[:space:]]*(#|$)' tools/develop-config-keys) "$RUNNER_TEMP/config-public-keys"; then
+            sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$RUNNER_TEMP/config-public-keys" |
+              grep -xF -f <(grep -vE '^[[:space:]]*(#|$)' tools/develop-config-keys) >/dev/null; then
             echo "::error::CK_CONFIG_PUBLIC_KEYS holds the develop Hub's key: a release needs the production key"
             exit 1
           fi
