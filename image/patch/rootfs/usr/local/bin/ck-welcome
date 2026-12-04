@@ -53,44 +53,6 @@ zenity --text-info --title="Privacy notice / Notă de informare" --filename="$sh
 
 [[ -s "$text" ]] || exit 0
 
-# On a first start the Messages window asks the team for its names. The welcome comes after that, so it
-# never opens on top of that question. A stick without the Messages window does not wait. The wait is
-# bounded, so a contestant who closes the question without answering still gets the welcome.
-asking() {
-  python3 - <<'PY'
-import json
-import socket
-import sys
-
-try:
-    with socket.socket(socket.AF_UNIX) as link:
-        link.settimeout(3)
-        link.connect("/run/ck-messages/socket")
-        link.sendall(b"{}")
-        link.shutdown(socket.SHUT_WR)
-        with link.makefile("rb") as answer:
-            asked = json.loads(answer.read()).get("ask_team") is True
-except (OSError, ValueError, AttributeError):
-    # Not reachable: the agent may not have made its socket yet.
-    sys.exit(2)
-sys.exit(0 if asked else 1)
-PY
-}
-if [[ -x $root/usr/local/bin/ck-messages ]]; then
-  unreachable=0
-  for _ in $(seq 1 150); do
-    status=0
-    asking || status=$?
-    if [[ $status -ne 0 ]]; then
-      # The socket may not exist yet at login, so an unreachable agent is waited for too, but only a minute:
-      # an agent with no Hub address never makes one.
-      [[ $status -eq 2 ]] || break
-      unreachable=$((unreachable + 1))
-      [[ $unreachable -le 30 ]] || break
-    fi
-    sleep 2
-  done
-fi
 title=Welcome
 if [[ -s "$title_file" ]]; then
   title=$(head -n 1 "$title_file")

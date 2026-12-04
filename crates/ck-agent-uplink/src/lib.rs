@@ -13,7 +13,9 @@ mod recordings;
 pub use commands::Executor;
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
-pub use messages::{Answer, Desk, Entry, Sender, keep_message};
+pub use messages::{
+    Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
+};
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
@@ -202,6 +204,7 @@ impl Uplink {
                 state: recorder,
             },
             allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
+            identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
         }
     }

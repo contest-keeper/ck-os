@@ -1,0 +1,93 @@
+"""Run ck-identity against a fake agent socket and a stub zenity.
+
+Run on Linux or WSL: python3 -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "image/patch/rootfs/usr/local/bin/ck-identity"
+# Logs what it was asked for and answers with the next line of the answers file; the entry window is the only one
+# that returns text.
+ZENITY = """#!/bin/sh
+echo "$*" >> "$CK_LOG"
+case "$1" in --entry) line=$(head -n 1 "$CK_ANSWERS"); sed -i 1d "$CK_ANSWERS"; echo "$line";; esac
+exit 0
+"""
+
+
+class IdentityTests(unittest.TestCase):
+    def run_identity(self, mode, answers, user="contestant", serve=True):
+        with tempfile.TemporaryDirectory(prefix="ck-id-") as temp:
+            base = Path(temp)
+            (base / "run/ck-messages").mkdir(parents=True)
+            (base / "zenity").write_text(ZENITY)
+            (base / "zenity").chmod(0o755)
+            (base / "answers").write_text("".join(a + "\n" for a in answers))
+            received = []
+            if serve:
+                listener = socket.socket(socket.AF_UNIX)
+                listener.bind(str(base / "run/ck-messages/socket"))
+                listener.listen(5)
+
+                def desk():
+                    open_question = mode != "none"
+                    while True:
+                        try:
+                            link, _ = listener.accept()
+                        except OSError:
+                            return
+                        with link:
+                            request = json.loads(link.makefile("rb").read())
+                            received.append(request)
+                            error = None
+                            if "identity" in request:
+                                if request["identity"] == "bad":
+                                    error = "Write 1 to 64 characters."
+                                else:
+                                    open_question = False
+                            asked = mode if open_question else "none"
+                            link.sendall(json.dumps({"ask_identity": asked, "error": error, "messages": []}).encode())
+
+                threading.Thread(target=desk, daemon=True).start()
+            env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_USER=user,
+                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES="1")
+            result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            if serve:
+                listener.close()
+            log = (base / "log").read_text() if (base / "log").exists() else ""
+            return result, log, received
+
+    def test_a_refused_name_is_asked_again_and_the_session_goes_on_after_the_good_one(self):
+        result, log, received = self.run_identity("name", ["bad", "Ana Pop"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.count("--entry"), 2)
+        self.assertEqual(log.count("--error"), 1, "the contestant is told why the first name was refused")
+        self.assertIn("Type your name", log)
+        self.assertIn({"identity": "Ana Pop"}, received)
+
+    def test_the_team_question_names_the_team(self):
+        _, log, _ = self.run_identity("team", ["The Segfaults"])
+        self.assertIn("Type your team name", log)
+
+    def test_nothing_is_asked_when_no_name_is_required_or_for_other_accounts_or_without_an_agent(self):
+        for mode, user, serve in (("none", "contestant", True), ("name", "admin", True), ("name", "contestant", False)):
+            with self.subTest(mode=mode, user=user, serve=serve):
+                result, log, _ = self.run_identity(mode, ["x"], user=user, serve=serve)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log, "")
+
+    def test_the_session_hook_waits_for_the_script(self):
+        hook = (SCRIPT.parents[3] / "etc/X11/Xsession.d/30ck-identity").read_text()
+        self.assertIn("/usr/local/bin/ck-identity", hook)
+        self.assertNotIn("&", hook, "a background start would let the desktop appear first")
+
+
+if __name__ == "__main__":
+    unittest.main()

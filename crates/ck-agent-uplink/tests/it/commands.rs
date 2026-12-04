@@ -7,8 +7,8 @@ use std::thread;
 
 use ck_agent_uplink::{Executor, Queue, Uplink};
 use ck_protocol::{
-    AckResult, Action, Command, CommandAck, EventKind, HeartbeatReply, RecorderState, Refusal,
-    SignedCommand, StickId, Timestamp, Token,
+    AckResult, Action, Command, CommandAck, EventKind, HeartbeatReply, IdentityRequired,
+    RecorderState, Refusal, SignedCommand, StickId, Timestamp, Token,
 };
 use tempfile::TempDir;
 
@@ -384,6 +384,32 @@ fn a_command_that_expires_while_the_one_before_runs_is_not_run() {
         .process_commands(&stick.queue, &commands, now(), &Slow);
     assert_eq!(ran, 1);
     assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Expired));
+}
+
+/// Handled by the agent itself, not by the machine executor, and kept for the next boot.
+#[test]
+fn the_identity_mode_is_kept_and_reported_in_the_heartbeat() {
+    let stick = stick();
+    let mut uplink = stick.uplink();
+    let mode = |uplink: &mut Uplink| {
+        uplink
+            .next_heartbeat(now(), RecorderState::Off)
+            .identity_required
+    };
+    assert_eq!(mode(&mut uplink), Some(IdentityRequired::None));
+    let set = signed(command(
+        "c-identity",
+        Action::SetIdentityRequired {
+            mode: IdentityRequired::Name,
+        },
+    ));
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[set], now(), &executor),
+        1
+    );
+    assert!(executor.actions().is_empty());
+    assert_eq!(mode(&mut uplink), Some(IdentityRequired::Name));
 }
 
 #[test]

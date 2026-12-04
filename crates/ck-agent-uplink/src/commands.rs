@@ -14,7 +14,7 @@ use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedComma
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
-use crate::{Error, Queue, Uplink};
+use crate::{Error, Queue, Uplink, keep_identity_required};
 
 /// Where the ids of the commands already run are kept, next to the event queue.
 const SEEN_FILE: &str = "var/lib/ck/queue/commands-seen.json";
@@ -163,6 +163,9 @@ impl Uplink {
                 sites,
                 &|| executor.reload_proxy(),
             ),
+            Action::SetIdentityRequired { mode } => {
+                keep_identity_required(&self.root, *mode).map_err(|error| error.to_string())
+            }
             action => executor.run(action),
         };
         Some(match outcome {
@@ -189,6 +192,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
         Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::SetIdentityRequired { .. } => "set_identity_required",
         _ => "unknown",
     }
 }

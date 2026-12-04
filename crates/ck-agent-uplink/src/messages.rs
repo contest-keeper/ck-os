@@ -1,4 +1,4 @@
-//! The messages between the team and the organisers, and the team's name.
+//! The messages between the team and the organisers, and the one name the stick asks at startup.
 //!
 //! The history is a root-only file. The contestant's messages window talks to the agent over a local
 //! socket: every request is untrusted bytes from the contestant's session, answered with the history.
@@ -10,19 +10,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ck_protocol::{EventKind, Settings, StickId, StickMessage, TeamName, Timestamp};
+use ck_protocol::{
+    EventKind, IdentityRequired, PersonName, Settings, StickId, StickMessage, TeamName, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
 use crate::{Error, Queue, Uplink};
 
 const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
-/// The name the team typed. While it is there the question is not asked again; a team reset removes it.
-const TEAM_FILE: &str = "var/lib/ck/messages/team";
-/// The contestant's own name, saved before the team file so the team file stays the "asked" marker.
-const PERSON_FILE: &str = "var/lib/ck/messages/person";
-/// The pair being queued and saved, so a restart between the two finishes the same pair, not a new one.
-const PENDING_FILE: &str = "var/lib/ck/messages/names.pending";
+/// What was asked and what was typed (`mode`, a line break, the text). While it names the mode in force the
+/// question is not asked again; a team reset removes it.
+const IDENTITY_FILE: &str = "var/lib/ck/messages/identity";
+/// A mode set by the Hub (`set_identity_required`); it wins over the settings until the next one.
+const IDENTITY_MODE_FILE: &str = "var/lib/ck/identity-required";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -54,18 +55,16 @@ pub struct Entry {
 struct Request {
     /// Left out to only read the history.
     message: Option<String>,
-    /// The team's name, taken only while the stick asks for it. It comes with `person`.
-    team: Option<String>,
-    /// The name of the contestant at this computer.
-    person: Option<String>,
+    /// The answer to the startup question, taken only while the stick asks it.
+    identity: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Answer {
     /// Why the request was not taken, in words for the contestant.
     pub error: Option<&'static str>,
-    /// The settings name no team and none was typed yet.
-    pub ask_team: bool,
+    /// What the startup prompt must still ask: nothing, the contestant's name or the team name.
+    pub ask_identity: IdentityRequired,
     pub messages: Vec<Entry>,
 }
 
@@ -109,10 +108,8 @@ pub struct Desk {
     queue: Queue,
     stick: StickId,
     boot: String,
-    /// The settings carry the protocol's default team name, which means nobody named the team.
-    unnamed: bool,
-    /// A team name already queued whose local save failed: a retry finishes the save and queues nothing more.
-    committed: Option<(String, String)>,
+    /// What this boot asks the contestant (see [`identity_required`]).
+    identity: IdentityRequired,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
@@ -124,7 +121,11 @@ impl Desk {
         let _guard = HISTORY.lock().unwrap_or_else(PoisonError::into_inner);
         Answer {
             error,
-            ask_team: self.asks_for_team(),
+            ask_identity: if self.asks() {
+                self.identity
+            } else {
+                IdentityRequired::None
+            },
             messages: history(&self.root),
         }
     }
@@ -135,9 +136,8 @@ impl Desk {
         }
         let request: Request =
             serde_json::from_slice(request).map_err(|_| "The request was not understood.")?;
-        if let Some(team) = request.team {
-            let person = request.person.as_deref().unwrap_or_default();
-            return self.name_team(&team, person, at);
+        if let Some(text) = request.identity {
+            return self.give_identity(&text, at);
         }
         let Some(text) = request.message else {
             return Ok(());
@@ -169,94 +169,103 @@ impl Desk {
         Ok(())
     }
 
-    fn asks_for_team(&self) -> bool {
-        self.unnamed && !self.root.join(TEAM_FILE).is_file()
+    fn mode_name(mode: IdentityRequired) -> &'static str {
+        match mode {
+            IdentityRequired::Name => "name",
+            IdentityRequired::Team => "team",
+            _ => "none",
+        }
     }
 
-    fn name_team(&mut self, team: &str, person: &str, at: Timestamp) -> Result<(), &'static str> {
-        let (team, person) = (team.trim().to_owned(), person.trim().to_owned());
-        // Both names follow the protocol's rule for a name (1 to 64 characters, no control characters).
-        let valid = |text: &str| {
-            TeamName {
-                team: text.to_owned(),
-            }
-            .is_valid()
+    /// Whether the question is still open: a mode is set and it was not answered for that mode.
+    fn asks(&self) -> bool {
+        if self.identity.is_none() {
+            return false;
+        }
+        let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
+        saved.lines().next() != Some(Self::mode_name(self.identity))
+    }
+
+    fn give_identity(&mut self, text: &str, at: Timestamp) -> Result<(), &'static str> {
+        let text = text.trim().to_owned();
+        // The protocol's rule for a name: 1 to 64 characters, no control characters. Only the mode in force is taken,
+        // so the window cannot choose to send the other kind.
+        let (kind, payload, valid) = match self.identity {
+            IdentityRequired::Team => (
+                EventKind::Team,
+                serde_json::json!({ "team": text }),
+                TeamName { team: text.clone() }.is_valid() && text != Settings::default().team,
+            ),
+            IdentityRequired::Name => (
+                EventKind::Name,
+                serde_json::json!({ "name": text }),
+                PersonName { name: text.clone() }.is_valid(),
+            ),
+            _ => return Err("This computer is not asking for a name."),
         };
-        if !valid(&team) || team == Settings::default().team {
-            return Err("Write a team name of 1 to 64 characters.");
+        if !valid {
+            return Err("Write 1 to 64 characters.");
         }
-        if !valid(&person) {
-            return Err("Write your name, 1 to 64 characters.");
-        }
-        let path = self.root.join(TEAM_FILE);
-        if !self.asks_for_team() {
-            // The answer to a request whose reply was lost is asked again: the same names are still a success.
-            let saved = |file: &str| fs::read_to_string(self.root.join(file)).ok();
-            return if saved(TEAM_FILE).as_deref() == Some(team.as_str())
-                && saved(PERSON_FILE).as_deref() == Some(person.as_str())
-            {
+        let marker = format!(
+            "{}\n{text}",
+            Self::mode_name(self.identity)
+        );
+        if !self.asks() {
+            // The reply may have been lost: the same answer again is a success, another one is refused.
+            let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
+            return if saved == marker {
                 Ok(())
             } else {
-                // Asked once: afterwards the contestant cannot take other names.
-                Err("This computer already has a team name.")
+                Err("This computer already has its name.")
             };
         }
         let failed = |error: Error| {
-            tracing::warn!("the team name cannot be saved: {error}");
-            "The team name cannot be saved. Please tell an organiser."
+            tracing::warn!("the name cannot be saved: {error}");
+            "The name cannot be saved. Please tell an organiser."
         };
-        // Once chosen, the names are final even when saving fails or the agent restarts: the retry saves them,
-        // whatever was typed. They are written down before the event is queued.
-        let (team, person) = if let Some(names) = self.committed.clone() {
-            names
-        } else {
-            let names = self.pending_names().unwrap_or((team, person));
-            let pending = format!("{}\n{}\n", names.0, names.1);
-            if let Some(folder) = path.parent() {
-                fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
-            }
-            write_atomically(&self.root.join(PENDING_FILE), pending.as_bytes()).map_err(failed)?;
-            // `person` is a new field of the payload; a Hub that does not know it ignores it.
-            let payload = serde_json::json!({ "team": names.0, "person": names.1 });
-            // After a restart the event may be queued already: the same pair is not queued twice.
-            let queued = self.queue.pending().is_ok_and(|events| {
-                events
-                    .iter()
-                    .any(|(_, event)| event.kind == EventKind::Team && event.payload == payload)
-            });
-            if !queued {
-                self.queue
-                    .push(&self.stick, &self.boot, EventKind::Team, payload, at)
-                    .map_err(failed)?;
-            }
-            self.committed = Some(names.clone());
-            names
-        };
+        // Queued before it is saved, and not twice: a retry after a failed save finds the event waiting.
+        let queued = self.queue.pending().is_ok_and(|events| {
+            events
+                .iter()
+                .any(|(_, event)| event.kind == kind && event.payload == payload)
+        });
+        if !queued {
+            self.queue
+                .push(&self.stick, &self.boot, kind, payload, at)
+                .map_err(failed)?;
+        }
+        let path = self.root.join(IDENTITY_FILE);
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
         }
-        write_atomically(&self.root.join(PERSON_FILE), person.as_bytes()).map_err(failed)?;
-        write_atomically(&path, team.as_bytes()).map_err(failed)?;
-        // Best effort: a left file is only read again while the team file is missing.
-        let _ = fs::remove_file(self.root.join(PENDING_FILE));
-        self.committed = None;
-        Ok(())
+        write_atomically(&path, marker.as_bytes()).map_err(failed)
     }
+}
 
-    /// The pair a failed save or an agent restart left behind, if it is still valid.
-    fn pending_names(&self) -> Option<(String, String)> {
-        let text = fs::read_to_string(self.root.join(PENDING_FILE)).ok()?;
-        let mut lines = text.lines();
-        let (team, person) = (lines.next()?.to_owned(), lines.next()?.to_owned());
-        let valid = |text: &str| {
-            TeamName {
-                team: text.to_owned(),
-            }
-            .is_valid()
-        };
-        (valid(&team) && valid(&person) && team != Settings::default().team)
-            .then_some((team, person))
+/// What the stick asks the contestant at startup: the Hub's last `set_identity_required`, else the settings.
+#[must_use]
+pub fn identity_required(root: &Path, settings: &Settings) -> IdentityRequired {
+    match fs::read_to_string(root.join(IDENTITY_MODE_FILE))
+        .unwrap_or_default()
+        .trim()
+    {
+        "name" => IdentityRequired::Name,
+        "team" => IdentityRequired::Team,
+        "none" => IdentityRequired::None,
+        _ => settings.identity_required,
     }
+}
+
+/// Keeps the mode the Hub chose, for the next boot.
+///
+/// # Errors
+/// [`Error::Queue`] when the file cannot be written.
+pub fn keep_identity_required(root: &Path, mode: IdentityRequired) -> Result<(), Error> {
+    let path = root.join(IDENTITY_MODE_FILE);
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder).map_err(|e| Error::Queue(e.to_string()))?;
+    }
+    write_atomically(&path, Desk::mode_name(mode).as_bytes())
 }
 
 impl Uplink {
@@ -269,8 +278,7 @@ impl Uplink {
             queue,
             stick: stick.clone(),
             boot: boot.to_owned(),
-            unnamed: self.config.settings.team.trim() == Settings::default().team,
-            committed: None,
+            identity: identity_required(&self.root, &self.config.settings),
             taken: VecDeque::new(),
         }
     }

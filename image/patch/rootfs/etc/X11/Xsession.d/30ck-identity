@@ -1,0 +1,5 @@
+# Sourced by /etc/X11/Xsession as the user, before the desktop starts: ask for the name the Hub requires.
+# A missing script (an image without it) is not an error, and the answer never stops the session.
+if [ -x /usr/local/bin/ck-identity ]; then
+  /usr/local/bin/ck-identity || true
+fi

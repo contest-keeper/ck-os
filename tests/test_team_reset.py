@@ -110,6 +110,8 @@ class TeamResetTests(unittest.TestCase):
         team.write_text("Old team")
         person = history.with_name("person")
         person.write_text("Old person")
+        identity = history.with_name("identity")
+        identity.write_text("name" + chr(10) + "Old person")
         # The cleanup must name its files exactly: an unrelated file in the working directory stays.
         (self.root / "n").write_text("keep")
         result = self.run_reset()
@@ -119,6 +121,7 @@ class TeamResetTests(unittest.TestCase):
         self.assertFalse(history.exists(), "the next team would read these messages")
         self.assertFalse(team.exists(), "the next team would not be asked for its name")
         self.assertFalse(person.exists(), "the next team would see the old contestant's name")
+        self.assertFalse(identity.exists(), "the next contestant would not be asked for a name")
         self.assertTrue((self.root / "n").exists())
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("userdel"),

@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Asks the contestant for the one name the stick needs (their own or the team's, as the Hub chose with
+# identity_required) before the desktop appears: it runs at the start of the session (Xsession.d/30ck-identity)
+# and the session does not go on until the name is saved. ck-agent checks and sends the name; this only asks.
+# Nothing is asked when no name is required, when the account is not the contestant's, or when the agent
+# has no socket after a minute (a stick with no Hub address never makes one). CK_ROOT and CK_USER are for the tests.
+set -u
+
+root=${CK_ROOT:-}
+[[ ${CK_USER:-$(id -un)} == contestant ]] || exit 0
+
+# Prints "<ask_identity>|<error>" for a request ("" asks nothing, only reads) and fails when the agent is not there.
+exchange() {
+  CK_ANSWER="$1" CK_SOCKET="$root/run/ck-messages/socket" python3 - <<'PY'
+import json
+import os
+import socket
+import sys
+
+request = {"identity": os.environ["CK_ANSWER"]} if os.environ["CK_ANSWER"] else {}
+try:
+    with socket.socket(socket.AF_UNIX) as link:
+        link.settimeout(3)
+        link.connect(os.environ["CK_SOCKET"])
+        link.sendall(json.dumps(request).encode())
+        link.shutdown(socket.SHUT_WR)
+        with link.makefile("rb") as reply:
+            answer = json.loads(reply.read())
+    print(f"{answer['ask_identity']}|{answer.get('error') or ''}")
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PY
+}
+
+mode=none
+for _ in $(seq 1 "${CK_TRIES:-30}"); do
+  if reply=$(exchange ""); then
+    mode=${reply%%|*}
+    break
+  fi
+  sleep 2
+done
+[[ $mode == name || $mode == team ]] || exit 0
+
+if [[ $mode == team ]]; then
+  title="Team name"
+  question="Type your team name."
+else
+  title="Your name"
+  question="Type your name."
+fi
+
+# A closed window asks again: the session waits for the name.
+while true; do
+  answer=$(zenity --entry --title="$title" --text="$question" --width=420 --ok-label=Continue 2>/dev/null) || continue
+  if ! reply=$(exchange "$answer"); then
+    zenity --error --no-markup --text="The name could not be saved. Try again." 2>/dev/null
+    continue
+  fi
+  error=${reply#*|}
+  [[ -z $error ]] && exit 0
+  zenity --error --no-markup --text="$error" 2>/dev/null
+done
