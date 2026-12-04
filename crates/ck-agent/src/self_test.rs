@@ -145,9 +145,22 @@ fn netlock_enforcing(root: &Path) -> Option<bool> {
     Some(output.status.success() && lock_drops_by_default(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Whether the listed table drops input and output by default and lets the network slice out.
+/// Whether the listed table drops by default in the input chain and in the output chain (each one, not two
+/// anywhere), and the output chain lets the network slice out.
 fn lock_drops_by_default(listing: &str) -> bool {
-    listing.matches("policy drop;").count() == 2 && listing.contains("cknet.slice")
+    let chain = |name: &str| {
+        let start = listing.find(&format!("chain {name} {{"))?;
+        let rest = &listing[start + 1..];
+        Some(&rest[..rest.find("chain ").unwrap_or(rest.len())])
+    };
+    match (chain("output"), chain("input")) {
+        (Some(output), Some(input)) => {
+            output.contains("policy drop;")
+                && output.contains("cknet.slice")
+                && input.contains("policy drop;")
+        }
+        _ => false,
+    }
 }
 
 /// Whether every Bluetooth radio is blocked, from the kernel's own files. A radio is blocked when
@@ -364,6 +377,17 @@ chain input { type filter hook input priority filter; policy drop; }";
         assert!(!lock_drops_by_default(
             &both.replace("cknet.slice", "other.slice")
         ));
+        // Two drops that are both in the input chain do not make the output chain drop.
+        let output_accepts = both
+            .replace(
+                "output priority filter; policy drop;",
+                "output priority filter; policy accept;",
+            )
+            .replace(
+                "input priority filter; policy drop;",
+                "input priority filter; policy drop; policy drop;",
+            );
+        assert!(!lock_drops_by_default(&output_accepts));
         assert!(!lock_drops_by_default(""));
     }
 

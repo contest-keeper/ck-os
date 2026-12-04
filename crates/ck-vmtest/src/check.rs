@@ -297,6 +297,17 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_the_kernel_does_not_hold_is_a_problem() {
+        for state in [Some(false), None] {
+            let mut report = good_report();
+            report.applied.netlock_enforcing = state;
+            let found = problems(&config(), &report);
+            assert_eq!(found.len(), 1, "{state:?}: {found:?}");
+            assert!(found[0].contains("network lock"), "{found:?}");
+        }
+    }
+
+    #[test]
     fn a_missing_service_in_the_report_is_a_problem() {
         let mut report = good_report();
         report.units.retain(|u| u.name != "ck-config");
