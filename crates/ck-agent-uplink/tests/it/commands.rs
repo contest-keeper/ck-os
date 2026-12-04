@@ -408,7 +408,7 @@ fn the_identity_mode_is_kept_and_reported_in_the_heartbeat() {
         uplink.process_commands(&stick.queue, &[set], now(), &executor),
         1
     );
-    assert!(executor.actions().is_empty());
+    assert_eq!(executor.actions(), []);
     assert_eq!(mode(&mut uplink), Some(IdentityRequired::Name));
 }
 

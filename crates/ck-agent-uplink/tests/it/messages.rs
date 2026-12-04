@@ -109,11 +109,7 @@ fn only_the_mode_in_force_is_asked_and_it_is_taken_once() {
         IdentityRequired::Name
     );
     // Hostile or empty answers are refused and nothing is queued.
-    for bad in [
-        "  ",
-        "a\nb",
-        &"x".repeat(65),
-    ] {
+    for bad in ["  ", "a\nb", &"x".repeat(65)] {
         assert!(
             desk.answer(&say(bad), start, at()).error.is_some(),
             "{bad:?}"

@@ -206,10 +206,7 @@ impl Desk {
         if !valid {
             return Err("Write 1 to 64 characters.");
         }
-        let marker = format!(
-            "{}\n{text}",
-            Self::mode_name(self.identity)
-        );
+        let marker = format!("{}\n{text}", Self::mode_name(self.identity));
         if !self.asks() {
             // The reply may have been lost: the same answer again is a success, another one is refused.
             let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
