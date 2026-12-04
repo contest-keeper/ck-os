@@ -90,6 +90,33 @@ const TOKEN_FOLLOWS: [&str; 11] = [
 /// The same, for words too short to look for inside others.
 const TOKEN_FOLLOWS_WORDS: [&str; 6] = ["key", "code", "join", "magic", "secret", "login"];
 
+/// The only words kept in a segment that names a token. A word merely containing a marker
+/// (`resetabcdef`) may be the token itself.
+const MARKER_PAGES: [&str; 22] = [
+    "reset",
+    "token",
+    "verify",
+    "verification",
+    "confirm",
+    "invite",
+    "invitation",
+    "activate",
+    "activation",
+    "password",
+    "passwd",
+    "session",
+    "auth",
+    "recover",
+    "recovery",
+    "unsubscribe",
+    "key",
+    "code",
+    "join",
+    "magic",
+    "secret",
+    "login",
+];
+
 /// The path with every part that could be a token replaced by `*`: reset and invitation links carry
 /// theirs in the path. Only segments that plainly are page names or numbers are kept, which is
 /// enough for the Hub to find the contest and for an organizer to see which page was opened.
@@ -110,7 +137,7 @@ fn without_secrets(path: &str) -> String {
             let words = || lower.split(['-', '_', '.', '+']);
             hide_rest = words().any(names_a_token);
             // A marker with anything attached (`reset-123456`) may carry the token itself.
-            if plain(segment) && (!hide_rest || words().all(names_a_token)) {
+            if plain(segment) && (!hide_rest || words().all(|word| MARKER_PAGES.contains(&word))) {
                 segment
             } else {
                 "*"
@@ -461,6 +488,7 @@ mod tests {
             ("/reset-123456", "/*"),
             ("/token-abc/page", "/*/*"),
             ("/a/reset123456", "/a/*"),
+            ("/resetabcdef", "/*"),
             ("/login/abcd", "/login/*"),
             ("/d/1a2B3c4D5e6F", "/d/*"),
             ("/u/9f86d081884c7d659a2feaa0c55ad015", "/u/*"),
