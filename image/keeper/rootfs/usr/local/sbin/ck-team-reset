@@ -36,7 +36,9 @@ fi
 # after useradd below: it reads the contestant group of its messages socket once, at start.
 trap 'systemctl start ck-uplink.service 2>/dev/null || true' EXIT
 systemctl stop ck-uplink.service 2>/dev/null || true
-if systemctl is-active --quiet ck-uplink.service; then
+state=$(systemctl is-active ck-uplink.service 2>/dev/null || true)
+# Only a reported stopped state lets the reset go on: an error or an unknown state fails closed.
+if [[ "$state" != inactive && "$state" != failed ]]; then
   echo "ck-team-reset: ck-uplink.service is still running" >&2
   exit 1
 fi

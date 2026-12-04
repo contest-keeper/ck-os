@@ -23,7 +23,7 @@ STUBS = {
 for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync"):
     STUBS[name] = LOG
 # Nothing is active unless a test says so (3 is systemctl's "inactive").
-STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || exit 3\n'
+STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || { echo inactive; exit 3; }\n'
 # mv is logged and then really done, so the order of the rename and the syncs can be checked.
 STUBS["mv"] = LOG + 'exec /bin/mv "$@"\n'
 
@@ -76,6 +76,15 @@ class TeamResetTests(unittest.TestCase):
         result = self.run_reset()
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(marker.exists(), "the lock was lifted although the old account can still sign in")
+        self.assertNotIn("userdel", self.calls_text())
+        self.assertIn("systemctl start ck-uplink.service", self.calls_text(),
+                      "the agent stayed stopped after a failed reset")
+
+    def test_a_reset_stops_before_any_change_when_the_agent_state_is_unknown(self):
+        # An error from is-active with no state text is not "stopped".
+        (self.bin / "systemctl").write_text(LOG + '[ "$1" != is-active ] || exit 4'+chr(92)+'n')
+        result = self.run_reset()
+        self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("userdel", self.calls_text())
 
     def test_a_reset_stops_before_any_change_when_the_agent_keeps_running(self):
