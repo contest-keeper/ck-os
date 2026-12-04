@@ -16,9 +16,11 @@ xml_escape() {
 # never share a project. A project that exists is not changed. It is written aside and moved into place only
 # when complete, so a failed write leaves nothing for the next start to mistake for a project.
 make_project() {
-  local dir=$1 file=$2 stem project title std unit temp
+  local dir=$1 file=$2 stem project title ext std unit temp
   stem=${file%.*}
   title=$(xml_escape "$stem")
+  # task.cpp and task.c must not build to the same program or the same objects.
+  ext=$(xml_escape "${file##*.}")
   local escaped
   escaped=$(xml_escape "$file")
   for project in "$dir/$stem.cbp" "$dir/$file.cbp"; do
@@ -51,8 +53,8 @@ make_project() {
 		<Option compiler="gcc" />
 		<Build>
 			<Target title="Debug">
-				<Option output="bin/Debug/$title" prefix_auto="1" extension_auto="1" />
-				<Option object_output="obj/Debug/" />
+				<Option output="bin/Debug-$ext/$title" prefix_auto="1" extension_auto="1" />
+				<Option object_output="obj/Debug-$ext/" />
 				<Option type="1" />
 				<Option compiler="gcc" />
 				<Compiler>
