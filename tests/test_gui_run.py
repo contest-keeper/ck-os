@@ -127,12 +127,12 @@ class VSCodiumButtonTests(unittest.TestCase):
         self.assertIn("onLanguage:cpp", package["activationEvents"])
         self.assertTrue(all("icon" in c for c in commands.values()))
 
-    def run_extension(self, dirty_after_save):
+    def run_extension(self, dirty_after_save, during_save=""):
         # Loads the real extension.js against a stand-in "vscode" module and presses both buttons.
         script = """
 const Module = require("module"); const path = require("path");
 const calls = []; const handlers = {};
-const doc = { isDirty: true, save: async () => { calls.push("save"); doc.isDirty = %s; return !doc.isDirty; } };
+const doc = { isDirty: true, save: async () => { calls.push("save"); doc.isDirty = %s; %s return !doc.isDirty; } };
 const vscode = { window: { activeTextEditor: { document: doc }, showErrorMessage: (m) => calls.push("error") },
   commands: { registerCommand: (id, fn) => { handlers[id] = fn; return {}; },
               executeCommand: async (...a) => { calls.push(a.join("|")); } } };
@@ -140,10 +140,10 @@ const load = Module._load;
 Module._load = (r, ...rest) => (r === "vscode" ? vscode : load(r, ...rest));
 (async () => {
   require(path.resolve(process.argv[1])).activate({ subscriptions: [] });
-  for (const id of ["ck.run", "ck.debug"]) { doc.isDirty = true; calls.push(id); await handlers[id](); }
+  for (const id of ["ck.run", "ck.debug"]) { doc.isDirty = true; vscode.window.activeTextEditor = { document: doc }; calls.push(id); await handlers[id](); }
   console.log(JSON.stringify(calls));
 })();
-""" % dirty_after_save
+""" % (dirty_after_save, during_save)
         out = subprocess.run(["node", "-e", script, str(TOOLBAR / "extension.js")], capture_output=True, text=True, check=True)
         return json.loads(out.stdout)
 
@@ -158,6 +158,11 @@ Module._load = (r, ...rest) => (r === "vscode" ? vscode : load(r, ...rest));
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_nothing_starts_when_the_save_did_not_happen(self):
         self.assertEqual(self.run_extension("true"), ["ck.run", "save", "error", "ck.debug", "save", "error"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_nothing_starts_when_another_file_became_active_during_the_save(self):
+        switch = "vscode.window.activeTextEditor = { document: { isDirty: true } };"
+        self.assertEqual(self.run_extension("false", switch), ["ck.run", "save", "error", "ck.debug", "save", "error"])
 
     def test_extension_is_plain_javascript_without_dependencies(self):
         package = json.loads((TOOLBAR / "package.json").read_text())
