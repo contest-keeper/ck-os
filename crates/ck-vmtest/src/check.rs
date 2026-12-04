@@ -130,6 +130,12 @@ pub fn problems(config: &ExpectedConfig, report: &Report) -> Vec<String> {
     if wanted_ssid.is_some() && applied.wifi_profile_private == Some(false) {
         problems.push("the Wi-Fi connection file can be read by other users".to_owned());
     }
+    if applied.netlock_enforcing != Some(true) {
+        problems.push(
+            "the network lock has no rules in the kernel (or they do not drop by default)"
+                .to_owned(),
+        );
+    }
     if !applied.config_hash_matches {
         problems.push("the stored copy of the settings does not match its hash".to_owned());
     }
@@ -254,6 +260,7 @@ mod tests {
                 config_hash_matches: true,
                 computer_name: Some("team-a-1".to_owned()),
                 running_hostname: Some("team-a-1".to_owned()),
+                netlock_enforcing: Some(true),
                 ..Applied::default()
             },
             units: vec![
@@ -287,6 +294,17 @@ mod tests {
         assert!(found.iter().any(|p| p.contains("hash")));
         assert!(found.iter().any(|p| p.contains("ck-recorder is failed")));
         assert!(found.iter().any(|p| p.contains("ck-netlock is failed")));
+    }
+
+    #[test]
+    fn a_lock_the_kernel_does_not_hold_is_a_problem() {
+        for state in [Some(false), None] {
+            let mut report = good_report();
+            report.applied.netlock_enforcing = state;
+            let found = problems(&config(), &report);
+            assert_eq!(found.len(), 1, "{state:?}: {found:?}");
+            assert!(found[0].contains("network lock"), "{found:?}");
+        }
     }
 
     #[test]
