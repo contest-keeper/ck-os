@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.2.0](https://github.com/contest-keeper/ck-os/compare/v0.1.3...v0.2.0) (2026-12-04)
+
+
+### Features
+
+* add run and debug buttons to VSCodium ([#186](https://github.com/contest-keeper/ck-os/issues/186)) ([665ac84](https://github.com/contest-keeper/ck-os/commit/665ac8480312eee7308fdfbfbe2f718bfc94ff16))
+* ask for names at first boot, notify for messages, restyle the stick ([#184](https://github.com/contest-keeper/ck-os/issues/184)) ([4a4c9fb](https://github.com/contest-keeper/ck-os/commit/4a4c9fb28aa8f8bd4f5a589945dd7d2e49f1a56b))
+* ask for the team name on first start ([#182](https://github.com/contest-keeper/ck-os/issues/182)) ([60b2678](https://github.com/contest-keeper/ck-os/commit/60b2678c8af1dfe8e2457d29f974be0149b1929f))
+* let contestants message the organisers ([#181](https://github.com/contest-keeper/ck-os/issues/181)) ([b6bfcf2](https://github.com/contest-keeper/ck-os/commit/b6bfcf268975ebcf545d8271b66c14ec634b4fe6))
+* place the admin's files on the contestant's desktop and documents ([#187](https://github.com/contest-keeper/ck-os/issues/187)) ([58d0d3e](https://github.com/contest-keeper/ck-os/commit/58d0d3e2285cc84c80a11c08c065202c9a436d96))
+* remove geany from the stick ([#177](https://github.com/contest-keeper/ck-os/issues/177)) ([244d89f](https://github.com/contest-keeper/ck-os/commit/244d89fa4683269328f4b1751770edd2f82ae7c2))
+* rename the organizer account to admin and keep the contestant password-free ([#178](https://github.com/contest-keeper/ck-os/issues/178)) ([c52e318](https://github.com/contest-keeper/ck-os/commit/c52e3180c110d0a6334ef23daa2725634fd45357))
+* run files from VSCodium and install gdb for Code::Blocks ([#176](https://github.com/contest-keeper/ck-os/issues/176)) ([4e41d67](https://github.com/contest-keeper/ck-os/commit/4e41d670439ed6ad465ea1ac7b54d3b53fc38d50))
+* show a privacy notice on the stick before recording ([#191](https://github.com/contest-keeper/ck-os/issues/191)) ([2841311](https://github.com/contest-keeper/ck-os/commit/2841311885e2d03ca2a744b524df5cc090327269))
+* start and stop the recorder on hub command ([#185](https://github.com/contest-keeper/ck-os/issues/185)) ([2c5714f](https://github.com/contest-keeper/ck-os/commit/2c5714f2c046e2c4a16f8036e3a6c0d456a7b5af))
+* take a screenshot when the hub asks for one ([#180](https://github.com/contest-keeper/ck-os/issues/180)) ([88af1df](https://github.com/contest-keeper/ck-os/commit/88af1df8009cc0b8ef680a5806cd1695c69f777b))
+* take the organiser's allowed sites from the hub ([#188](https://github.com/contest-keeper/ck-os/issues/188)) ([e2d0fe3](https://github.com/contest-keeper/ck-os/commit/e2d0fe3c55b8acab680876db7c12e97b9ad5d5c1))
+* tell the contestant the screen is recorded ([#168](https://github.com/contest-keeper/ck-os/issues/168)) ([df457dd](https://github.com/contest-keeper/ck-os/commit/df457ddd7bbb4c18a08596a2be139e9cc33db1fc))
+* tell the person at the machine when reports are not getting through ([#171](https://github.com/contest-keeper/ck-os/issues/171)) ([668ce09](https://github.com/contest-keeper/ck-os/commit/668ce094baa454d356f01d84aa3531f49b6d2c79))
+
+
+### Bug Fixes
+
+* bump ck-protocol to 0.8.0 ([#200](https://github.com/contest-keeper/ck-os/issues/200)) ([26cf882](https://github.com/contest-keeper/ck-os/commit/26cf882ba1e48e37c4794fbc2c3db1eb3a1e163c))
+* go on uploading recordings after one the hub refuses ([#194](https://github.com/contest-keeper/ck-os/issues/194)) ([2766835](https://github.com/contest-keeper/ck-os/commit/27668351c1c0c8f131e50b02f8723f1d83856cc1))
+* install the webp picture loader so a webp wallpaper shows ([#174](https://github.com/contest-keeper/ck-os/issues/174)) ([5b6ff2b](https://github.com/contest-keeper/ck-os/commit/5b6ff2b8dbe631dcff1613c02c9d4fb466d3f5f2))
+* keep room in a full queue for logins and submissions ([#170](https://github.com/contest-keeper/ck-os/issues/170)) ([fb8f330](https://github.com/contest-keeper/ck-os/commit/fb8f33034a55b184e7900d9123940b9a7dc1135a))
+* refuse the develop settings key and an unpublished release image ([#192](https://github.com/contest-keeper/ck-os/issues/192)) ([2b91365](https://github.com/contest-keeper/ck-os/commit/2b91365db8fd630944a709c95183ebe38d38205e))
+* report a vjudge sign-in before the first submission ([#179](https://github.com/contest-keeper/ck-os/issues/179)) ([2a0da80](https://github.com/contest-keeper/ck-os/commit/2a0da808bed26fbb60e98daffea32df715023fdc))
+* resolve the new shellcheck warnings about cp -r and grep -q in a pipe ([#175](https://github.com/contest-keeper/ck-os/issues/175)) ([db512ab](https://github.com/contest-keeper/ck-os/commit/db512abf2d490249d963db9d12c47b4a9443b912))
+* send a backlog within the hub's limit and back off while nothing gets through ([#169](https://github.com/contest-keeper/ck-os/issues/169)) ([0d4c338](https://github.com/contest-keeper/ck-os/commit/0d4c3383fccce6712064791899e5c91c6dc9f4f7))
+* ship the agent's third-party licences with every published image ([#199](https://github.com/contest-keeper/ck-os/issues/199)) ([5df14b5](https://github.com/contest-keeper/ck-os/commit/5df14b575bea4c057090eea833bf11dbb4649bfb))
+* show a recorder whose encoder keeps failing as not recording ([#193](https://github.com/contest-keeper/ck-os/issues/193)) ([a453f87](https://github.com/contest-keeper/ck-os/commit/a453f877d07d526e6f5117fbd41c3f3da957bdb0))
+* star out possible tokens in the page addresses sent to the hub ([#195](https://github.com/contest-keeper/ck-os/issues/195)) ([e2957ff](https://github.com/contest-keeper/ck-os/commit/e2957ffca8f4f34d63172e7811c67e83751eb7c6))
+
 ## [0.1.3](https://github.com/contest-keeper/ck-os/compare/v0.1.2...v0.1.3) (2026-12-02)
 
 
