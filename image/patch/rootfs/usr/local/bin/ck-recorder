@@ -129,6 +129,8 @@ wait_for_desktop() {
 wait_for_desktop
 echo "screen-record: desktop is up, mode=$MODE, starting in ${START_DELAY}s"
 sleep "$START_DELAY"
+# A stop during the delay must not go on to wait for the scheduled start.
+[ "$stopping" = 1 ] && exit 0
 if [ -n "$START_AT" ]; then
   t=$(date -d "$START_AT" +%s 2>/dev/null) && now=$(date +%s)
   if [ -n "$t" ] && [ "$t" -gt "$now" ]; then
