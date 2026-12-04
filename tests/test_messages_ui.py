@@ -31,13 +31,10 @@ class MessagesWindowTests(unittest.TestCase):
             text = (ROOTFS / name).read_text(encoding="utf-8")
             self.assertRegex(text, r"(?m)^Icon=ck-messages$", name)
 
-    def test_a_notification_click_asks_a_dismissed_naming_question_again(self):
-        show = SCRIPT.split("def show(self", 1)[1].split("def notify", 1)[0]
-        self.assertIn("self.put_off = False", show)
-        self.assertIn('connect("activate", self.show)', SCRIPT)
-
-    def test_the_names_dialog_asks_for_both_names(self):
-        self.assertIsNotNone(re.search(r'"team": team_name, "person": person_name', SCRIPT))
+    def test_the_window_no_longer_asks_for_names(self):
+        # The name is asked before the desktop by ck-identity, never again in this window.
+        self.assertNotIn("ask_team", SCRIPT)
+        self.assertNotIn("put_off", SCRIPT)
 
 
 if __name__ == "__main__":

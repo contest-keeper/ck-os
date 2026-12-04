@@ -82,7 +82,7 @@ for kind in m s q; do
     while read -r id; do ipcrm "-$kind" "$id" 2>/dev/null || true; done
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
-rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/team" \
+rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/identity" "$root/var/lib/ck/messages/team" \
   "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
