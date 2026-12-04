@@ -74,6 +74,11 @@ class DebugProjectTests(unittest.TestCase):
         self.assertNotEqual(cpp, c)
         self.assertIn('filename="task.cpp"', Path(cpp).read_text())
         self.assertIn('filename="task.c"', Path(c).read_text())
+        # Nor do they build over each other.
+        targets = [next(ElementTree.parse(p).getroot().iter("Target")) for p in (cpp, c)]
+        for option in ("output", "object_output"):
+            first, second = (t.find(f"Option[@{option}]").get(option) for t in targets)
+            self.assertNotEqual(first, second, option)
         # Asked again, each file finds its own project, and no half-written file is left behind.
         self.assertEqual(self.opened(self.run_wrapper((self.dir / "task.c").as_posix())), [c])
         self.assertEqual(sorted(p.name for p in self.dir.glob(".ck-project.*")), [])
