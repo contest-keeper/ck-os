@@ -58,6 +58,7 @@ while true; do
     continue
   fi
   error=${reply#*|}
-  [[ -z $error ]] && exit 0
+  # Done only when the agent no longer asks: an empty entry is a plain read, which still asks.
+  [[ -z $error && ${reply%%|*} == none ]] && exit 0
   zenity --error --no-markup --text="$error" 2>/dev/null
 done

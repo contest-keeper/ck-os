@@ -72,6 +72,12 @@ class IdentityTests(unittest.TestCase):
         self.assertIn("Type your name", log)
         self.assertIn({"identity": "Ana Pop"}, received)
 
+    def test_an_empty_entry_does_not_end_the_question(self):
+        result, log, received = self.run_identity("name", ["", "Ana Pop"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.count("--entry"), 2, "the empty entry must ask again")
+        self.assertEqual(received[-1], {"identity": "Ana Pop"})
+
     def test_the_team_question_names_the_team(self):
         _, log, _ = self.run_identity("team", ["The Segfaults"])
         self.assertIn("Type your team name", log)

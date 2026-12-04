@@ -22,6 +22,8 @@ const HISTORY_FILE: &str = "var/lib/ck/messages/history.json";
 /// What was asked and what was typed (`mode`, a line break, the text). While it names the mode in force the
 /// question is not asked again; a team reset removes it.
 const IDENTITY_FILE: &str = "var/lib/ck/messages/identity";
+/// The answer already queued while its marker is not saved yet (the same text as the marker).
+const IDENTITY_PENDING_FILE: &str = "var/lib/ck/messages/identity.pending";
 /// A mode set by the Hub (`set_identity_required`); it wins over the settings until the next one.
 const IDENTITY_MODE_FILE: &str = "var/lib/ck/identity-required";
 /// The newest messages kept and shown; older ones are dropped.
@@ -220,13 +222,15 @@ impl Desk {
             tracing::warn!("the name cannot be saved: {error}");
             "The name cannot be saved. Please tell an organiser."
         };
-        // Queued before it is saved, and not twice: a retry after a failed save finds the event waiting.
-        let queued = self.queue.pending().is_ok_and(|events| {
-            events
-                .iter()
-                .any(|(_, event)| event.kind == kind && event.payload == payload)
-        });
+        // Queued before it is saved, and not twice. A note of what was queued is written first and stays until
+        // the marker is saved: the queue cannot tell, because the flush may have sent the event and moved it away.
+        let pending_path = self.root.join(IDENTITY_PENDING_FILE);
+        let queued = fs::read_to_string(&pending_path).is_ok_and(|note| note == marker);
         if !queued {
+            if let Some(folder) = pending_path.parent() {
+                fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
+            }
+            write_atomically(&pending_path, marker.as_bytes()).map_err(failed)?;
             self.queue
                 .push(&self.stick, &self.boot, kind, payload, at)
                 .map_err(failed)?;
@@ -235,7 +239,10 @@ impl Desk {
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder).map_err(|e| failed(Error::Queue(e.to_string())))?;
         }
-        write_atomically(&path, marker.as_bytes()).map_err(failed)
+        write_atomically(&path, marker.as_bytes()).map_err(failed)?;
+        // Best effort: a left note only matters while the marker is missing.
+        let _ = fs::remove_file(pending_path);
+        Ok(())
     }
 }
 
