@@ -10,6 +10,11 @@ async function saveThen(command, ...args) {
       vscode.window.showErrorMessage("The file could not be saved, so nothing was started.");
       return undefined;
     }
+    // Both commands build the file of the active editor: after a switch during the save that is another file.
+    if (vscode.window.activeTextEditor?.document !== editor.document) {
+      vscode.window.showErrorMessage("Another file was opened while saving, so nothing was started.");
+      return undefined;
+    }
   }
   return vscode.commands.executeCommand(command, ...args);
 }
