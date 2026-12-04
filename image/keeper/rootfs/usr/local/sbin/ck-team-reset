@@ -30,6 +30,29 @@ else
   }
 fi
 
+# The next team does not read this team's messages and is asked for its own name. ck-agent writes the history from
+# its own process, so it is stopped while the files go: a write between its read and the delete would bring the old
+# messages back. Checked before anything is changed. It is started again however the reset ends, and on success only
+# after useradd below: it reads the contestant group of its messages socket once, at start.
+trap 'systemctl start ck-uplink.service 2>/dev/null || true' EXIT
+systemctl stop ck-uplink.service 2>/dev/null || true
+state=$(systemctl is-active ck-uplink.service 2>/dev/null || true)
+# Only a reported stopped state lets the reset go on: an error or an unknown state fails closed.
+if [[ "$state" != inactive && "$state" != failed ]]; then
+  echo "ck-team-reset: ck-uplink.service is still running" >&2
+  exit 1
+fi
+
+# Nobody signs the old account in again while it is being removed; useradd below puts the new one back. A failure
+# stops the reset here, before a Hub lock is lifted.
+if id -u "$user" >/dev/null 2>&1; then
+  # On a line of its own, so a failed lookup stops the reset instead of reading as "not a member".
+  member_of=$(id -nG "$user")
+  if [[ " $member_of " == *" nopasswdlogin "* ]]; then
+    gpasswd --delete "$user" nopasswdlogin >/dev/null
+  fi
+fi
+
 rm -f "$root/run/ck-reset-allowed"
 # A Hub screen lock freezes the contestant's slice and leaves its marker in /run/ck-screen. The reset ends the lock
 # as well: otherwise the new desktop would be refused (ck-screen pam) and ck-screen unlock could not find the old
@@ -59,8 +82,10 @@ for kind in m s q; do
     while read -r id; do ipcrm "-$kind" "$id" 2>/dev/null || true; done
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
+rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/team" \
+  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
 
-useradd --uid "$uid" --create-home --shell /bin/bash "$user"
+useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"
 passwd --lock "$user" >/dev/null
 chage --lastday "$(date -u +%F)" "$user"

@@ -7,7 +7,9 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
+use ck_agent_config::Root;
 use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +31,23 @@ pub trait Executor {
     /// # Errors
     /// A short reason, shown in the log only. It is never sent to the Hub.
     fn run(&self, action: &Action) -> Result<(), String>;
+
+    /// A JPEG of the screen, for [`Action::Screenshot`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only.
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        Err("this machine cannot take a picture of its screen".to_owned())
+    }
+
+    /// Checks the proxy's configuration and makes the proxy read it, for
+    /// [`Action::SetAllowedSites`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only. The proxy still has its old list then.
+    fn reload_proxy(&self) -> Result<(), String> {
+        Err("this machine cannot reload its proxy".to_owned())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -51,14 +70,20 @@ impl Uplink {
         executor: &dyn Executor,
     ) -> usize {
         let mut ran = 0;
+        let mut pictured = false;
+        let started = Instant::now();
         for signed in commands.iter().take(MAX_PER_REPLY) {
-            let ack = self.run_command(signed, now, executor);
+            // An upload before this command may have taken long: it is checked against the time it runs.
+            let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
+            let Some(ack) = self.run_command(signed, at, executor, &mut pictured) else {
+                continue;
+            };
             if ack.result == AckResult::Ok {
                 ran += 1;
             }
             let payload = serde_json::to_value(&ack).expect("an ack always serializes");
             let (stick, boot) = self.identity();
-            if let Err(error) = queue.push(stick, boot, EventKind::CommandAck, payload, now) {
+            if let Err(error) = queue.push(stick, boot, EventKind::CommandAck, payload, at) {
                 tracing::warn!(command = %ack.command_id, "the acknowledgement cannot be queued: {error}");
             }
         }
@@ -70,7 +95,8 @@ impl Uplink {
         signed: &SignedCommand,
         now: Timestamp,
         executor: &dyn Executor,
-    ) -> CommandAck {
+        pictured: &mut bool,
+    ) -> Option<CommandAck> {
         let command = &signed.command;
         let refuse = |reason: Refusal| {
             tracing::warn!(command = %command.id, %reason, "a command was refused");
@@ -87,22 +113,27 @@ impl Uplink {
         };
 
         if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
 
         let mut seen = load_seen(&self.root, now);
         if seen.iter().any(|entry| entry.id == command.id) {
-            return refuse(Refusal::Replayed);
+            return Some(refuse(Refusal::Replayed));
         }
         if seen.len() >= MAX_SEEN {
             tracing::warn!(
                 "too many commands in the last hour, not running {}",
                 command.id
             );
-            return failed();
+            return Some(failed());
+        }
+        // One picture a reply: each upload holds up the next heartbeat. Left unanswered, and not yet marked as
+        // run, the rest come again. Only a command that would really take a picture uses up the allowance.
+        if command.action == Action::Screenshot && std::mem::replace(pictured, true) {
+            return None;
         }
         // The id is kept before the command runs. A shutdown never returns, and a crash after the
         // run must not let the same command run again after the reboot.
@@ -115,12 +146,26 @@ impl Uplink {
                 "the list of run commands cannot be kept, so {} is not run: {error}",
                 command.id
             );
-            return failed();
+            return Some(failed());
         }
 
         // The kind is logged, never the text of a message.
         tracing::info!(command = %command.id, kind = kind_of(&command.action), "running a Hub command");
-        match executor.run(&command.action) {
+        let outcome = match &command.action {
+            // Done only when the Hub has the whole picture.
+            Action::Screenshot => executor.picture().and_then(|jpeg| {
+                self.upload_screenshot(&command.id, &jpeg)
+                    .map_err(|error| error.to_string())
+            }),
+            Action::SetAllowedSites { sites } => ck_agent_config::apply_allowed_sites(
+                &Root::new(&self.root),
+                &self.config.settings,
+                sites,
+                &|| executor.reload_proxy(),
+            ),
+            action => executor.run(action),
+        };
+        Some(match outcome {
             Ok(()) => CommandAck {
                 command_id: command.id.clone(),
                 result: AckResult::Ok,
@@ -130,7 +175,7 @@ impl Uplink {
                 tracing::warn!(command = %command.id, "the command failed: {error}");
                 failed()
             }
-        }
+        })
     }
 }
 
@@ -140,6 +185,10 @@ fn kind_of(action: &Action) -> &'static str {
         Action::LockScreen => "lock_screen",
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
+        Action::Screenshot => "screenshot",
+        Action::StartRecording => "start_recording",
+        Action::StopRecording => "stop_recording",
+        Action::SetAllowedSites { .. } => "set_allowed_sites",
         _ => "unknown",
     }
 }

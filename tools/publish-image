@@ -42,14 +42,17 @@ def read_build_info(path):
     return info
 
 
-def refuse_test_build(info):
+def refuse_test_build(info, version):
     """Never publish an image built for the QEMU test (empty root password, serial console, CI test key)."""
     problems = []
     if info.get("debug_login") != "0":
         problems.append("it has an empty root password (--debug-login)")
     if info.get("serial_console") != "0":
         problems.append("it has a serial console and a GRUB menu (--serial-console)")
-    if info.get("config_public_keys") != "supplied":
+    # Only a development version may carry the develop Hub's key: a release that did would take settings
+    # signed by the develop Hub.
+    allowed = ("supplied", "develop") if "-dev." in version else ("supplied",)
+    if info.get("config_public_keys") not in allowed:
         problems.append(f"its settings keys are {info.get('config_public_keys')!r}, not a supplied key list")
     if problems:
         raise ValueError("this is a test build and must not be published: " + "; ".join(problems))
@@ -66,14 +69,15 @@ def prepare(directory, version, publishing=False):
     packages = directory / f"{image_id}.packages.txt"
     offer = directory / "SOURCE-OFFER.txt"
     build = directory / f"{image_id}.build.txt"
-    for file in (image, checksum, packages, offer, build):
+    notices = directory / f"{image_id}.THIRD-PARTY-LICENSES.txt"
+    for file in (image, checksum, packages, offer, build, notices):
         if not file.is_file() or file.stat().st_size == 0:
             raise ValueError(f"missing or empty release file: {file}")
     info = read_build_info(build)
     if not re.fullmatch(r"[a-z]+", info.get("profile", "")):
         raise ValueError(f"{build.name} does not name the image profile")
     if publishing:
-        refuse_test_build(info)
+        refuse_test_build(info, version)
     digest = sha256(image)
     if checksum.read_text().splitlines() != [f"{digest}  {image.name}"]:
         raise ValueError(f"checksum does not match {image.name}")
@@ -87,6 +91,7 @@ def prepare(directory, version, publishing=False):
         (checksum, f"images/{checksum.name}", "text/plain", sha256(checksum)),
         (packages, f"images/{packages.name}", "text/plain", sha256(packages)),
         (offer, entry["source_offer"], "text/plain", sha256(offer)),
+        (notices, f"images/{notices.name}", "text/plain", sha256(notices)),
     ]
     return entry, files
 
@@ -104,7 +109,7 @@ def prune(images):
 
 def release_blobs(image):
     return [image["blob"], f"images/{image['filename']}.sha256", f"images/{image['id']}.packages.txt",
-            image["source_offer"]]
+            image["source_offer"], f"images/{image['id']}.THIRD-PARTY-LICENSES.txt"]
 
 
 def publish(account, entry, files):

@@ -2,6 +2,6 @@
 Version=1.0
 Type=Application
 Name=Code::Blocks
-Exec=codeblocks
+Exec=/usr/local/bin/ck-codeblocks %F
 Icon=codeblocks
 Terminal=false

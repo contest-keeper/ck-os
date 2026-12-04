@@ -1,11 +1,11 @@
 //! Uploads completed clips separately from heartbeats.
 
 use std::fs::{self, DirEntry, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode};
+use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode, screenshot_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime};
@@ -21,10 +21,16 @@ const CHUNK_LIMIT: u32 = 4 * 1024 * 1024;
 const FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const CHUNKS_PER_PASS: usize = 8;
 const FILES_PER_PASS: usize = 8;
+/// A refused file is hashed and asked about again only after this long.
+const REFUSED_WAIT: Duration = Duration::from_secs(3600);
 const BYTES_PER_SECOND: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// A chunk is up to 4 MiB; a slow venue link needs longer than the small requests do.
 const CHUNK_TIMEOUT: Duration = Duration::from_secs(90);
+/// A screenshot is uploaded between two heartbeats, which wait for it: one JPEG fits in one chunk,
+/// and a link too slow for that fails the command.
+const SCREENSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
+const SCREENSHOT_CHUNKS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
@@ -36,6 +42,8 @@ pub enum RecordingError {
     Connection,
     #[error("The Hub returned invalid recording progress.")]
     Reply,
+    #[error("The picture is too large to upload at once.")]
+    TooLarge,
     #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
 }
@@ -69,6 +77,33 @@ struct Complete {
 }
 
 impl Uplink {
+    /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
+    /// so the recording upload setting does not apply.
+    pub(crate) fn upload_screenshot(
+        &self,
+        command_id: &str,
+        jpeg: &[u8],
+    ) -> Result<(), RecordingError> {
+        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
+        let sha256 = ck_crypto::sha256_hex(jpeg);
+        let name = screenshot_file(command_id);
+        let start = Start {
+            file: &name,
+            kind: "snapshot",
+            size: jpeg.len() as u64,
+            sha256: &sha256,
+            duration_s: None,
+        };
+        let mut hub = RecordingHub::new(self, url);
+        hub.chunk_timeout = SCREENSHOT_CHUNK_TIMEOUT;
+        let mut chunks = SCREENSHOT_CHUNKS;
+        if hub.upload(&mut Cursor::new(jpeg), &start, &mut chunks)? {
+            Ok(())
+        } else {
+            Err(RecordingError::TooLarge)
+        }
+    }
+
     /// Uploads a bounded batch of closed clips. The caller can run another pass after a failure.
     pub fn upload_recordings(&self) -> Result<usize, RecordingError> {
         let settings = &self.config.settings;
@@ -94,9 +129,15 @@ impl Uplink {
         let hub = RecordingHub::new(self, url);
         let mut chunks = CHUNKS_PER_PASS;
         let mut sent = 0;
+        let mut refused = None;
+        let mut refusals = 0;
         for path in closed_files(&pending)? {
-            if sent == FILES_PER_PASS || chunks == 0 {
+            if sent + refusals == FILES_PER_PASS || chunks == 0 {
                 break;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
+                continue;
             }
             // A file that cannot be read must not stop the ones after it.
             let opened = File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file)));
@@ -132,17 +173,34 @@ impl Uplink {
                 sha256: &sha256,
                 duration_s,
             };
-            if !hub.upload(&mut file, &start, &mut chunks)? {
-                break;
+            match hub.upload(&mut file, &start, &mut chunks) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // About this file only (a picture that is not one, a name already used): it stays queued, and
+                // must not stop the files after it. Anything else is about the Hub or the stick, so the pass ends.
+                Err(error @ RecordingError::Rejected(400 | 409)) => {
+                    tracing::warn!("the Hub refuses a recording, going on with the next: {error}");
+                    refused = Some(error);
+                    refusals += 1;
+                    if let Err(error) = File::create(&marker) {
+                        tracing::warn!("the refusal cannot be noted: {error}");
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
             // Keep the verified local copy, but out of the upload queue.
             drop(file);
             fs::create_dir_all(&uploaded)?;
             let destination = free_name(&uploaded, name)?;
             fs::rename(path.as_path(), destination)?;
+            let _ = fs::remove_file(marker);
             sent += 1;
         }
-        Ok(sent)
+        match refused {
+            Some(error) if sent == 0 => Err(error),
+            _ => Ok(sent),
+        }
     }
 }
 
@@ -166,6 +224,18 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
         }
     }
     unreachable!("a free number is always found")
+}
+
+/// An empty hidden file beside a refused recording; its age says when to ask again.
+fn refusal_marker(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.refused"))
+}
+
+fn refused_lately(marker: &Path) -> bool {
+    fs::metadata(marker)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REFUSED_WAIT))
 }
 
 fn upload_due(mode: UploadMode, end: Option<LocalDateTime>) -> bool {
@@ -262,6 +332,7 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
                 .duration_since(modified)
                 .is_ok_and(|age| age >= maximum_age)
             {
+                let _ = fs::remove_file(refusal_marker(&path));
                 match fs::remove_file(&path) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                     _ => {}
@@ -295,6 +366,7 @@ struct RecordingHub<'a> {
     stick: &'a Uplink,
     base: String,
     agent: ureq::Agent,
+    chunk_timeout: Duration,
 }
 
 impl<'a> RecordingHub<'a> {
@@ -305,12 +377,17 @@ impl<'a> RecordingHub<'a> {
             .timeout_global(Some(TIMEOUT))
             .build()
             .into();
-        Self { stick, base, agent }
+        Self {
+            stick,
+            base,
+            agent,
+            chunk_timeout: CHUNK_TIMEOUT,
+        }
     }
 
     fn upload(
         &self,
-        file: &mut File,
+        file: &mut (impl Read + Seek),
         start: &Start<'_>,
         remaining: &mut usize,
     ) -> Result<bool, RecordingError> {
@@ -401,7 +478,7 @@ impl<'a> RecordingHub<'a> {
         }
         let request = builder.body(body).map_err(|_| RecordingError::Connection)?;
         let timeout = if chunk.is_some() {
-            CHUNK_TIMEOUT
+            self.chunk_timeout
         } else {
             TIMEOUT
         };

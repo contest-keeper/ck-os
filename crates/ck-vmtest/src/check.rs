@@ -197,15 +197,17 @@ fn unit(
 }
 
 /// The sites as the agent writes them: lowercase, no leading dot, each once, in the given order.
+/// The sites as the agent writes them: lowercased, sorted, once each, and without a name that
+/// another entry covers.
 fn normalized_sites(sites: &[String]) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    for site in sites {
-        let site = site.trim_start_matches('.').to_ascii_lowercase();
-        if !result.contains(&site) {
-            result.push(site);
-        }
-    }
-    result
+    let all: std::collections::BTreeSet<String> = sites
+        .iter()
+        .map(|site| site.trim_start_matches('.').to_ascii_lowercase())
+        .collect();
+    all.iter()
+        .filter(|site| !all.iter().any(|wide| site.ends_with(&format!(".{wide}"))))
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -248,7 +250,7 @@ mod tests {
                 team: Some("Team A".to_owned()),
                 site: Some("Lab 1".to_owned()),
                 recording_mode: Some("low".to_owned()),
-                allowed_domains: vec!["example.org".to_owned(), "docs.example.org".to_owned()],
+                allowed_domains: vec!["example.org".to_owned()],
                 config_hash_matches: true,
                 computer_name: Some("team-a-1".to_owned()),
                 running_hostname: Some("team-a-1".to_owned()),
@@ -274,7 +276,7 @@ mod tests {
     fn every_difference_is_named() {
         let mut report = good_report();
         report.applied.team = Some("Other".to_owned());
-        report.applied.allowed_domains = vec!["example.org".to_owned()];
+        report.applied.allowed_domains = vec!["other.org".to_owned()];
         report.applied.config_hash_matches = false;
         report.units[1].active = "failed".to_owned();
         report.units[3].active = "failed".to_owned();

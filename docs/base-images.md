@@ -102,10 +102,10 @@ The signed GRUB looks for its config in `/boot/grub` on the ESP, so `build-image
 ### What the image contains and what is pinned (A3)
 
 Packages from Ubuntu (snapshot): the XFCE desktop (`xubuntu-core`), `build-essential` (gcc, g++), OpenJDK 21, Python 3,
-Code::Blocks, Geany, clangd, Squid with TLS interception, nftables. Not installed: `cups` (the build stops if it appears),
+Code::Blocks, gdb, clangd, Squid with TLS interception, nftables. Not installed: `cups` (the build stops if it appears),
 snap, curl and certutil (those two only on the `--debug-login` test image).
 
-Four downloads are not in Ubuntu as a usable package. They are downloaded as exact files, pinned by URL and SHA-256
+Five downloads are not in Ubuntu as a usable package. They are downloaded as exact files, pinned by URL and SHA-256
 in `tools/build-image` (a mismatch stops the build; the files are cached in `~/.cache/ck-os-build`):
 
 | Program | Version | Why |
@@ -113,6 +113,7 @@ in `tools/build-image` (a mismatch stops the build; the files are cached in `~/.
 | Firefox | 160.0.1~build1 (Mozilla's deb) | Ubuntu's package is a snap, which cannot run here |
 | VSCodium | 1.143.17232 (the project's deb from GitHub; MIT, not Microsoft's VS Code, decisions 6 and 14) | not in Ubuntu |
 | clangd extension | 0.6.0 (Open VSX, MIT; unpacked into VSCodium's `extensions` folder) | language support without a Microsoft-only extension |
+| Native Debug extension | 0.27.0 (Open VSX, public domain; unpacked into VSCodium's `extensions` folder) | F5 debugging with the image's gdb; Microsoft's C++ extension may only be used in VS Code |
 | Kotlin compiler | 2.4.21 (JetBrains' zip, in `/opt/kotlinc`) | Ubuntu's kotlin is very old |
 
 VSCodium starts with telemetry, updates, extension auto-update and the built-in AI assistant (`chat.disableAIFeatures`) off, set in

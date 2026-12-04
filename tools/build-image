@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -37,6 +37,7 @@ UKI_KEY=
 UKI_CERT=
 COMPRESS=1
 CONFIG_PUBLIC_KEYS=""
+AGENT_NOTICES=""
 APPS=
 LOCAL_DEBS=()
 
@@ -66,6 +67,10 @@ while [[ $# -gt 0 ]]; do
       CONFIG_PUBLIC_KEYS=${2:?--config-public-keys requires a file of public keys}
       shift 2
       ;; # the image then only accepts stick settings the Hub signed with one of these keys
+    --agent-notices)
+      AGENT_NOTICES=${2:?--agent-notices requires the third-party licence file of the agent}
+      shift 2
+      ;; # what cargo-about wrote for the crates inside ck-agent; tools/publish-image requires it
     --profile)
       PROFILE=${2:?--profile requires ubuntu, debian or mint}
       case $PROFILE in
@@ -171,6 +176,8 @@ source "$REPO/image/lib/apt-cache.sh"
 # - VSCodium (the MIT build of VS Code; Microsoft's VS Code binary may not be redistributed, decisions 6 and 14),
 #   from its GitHub release (the release has a .sha256 file).
 # - The clangd extension for VSCodium (MIT), from Open VSX, so no Microsoft-only extension is needed.
+# - The Native Debug extension (public domain), from Open VSX: it debugs with the image's gdb. Microsoft's C++
+#   extension may only be used in VS Code.
 # - The Kotlin compiler, from JetBrains' release (the release has a .sha256 file).
 FIREFOX_VERSION='160.0.1~build1'
 FIREFOX_URL='https://packages.mozilla.org/apt/pool/mozilla/firefox_160.0.1~build1_amd64_639e349c3ccea1748e38ec80e90a9eb6.deb'
@@ -181,6 +188,9 @@ CODIUM_SHA256=988330df203f4d2dbfb9ee0052a0356a27af7c0a2a7ff606424c531ae4a7b538
 CLANGD_VERSION=0.6.0
 CLANGD_VSIX_URL="https://open-vsx.org/api/llvm-vs-code-extensions/vscode-clangd/$CLANGD_VERSION/file/llvm-vs-code-extensions.vscode-clangd-$CLANGD_VERSION.vsix"
 CLANGD_VSIX_SHA256=32030694fa6c0ef438f4e4219f84677cd32f603c7faa4c71a283efc1f5b51751
+GDB_EXT_VERSION=0.27.0
+GDB_EXT_URL="https://open-vsx.org/api/webfreak/debug/$GDB_EXT_VERSION/file/webfreak.debug-$GDB_EXT_VERSION.vsix"
+GDB_EXT_SHA256=a7f93951c5e575728529b3db9d6eb4dc9b2eb79de7d356b378385630349de27c
 KOTLIN_VERSION=2.4.21
 KOTLIN_URL="https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSION/kotlin-compiler-$KOTLIN_VERSION.zip"
 KOTLIN_SHA256=7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
@@ -216,6 +226,24 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
       exit 2
     }
   done
+fi
+
+if [[ -n $AGENT_NOTICES && ! -s $AGENT_NOTICES ]]; then
+  echo "ERROR: --agent-notices file is missing or empty: $AGENT_NOTICES" >&2
+  exit 1
+fi
+
+# A mistyped key would build an image that refuses every settings file, and only the stick would say so.
+if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
+  key_lines=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$CONFIG_PUBLIC_KEYS")
+  if [[ -z $key_lines ]]; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
+    exit 1
+  fi
+  if grep -qvE '^[A-Za-z0-9+/]{43}=$' <<<"$key_lines"; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has a line that is not a public key (44 characters of base64)" >&2
+    exit 1
+  fi
 fi
 
 if [[ $EUID -ne 0 ]]; then
@@ -276,7 +304,7 @@ echo "== partition $IMG ($SIZE)"
 # Everything an earlier build of this version left behind goes first: the build record is written before the archive, so
 # an interrupted rebuild must not leave a new record next to an old archive that tools/publish-image would then accept.
 rm -f "$IMG" "$IMG.zst" "$IMG.zst.sha256" "$OUT/keeper-os-$VERSION.build.txt" "$OUT/keeper-os-$VERSION.packages.txt" \
-  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/SOURCE-OFFER.txt"
+  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt"
 truncate -s "$SIZE" "$IMG"
 # Keep the 128 MiB ESP directly before the 16 MiB CKCONFIG partition for Forge's thin image.
 # A --read-only-root image has a fixed-size root (never written after the build, so it can be checked and mounted
@@ -322,6 +350,7 @@ mkdir -p "$MNT/boot/efi"
 fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
 fetch_pinned "$CODIUM_URL" "$CODIUM_SHA256" codium.deb
 fetch_pinned "$CLANGD_VSIX_URL" "$CLANGD_VSIX_SHA256" clangd.vsix
+fetch_pinned "$GDB_EXT_URL" "$GDB_EXT_SHA256" gdb-debug.vsix
 fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
 PROFILE_HOOKS=()
 if [[ $PROFILE == mint ]]; then
@@ -360,14 +389,15 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,libnotify-bin,codeblocks,geany,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
-  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/kotlin.zip /tmp" \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
   --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done' \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd; mkdir "$ext" && chroot "$1" unzip -q /tmp/clangd.vsix "extension/*" -d /tmp/clangd-x && cp -r "$1"/tmp/clangd-x/extension/. "$ext" && rm -rf "$1"/tmp/clangd-x' \
+  --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/webfreak.debug; mkdir "$ext" && chroot "$1" unzip -q /tmp/gdb-debug.vsix "extension/*" -d /tmp/gdb-x && cp -r "$1"/tmp/gdb-x/extension/. "$ext" && rm -rf "$1"/tmp/gdb-x' \
   "${LOCAL_HOOKS[@]}" \
-  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/kotlin.zip' \
+  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix "$1"/tmp/kotlin.zip' \
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
@@ -387,10 +417,10 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
-  cp -r --no-preserve=ownership "$payload/." "$MNT/"
+  cp -R --no-preserve=ownership "$payload/." "$MNT/"
 }
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
@@ -424,10 +454,6 @@ fi
 # settings signed. An agent that does not make the check must not be given keys, or the file would
 # promise a check nobody makes.
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
-  if ! grep -qvE '^[[:space:]]*(#|$)' "$CONFIG_PUBLIC_KEYS"; then
-    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
-    exit 1
-  fi
   if ! grep -aFq 'Checks settings signatures (signed settings 1).' "$AGENT"; then
     echo "ERROR: the agent does not check settings signatures, so the image must not carry keys" >&2
     exit 1
@@ -440,6 +466,8 @@ install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4
   "$MNT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
 # The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
 python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT"
 chroot "$MNT" chown proxy:proxy /etc/squid/acl_allowed_domains.txt
 # Masked services are linked to /dev/null; removed files are deleted.
 mkdir -p "$MNT/etc/systemd/system"
@@ -551,7 +579,10 @@ if [[ -f $MNT/etc/grub.d/30_uefi-firmware ]]; then chmod -x "$MNT/etc/grub.d/30_
 # The password change date is fixed, or /etc/shadow would differ between two builds.
 last_change=$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)
 chroot "$MNT" useradd --create-home --shell /bin/bash contestant
-chroot "$MNT" useradd --create-home --shell /bin/bash --groups sudo ckadmin
+# Ubuntu's sudoers gives a group named admin sudo, so the group must be new: groupadd stops the build when a package
+# already made one, whoever is in it.
+chroot "$MNT" groupadd admin
+chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo admin
 # The reset login : no password, listed on the login screen, its session only starts
 # the reset (ck-reset-screen and polkit rule 52-ck-reset.rules). lightdm lets members of nopasswdlogin in without one, but ck-screen pam only lets ckreset in after the organizer ran ck-reset-allow.
 if [[ $PROFILE == debian ]]; then
@@ -562,10 +593,12 @@ grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
   exit 1
 }
 chroot "$MNT" groupadd --force nopasswdlogin
+# The contestant signs in again without a password after Switch User or a log out; its password stays locked.
+chroot "$MNT" usermod --append --groups nopasswdlogin contestant
 chroot "$MNT" useradd --create-home --shell /bin/bash --groups nopasswdlogin ckreset
 # Nobody reads another account's files: homes are owner and group only.
-chmod 0750 "$MNT"/home/contestant "$MNT"/home/ckadmin "$MNT"/home/ckreset
-for account in contestant ckadmin ckreset root; do
+chmod 0750 "$MNT"/home/contestant "$MNT"/home/admin "$MNT"/home/ckreset
+for account in contestant admin ckreset root; do
   chroot "$MNT" passwd --lock "$account" >/dev/null
   chroot "$MNT" chage --lastday "$last_change" "$account"
 done
@@ -579,8 +612,8 @@ for pam_service in lightdm lightdm-autologin; do
   }
   sed -i '/^#%PAM-1\.0/a auth requisite pam_exec.so quiet /usr/local/sbin/ck-screen pam' "$pam_file"
 done
-chroot "$MNT" install -m 0755 -o ckadmin -g ckadmin /usr/local/share/keeper/ck-unlock-screen.desktop \
-  /home/ckadmin/Desktop/ck-unlock-screen.desktop
+chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
+  /home/admin/Desktop/ck-unlock-screen.desktop
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then
   chroot "$MNT" passwd -d root
@@ -625,7 +658,7 @@ BRANDING_PACKAGES=(xubuntu-core xubuntu-desktop-minimal xubuntu-artwork xubuntu-
 if [[ $PURGE_UBUNTU_BRANDING -eq 1 ]]; then
   chroot "$MNT" dpkg --purge --force-depends "${BRANDING_PACKAGES[@]}"
 fi
-# Desktop lockdown (threat 1): no terminal program except xterm, which Code::Blocks and Geany start to run a
+# Desktop lockdown (threat 1): no terminal program except xterm, which Code::Blocks starts to run a
 # contestant's console program. xterm has no menu entry, launcher or shortcut (see image/keeper/rootfs/etc/xdg).
 chroot "$MNT" dpkg --purge --force-depends gnome-terminal gnome-terminal-data
 # The desktop's "Create Launcher" and "Edit Launcher" start this program; with it a contestant makes a launcher that
@@ -649,9 +682,14 @@ printf 'Keeper OS %s \\n \\l\n\n' "$VERSION" >"$MNT/etc/issue"
 printf 'Keeper OS %s\n' "$VERSION" >"$MNT/etc/issue.net"
 # The GPL source offer: next to the image (and in the CI upload) and inside the image.
 sed -e "s|@VERSION@|$VERSION|g" -e "s|@SNAPSHOT@|$SNAPSHOT|g" -e "s|@CODIUM_VERSION@|$CODIUM_VERSION|g" \
-  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g"   -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
+  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g" -e "s|@GDB_EXT_VERSION@|$GDB_EXT_VERSION|g" -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
 install -m 0644 "$OUT/SOURCE-OFFER.txt" "$MNT/usr/share/doc/keeper-os/SOURCE-OFFER.txt"
 install -m 0644 "$REPO/LICENSE" "$MNT/usr/share/doc/keeper-os/copyright"
+# The licences of what is linked into ck-agent ask to travel with the program: in the image and next to it.
+if [[ -n $AGENT_NOTICES ]]; then
+  install -m 0644 "$AGENT_NOTICES" "$MNT/usr/share/doc/keeper-os/THIRD-PARTY-LICENSES-ck-agent.txt"
+  install -m 0644 "$AGENT_NOTICES" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt"
+fi
 # The two pinned downloads ship no copyright file in the Debian places, so give them one. VSCodium's own licence
 # (MIT) and its third-party notices are inside the program; Firefox is under the MPL 2.0 (its notices are in
 # about:license, and base-files has the MPL text).
@@ -699,13 +737,17 @@ chmod 0600 "$MNT/boot/grub/grub.cfg"
 chroot "$MNT" dpkg-query -W -f='${Package} ${Version}\n' >"$OUT/keeper-os-$VERSION.packages.txt"
 # What kind of build this is, for tools/publish-image: it refuses to publish a test build (empty root password,
 # serial console, CI test key) and reads the family from here. The settings key list is "test" when it holds the
-# CI test key, "supplied" when it holds other keys (the build cannot know the Hub's keys; the release workflow checks that the list is set and is not the test key) and "none" when the image has no list.
+# CI test key, "develop" when it holds the develop Hub's key (never in a release), "supplied" when it holds only
+# other keys and "none" when the image has no list.
+# Whole key lines only: a comment that quotes a key does not put it in the image's list.
+holds_a_key_of() {
+  grep -qxF -f <(grep -vE '^[[:space:]]*(#|$)' "$1") <<<"$key_lines"
+}
 config_keys="none"
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   config_keys="supplied"
-  if grep -qF -f <(grep -vE '^[[:space:]]*(#|$)' "$REPO/tools/ci-test-config-keys") "$CONFIG_PUBLIC_KEYS"; then
-    config_keys="test"
-  fi
+  if holds_a_key_of "$REPO/tools/develop-config-keys"; then config_keys="develop"; fi
+  if holds_a_key_of "$REPO/tools/ci-test-config-keys"; then config_keys="test"; fi
 fi
 printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\nsigned_uki=%s\n' \
   "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
@@ -743,7 +785,7 @@ if [[ $SERIAL_CONSOLE -eq 0 ]] && grep -q 'ttyS0' "$MNT/boot/grub/grub.cfg"; the
   echo "ERROR: a build without --serial-console still has a serial console in GRUB" >&2
   exit 1
 fi
-if grep -iE '^(menuentry|submenu) ' "$MNT/boot/grub/grub.cfg" | grep -qi ubuntu; then
+if grep -qiE '^(menuentry|submenu) .*ubuntu' "$MNT/boot/grub/grub.cfg"; then
   echo "ERROR: a GRUB menu entry still says Ubuntu" >&2
   exit 1
 fi

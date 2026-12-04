@@ -1,8 +1,8 @@
 //! The network history: what the proxy carried or refused, read from Squid's access log.
 //!
-//! Each line becomes one entry with the time, the method, the site, the path without its query,
-//! the answer, the size and the type. The query, the cookies and the bodies are never in the log
-//! line or in an entry, so a password or a session id cannot travel with it.
+//! Each line becomes one entry with the time, the method, the site, the path without its query and
+//! with anything that could be a token starred out, the answer, the size and the type. Queries,
+//! cookies and bodies are never in an entry, so a password or a session id cannot travel with it.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -47,7 +47,7 @@ pub fn parse_line(line: &str) -> Option<Value> {
         "ms": elapsed,
         "method": cut(method, 16),
         "host": cut(host, MAX_HOST),
-        "path": cut(path, MAX_PATH),
+        "path": cut(&without_secrets(path), MAX_PATH),
         "status": status,
         "result": cut(result, 32),
         "bytes": bytes,
@@ -71,6 +71,101 @@ fn site_and_path<'a>(method: &str, url: &'a str) -> (&'a str, &'a str) {
     let host = authority.rsplit('@').next().unwrap_or(authority);
     let path = path.split(['?', '#']).next().unwrap_or(path);
     (host, path)
+}
+
+/// What follows a segment naming one of these is a token, however harmless it looks.
+const TOKEN_FOLLOWS: [&str; 11] = [
+    "reset",
+    "token",
+    "verif",
+    "confirm",
+    "invit",
+    "activat",
+    "passw",
+    "session",
+    "auth",
+    "recover",
+    "unsubscri",
+];
+/// The same, for words too short to look for inside others.
+const TOKEN_FOLLOWS_WORDS: [&str; 6] = ["key", "code", "join", "magic", "secret", "login"];
+
+/// The only words kept in a segment that names a token. A word merely containing a marker
+/// (`resetabcdef`) may be the token itself.
+const MARKER_PAGES: [&str; 22] = [
+    "reset",
+    "token",
+    "verify",
+    "verification",
+    "confirm",
+    "invite",
+    "invitation",
+    "activate",
+    "activation",
+    "password",
+    "passwd",
+    "session",
+    "auth",
+    "recover",
+    "recovery",
+    "unsubscribe",
+    "key",
+    "code",
+    "join",
+    "magic",
+    "secret",
+    "login",
+];
+
+/// The path with every part that could be a token replaced by `*`: reset and invitation links carry
+/// theirs in the path. Only segments that plainly are page names or numbers are kept, which is
+/// enough for the Hub to find the contest and for an organizer to see which page was opened.
+// shortcut: a token of short lowercase words under a harmless name still passes; send paths of
+// known sites only if a real site makes such links.
+fn without_secrets(path: &str) -> String {
+    let mut hide_rest = false;
+    let segments: Vec<&str> = path
+        .split('/')
+        .map(|segment| {
+            if segment.is_empty() {
+                return segment;
+            }
+            if hide_rest {
+                return "*";
+            }
+            let lower = segment.to_ascii_lowercase();
+            let words = || lower.split(['-', '_', '.', '+']);
+            hide_rest = words().any(names_a_token);
+            // A marker with anything attached (`reset-123456`) may carry the token itself.
+            if plain(segment) && (!hide_rest || words().all(|word| MARKER_PAGES.contains(&word))) {
+                segment
+            } else {
+                "*"
+            }
+        })
+        .collect();
+    segments.join("/")
+}
+
+fn names_a_token(word: &str) -> bool {
+    TOKEN_FOLLOWS_WORDS.contains(&word) || TOKEN_FOLLOWS.iter().any(|marker| word.contains(marker))
+}
+
+/// A number, or short words joined by `-`, `_`, `.` or `+`: `contest`, `2285`, `B1`,
+/// `collections.html`, `Binary_search`. Anything else, percent escapes and `;jsessionid=` included,
+/// is not.
+fn plain(segment: &str) -> bool {
+    segment.len() <= 48
+        && segment.split(['-', '_', '.', '+']).all(|word| {
+            let digits = word.bytes().all(|b| b.is_ascii_digit());
+            let short = word.len() <= 4 && word.bytes().all(|b| b.is_ascii_alphanumeric());
+            // Random tokens mix cases in the middle or run long; words do neither.
+            let letters = word.len() <= 16
+                && word.bytes().all(|b| b.is_ascii_alphabetic())
+                && (word.bytes().skip(1).all(|b| b.is_ascii_lowercase())
+                    || word.bytes().all(|b| b.is_ascii_uppercase()));
+            (digits && word.len() <= 10) || short || letters
+        })
 }
 
 /// At most `longest` bytes, cut on a character boundary: the queue limit is in bytes.
@@ -275,7 +370,8 @@ mod tests {
     #[test]
     fn long_values_are_cut() {
         let long = "a".repeat(500);
-        let line = format!("1.0 1 c TCP_MISS/200 1 GET http://{long}.com/{long} - - {long}");
+        let path = "page/".repeat(100);
+        let line = format!("1.0 1 c TCP_MISS/200 1 GET http://{long}.com/{path} - - {long}");
         let entry = parse_line(&line).unwrap();
         assert_eq!(entry["host"].as_str().unwrap().len(), MAX_HOST);
         assert_eq!(entry["path"].as_str().unwrap().len(), MAX_PATH);
@@ -339,9 +435,9 @@ mod tests {
     fn long_text_is_cut_in_bytes_and_batches_stay_under_the_queue_limit() {
         let cut_text = cut(&"\u{e9}".repeat(100), 81);
         assert_eq!(cut_text.len(), 80);
-        let long = "\u{1}".repeat(MAX_PATH);
+        let long = "\u{1}".repeat(MAX_HOST);
         let entry = parse_line(&format!(
-            "1.0 1 c TCP_MISS/200 1 GET http://a.org/{long} - - -"
+            "1.0 1 c TCP_MISS/200 1 GET http://{long}/page - - -"
         ))
         .unwrap();
         let all = batches(vec![entry; 100]);
@@ -378,6 +474,56 @@ mod tests {
         let entry = parse_line(line).unwrap();
         assert_eq!(entry["host"], "a.org");
         assert_eq!(entry["path"], "/");
+    }
+
+    #[test]
+    fn a_token_in_the_path_is_never_sent() {
+        for (path, sent) in [
+            ("/reset/Zk3vQ9aLmP0xT7", "/reset/*"),
+            ("/reset-password/abc/def", "/reset-password/*/*"),
+            ("/password_reset/correcthorse", "/password_reset/*"),
+            ("/enter/verify/123456", "/enter/verify/*"),
+            ("/api/key/abcd", "/api/key/*"),
+            ("/api/key+download/123456", "/api/*/*"),
+            ("/reset-123456", "/*"),
+            ("/token-abc/page", "/*/*"),
+            ("/a/reset123456", "/a/*"),
+            ("/resetabcdef", "/*"),
+            ("/login/abcd", "/login/*"),
+            ("/d/1a2B3c4D5e6F", "/d/*"),
+            ("/u/9f86d081884c7d659a2feaa0c55ad015", "/u/*"),
+            ("/f/550e8400-e29b-41d4-a716-446655440000", "/f/*"),
+            ("/s/qwertyuiopasdfghjklz", "/s/*"),
+            ("/x/QmFzZTY0IQ%3D%3D", "/x/*"),
+            ("/page;jsessionid=ABC123DEF", "/*"),
+            ("/reset/Zk3vQ9aLmP0xT7?x=SECRET#SECRET", "/reset/*"),
+            ("/help#access_token=SECRET", "/help"),
+        ] {
+            let line = format!("1.0 1 c TCP_MISS/200 1 GET https://a.org{path} - - -");
+            assert_eq!(parse_line(&line).unwrap()["path"], sent, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_pages_the_hub_and_the_organizer_read_stay_readable() {
+        for path in [
+            "/",
+            "/contest/2285/submit",
+            "/contest/1900/problem/B1",
+            "/problemset/problem/4/A",
+            "/gym/104000/my",
+            "/3/library/collections.html",
+            "/w/cpp/container/priority_queue",
+            "/complete/search",
+            "/squid-internal-static/icons/SN.png",
+        ] {
+            assert_eq!(without_secrets(path), path);
+        }
+        // A group's code is starred, the contest number after it stays.
+        assert_eq!(
+            without_secrets("/group/MWSDmqGsZm/contest/219158"),
+            "/group/*/contest/219158"
+        );
     }
 
     #[test]

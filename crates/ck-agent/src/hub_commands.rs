@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use ck_agent_uplink::Executor;
 use ck_protocol::Action;
@@ -16,7 +16,7 @@ pub struct SystemExecutor;
 impl Executor for SystemExecutor {
     fn run(&self, action: &Action) -> Result<(), String> {
         match action {
-            Action::Message { text } => notify(text),
+            Action::Message { text } => organiser_message(text),
             Action::LockScreen => screen_command(false),
             Action::UnlockScreen => screen_command(true),
             // Delayed, so the acknowledgement reaches the Hub before the network goes down.
@@ -29,9 +29,86 @@ impl Executor for SystemExecutor {
                     "poweroff",
                 ],
             ),
+            Action::StartRecording => start_recording(Path::new("/")),
+            // Until the next start or boot. The recording settings stay as they are.
+            Action::StopRecording => run("systemctl", &["--no-ask-password", "stop", RECORDER]),
             _ => Err("This agent does not recognise that command.".to_owned()),
         }
     }
+
+    fn reload_proxy(&self) -> Result<(), String> {
+        // The reload is only a signal, so the check comes first: a proxy that reads a bad file dies.
+        // Both are timed, so a hang cannot stop the heartbeats.
+        run("timeout", &["-k", "5", "30", "squid", "-k", "parse"])?;
+        // Only a proxy that died is started again, which brings it back with the old list after a
+        // failure. One that was stopped on purpose (the CA renewal) stays stopped: the reload fails.
+        let died = run("systemctl", &["is-failed", "--quiet", "squid.service"]).is_ok();
+        let verb = if died { "restart" } else { "reload" };
+        run(
+            "timeout",
+            &[
+                "-k",
+                "5",
+                "60",
+                "systemctl",
+                "--no-ask-password",
+                verb,
+                "squid.service",
+            ],
+        )?;
+        // A proxy that dies reading the new list does so just after the signal.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        run("systemctl", &["is-active", "--quiet", "squid.service"])
+    }
+
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        // A screen that does not answer must not hold up heartbeats and reports.
+        let output = Command::new("timeout")
+            .args(["-k", "5", "15", "/usr/local/bin/ck-screenshot"])
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| format!("The screenshot helper could not be run: {e}"))?;
+        if output.status.success() && !output.stdout.is_empty() {
+            Ok(output.stdout)
+        } else {
+            Err(format!(
+                "The screenshot helper ended with {}.",
+                output.status
+            ))
+        }
+    }
+}
+
+const RECORDER: &str = "ck-recorder.service";
+
+/// Starts the recorder with the mode in the stick's settings. A mode of `off` is refused, so a start
+/// can never record where the settings say it must not.
+fn start_recording(root: &Path) -> Result<(), String> {
+    let conf = fs::read_to_string(root.join("etc/ck/recording.conf")).unwrap_or_default();
+    if recording_mode(&conf) == "off" {
+        return Err("Recording is switched off in the settings of this stick.".to_owned());
+    }
+    run("systemctl", &["--no-ask-password", "start", RECORDER])
+}
+
+/// The `MODE=` of the recorder's settings file; `low`, the recorder's default, when there is none.
+fn recording_mode(conf: &str) -> &str {
+    conf.lines()
+        .filter_map(|line| line.trim().strip_prefix("MODE="))
+        .next_back()
+        .map_or("low", |mode| mode.trim().trim_matches(['"', '\'']))
+}
+
+/// Keeps a message for the messages window, which opens it maximized. An image without the window
+/// shows a notice instead.
+fn organiser_message(text: &str) -> Result<(), String> {
+    let root = Path::new("/");
+    if !root.join("usr/local/bin/ck-messages").is_file() {
+        return notify("Organisers", text);
+    }
+    let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
+    ck_agent_uplink::keep_message(root, ck_agent_uplink::Sender::Organisers, text, at)
+        .map_err(|e| e.to_string())
 }
 
 fn screen_command(unlock: bool) -> Result<(), String> {
@@ -65,9 +142,14 @@ fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     }
 }
 
-/// Shows `text` on the screen of the person at the machine. The agent runs as root, so it speaks to
-/// the session bus of the logged-in user.
-fn notify(text: &str) -> Result<(), String> {
+/// Shows a notice of the agent itself, not a message an organiser wrote.
+pub fn tell_contestant(text: &str) -> Result<(), String> {
+    notify("Contest Keeper", text)
+}
+
+/// Shows `text` under `title` on the screen of the person at the machine. The agent runs as root, so
+/// it speaks to the session bus of the logged-in user.
+fn notify(title: &str, text: &str) -> Result<(), String> {
     let output = Command::new("loginctl")
         .args(["list-sessions", "--no-legend"])
         .output()
@@ -76,9 +158,12 @@ fn notify(text: &str) -> Result<(), String> {
     let (uid, user) = desktop_session(&listing)
         .ok_or_else(|| "No user is currently signed in at the screen.".to_owned())?;
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
+    // A desktop that does not answer must not hold up heartbeats and reports: give up after 10 s.
     run(
-        "runuser",
+        "timeout",
         &[
+            "10",
+            "runuser",
             "-u",
             &user,
             "--",
@@ -88,7 +173,7 @@ fn notify(text: &str) -> Result<(), String> {
             "--app-name=Contest Keeper",
             "--urgency=critical",
             "--",
-            "Organisers",
+            title,
             text,
         ],
     )
@@ -116,6 +201,26 @@ fn desktop_session(listing: &str) -> Option<(u32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recorder_mode_is_read_from_its_settings() {
+        assert_eq!(recording_mode("MODE=off\n"), "off");
+        assert_eq!(
+            recording_mode("# c\nMODE=\"standard\"\nSTART_DELAY=60\n"),
+            "standard"
+        );
+        assert_eq!(recording_mode("START_DELAY=60\n"), "low");
+        assert_eq!(recording_mode(""), "low");
+    }
+
+    #[test]
+    fn a_start_is_refused_where_the_settings_switch_recording_off() {
+        let root = tempfile::tempdir().expect("temp dir");
+        fs::create_dir_all(root.path().join("etc/ck")).expect("folder");
+        fs::write(root.path().join("etc/ck/recording.conf"), "MODE=off\n").expect("settings");
+        let error = start_recording(root.path()).expect_err("refused");
+        assert!(error.contains("switched off"));
+    }
 
     #[test]
     fn finds_the_user_at_the_screen() {

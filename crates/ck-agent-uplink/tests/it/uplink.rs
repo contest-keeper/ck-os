@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use ck_agent_uplink::{Error, Queue, RecordingError, Uplink, recorder_state};
+use ck_agent_uplink::{Error, Executor, Queue, RecordingError, Uplink, recorder_state};
 use ck_protocol::{
-    EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState, RecordingMode, Timestamp, Token,
-    verify_chain,
+    AckResult, Action, Command, CommandAck, EventKind, FIRST_PREV_HASH, Heartbeat, RecorderState,
+    RecordingMode, SignedCommand, StickId, Timestamp, Token, verify_chain,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -306,6 +306,42 @@ fn recordings_resume_with_signed_requests_after_the_hub_fails() {
     assert_eq!(
         requests[5].header("x-ck-chunk-sha256"),
         Some(chunk1.as_str())
+    );
+}
+
+#[test]
+fn a_recording_the_hub_refuses_does_not_stop_the_ones_after_it() {
+    let hub = fake_hub_replies(vec![
+        recording_reply(400, &json!({"error": "the picture is not a JPEG"})),
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 4, "next_chunk": 2, "complete": true}),
+        ),
+    ]);
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    fs::write(pending.join("screen-1.mkv"), b"damaged").expect("refused");
+    fs::write(pending.join("screen-2.mkv"), b"abcdefg").expect("good");
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+    assert!(pending.join("screen-1.mkv").exists());
+    assert!(!pending.join("screen-2.mkv").exists());
+    // The next pass leaves the refused file alone: the fake Hub has no answer left for it.
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("nothing asked"),
+        0
     );
 }
 
@@ -701,6 +737,31 @@ fn push(queue: &Queue, uplink: &Uplink, user: &str) -> ck_protocol::Event {
 }
 
 #[test]
+fn network_reports_leave_room_in_a_filling_queue_for_logins_and_submissions() {
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), "http://127.0.0.1:1");
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("queue");
+    let queue = Queue::open(&queue_dir).expect("open");
+    // Waiting events are counted by name, so empty files stand for them.
+    for n in 0..8_000 {
+        File::create(queue_dir.join(format!("event-{:012}.json", 1_000_000 + n))).expect("file");
+    }
+    let (stick, boot) = uplink.identity();
+    let add = |kind| queue.push(stick, boot, kind, json!({}), time());
+    assert_eq!(add(EventKind::Login).expect("a first login").seq, 1);
+    // A network report is only late, its reader sends it again: nothing is missing.
+    assert!(matches!(add(EventKind::Network), Err(Error::Queue(_))));
+    assert_eq!(add(EventKind::Submission).expect("it still fits").seq, 2);
+    // A refused message is lost. One number is left out, however often it is tried.
+    assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
+    assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
+    let next = add(EventKind::Submission).expect("a submission still fits");
+    assert_eq!(next.seq, 4, "the Hub sees that a report is missing");
+    assert_eq!(add(EventKind::Login).expect("a login still fits").seq, 5);
+}
+
+#[test]
 fn writers_adding_events_at_the_same_time_lose_none() {
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), "http://127.0.0.1:1");
@@ -871,17 +932,46 @@ fn an_answer_that_redirects_is_not_the_hubs_and_the_event_stays_queued() {
 
 #[test]
 fn one_flush_sends_a_bounded_number_of_events() {
-    let hub = fake_hub(vec![200; 101]);
+    let hub = fake_hub(vec![200; 26]);
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), &hub.base);
     let uplink = Uplink::load(dir.path()).expect("load");
     let queue = Queue::open(dir.path().join("queue")).expect("open");
-    for n in 0..101 {
+    for n in 0..26 {
         push(&queue, &uplink, &format!("user{n}"));
     }
     let url = uplink.events_url().expect("url");
-    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 100);
+    // A quarter of a minute's share at the 15 s interval, under the Hub's limit with heartbeats.
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 25);
     assert_eq!(queue.pending().expect("pending").len(), 1, "the rest waits");
+}
+
+#[test]
+fn the_status_page_is_read_without_the_sticks_name_or_signature() {
+    let page = br#"{"hub":"down","hours":[]}"#.to_vec();
+    let hub = fake_hub_replies(vec![(200, page), (404, Vec::new())]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert_eq!(uplink.hub_up_by_status_page(), Some(false));
+    assert_eq!(uplink.hub_up_by_status_page(), None, "no proxy serves it");
+    let requests = hub.requests.lock().expect("lock");
+    assert_eq!(requests[0].path, "/status.json");
+    assert_eq!(requests[0].header("x-ck-stick"), None);
+    assert_eq!(requests[0].header("x-ck-signature"), None);
+}
+
+#[test]
+fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), "https://hub.example.org");
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let seconds = Duration::from_secs;
+    assert_eq!(uplink.wait_after(0), seconds(15));
+    assert!((seconds(30)..=seconds(45)).contains(&uplink.wait_after(1)));
+    for failures in [2, 7, u32::MAX] {
+        assert!((seconds(60)..=seconds(90)).contains(&uplink.wait_after(failures)));
+    }
 }
 
 #[test]
@@ -1045,4 +1135,76 @@ fn heartbeats_events_and_recordings_refuse_plain_http_to_another_machine() {
     assert_eq!(queue.pending().expect("pending").len(), 1);
     assert_eq!(uplink.upload_recordings().expect("no upload"), 0);
     assert!(pending.join("screen-1.mkv").exists());
+}
+
+/// Takes the same picture every time.
+struct Camera;
+
+impl Executor for Camera {
+    fn run(&self, _: &Action) -> Result<(), String> {
+        Err("only pictures here".to_owned())
+    }
+
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        Ok(b"jpeg".to_vec())
+    }
+}
+
+#[test]
+fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
+    let hub = fake_hub_replies(vec![
+        recording_status(0),
+        recording_reply(200, &json!({"next_chunk": 1})),
+        recording_reply(200, &json!({"complete": true})),
+        recording_reply(404, &json!({})),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    machine(dir.path(), &hub.base);
+    // The default upload setting keeps recordings on the stick; a screenshot goes anyway.
+    recording_settings(dir.path(), "keep", None, None);
+    let queue = Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
+    let commands: Vec<SignedCommand> = ["shot-1", "shot-2"]
+        .map(|id| {
+            ck_crypto::sign_command(
+                &Token::new(TOKEN),
+                Command {
+                    id: id.to_owned(),
+                    stick_id: StickId::parse("03c9f556").expect("id"),
+                    issued_at: time(),
+                    expires_at: "2026-11-12T10:05:00Z".parse().expect("time"),
+                    action: Action::Screenshot,
+                },
+            )
+        })
+        .into();
+
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert_eq!(
+        uplink.process_commands(&queue, &commands, time(), &Camera),
+        1
+    );
+    // Only one picture a reply; the Hub sends the other again with the next one.
+    assert_eq!(queue.pending().expect("pending").len(), 1);
+    assert_eq!(
+        uplink.process_commands(&queue, &commands[1..], time(), &Camera),
+        0
+    );
+
+    let results: Vec<AckResult> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .map(|(_, event)| {
+            serde_json::from_value::<CommandAck>(event.payload)
+                .expect("an ack")
+                .result
+        })
+        .collect();
+    assert_eq!(results, [AckResult::Ok, AckResult::Failed]);
+    let requests = hub.requests.lock().expect("requests");
+    let start: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("start");
+    assert_eq!(start["file"], "screenshot-shot-1.jpg");
+    assert_eq!(start["kind"], "snapshot");
+    assert_eq!(requests[1].body, b"jpeg");
+    assert!(requests[2].path.ends_with("/complete"));
 }

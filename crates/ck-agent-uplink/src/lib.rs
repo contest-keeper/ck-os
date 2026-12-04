@@ -6,18 +6,26 @@
 
 mod commands;
 mod enrolment;
+mod messages;
 mod queue;
 mod recordings;
 
 pub use commands::Executor;
+#[cfg(unix)]
+pub use messages::serve as serve_messages;
+pub use messages::{Answer, Desk, Entry, Sender, keep_message};
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ck_agent_config::{PendingEnrolment, Root, blocking_problems, read_applied_config};
+use ck_agent_config::{
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+};
 use ck_protocol::{
     ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
@@ -27,14 +35,24 @@ use ck_protocol::{
 const CONFIG_COPY: &str = "etc/ck/config.json";
 /// Where events go. The Hub answers 409 for one it already has, which counts as sent.
 pub const EVENTS_PATH: &str = "/api/v1/events";
+/// The status page of the proxy in front of the Hub, as data.
+const STATUS_PATH: &str = "/status.json";
 /// Where the last heartbeat sequence is kept, in the folder systemd makes writable for the uplink.
 /// Events sent in one `flush`: each one is a request with its own connection.
 const MAX_PER_FLUSH: usize = 100;
+/// Events a stick sends a minute while it works off a backlog. The Hub refuses a stick above 120
+/// messages a minute, heartbeats included; going over would shut out the heartbeats, and with them
+/// the commands, for the rest of that minute.
+const EVENTS_PER_MINUTE: u64 = 100;
+/// The longest base wait between rounds that get nothing through, so a stick is back soon after the
+/// network is.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Time after which a flush stops starting new requests.
 const FLUSH_BUDGET: Duration = Duration::from_secs(20);
 const SEQUENCE_FILE: &str = "var/lib/ck/queue/heartbeat.json";
-/// The most the Hub may answer with. A few commands are a few kilobytes.
-const MAX_ANSWER_BYTES: u64 = 64 * 1024;
+/// The most the Hub may answer with. A full list of allowed sites is about 52 KB, and a reply may
+/// carry an old and a new one next to other commands.
+const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 /// How long one heartbeat may take. A slow network must not make the next one late.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -72,6 +90,20 @@ pub enum Error {
 pub fn screen_unlock_supported(root: &Path) -> bool {
     root.join("usr/local/sbin/ck-screen").is_file()
         && root.join("etc/systemd/system/ck-screen@.service").is_file()
+}
+
+/// Whether this image carries the helper that takes a picture of the screen.
+pub fn screenshot_supported(root: &Path) -> bool {
+    root.join("usr/local/bin/ck-screenshot").is_file()
+}
+
+/// Whether this image carries the recorder and the service that runs it, which the Hub can then start
+/// and stop.
+pub fn recording_control_supported(root: &Path) -> bool {
+    root.join("usr/local/bin/ck-recorder").is_file()
+        && root
+            .join("etc/systemd/system/ck-recorder.service")
+            .is_file()
 }
 
 /// One stick's reporting state: who it is, which boot this is, and the next sequence number.
@@ -153,6 +185,8 @@ impl Uplink {
         let settings = &self.config.settings;
         Heartbeat {
             screen_unlock: screen_unlock_supported(&self.root),
+            screenshot: screenshot_supported(&self.root),
+            recording_control: recording_control_supported(&self.root),
             stick_id: self.config.stick_id.clone(),
             boot_id: self.boot_id.clone(),
             seq: self.seq,
@@ -167,6 +201,7 @@ impl Uplink {
                 mode: settings.recording.mode,
                 state: recorder,
             },
+            allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
             config_trust: config_trust(&self.root),
         }
     }
@@ -192,6 +227,60 @@ impl Uplink {
         Ok(parse_reply(&answer))
     }
 
+    /// How long to wait after `failures` rounds in a row in which nothing got through: the interval
+    /// doubled each time up to [`LONGEST_WAIT`], plus up to half as much again at random, so the
+    /// sticks of a venue do not all come back in the same second.
+    #[must_use]
+    pub fn wait_after(&self, failures: u32) -> Duration {
+        let interval = self.interval();
+        if failures == 0 {
+            return interval;
+        }
+        let wait = interval
+            .saturating_mul(1 << failures.min(6))
+            .min(LONGEST_WAIT.max(interval));
+        // The standard library's per-process random keys: enough to spread sticks out.
+        let random = RandomState::new().hash_one(failures);
+        let spread = u64::try_from(wait.as_millis() / 2).unwrap_or(u64::MAX);
+        wait.saturating_add(Duration::from_millis(random % spread.saturating_add(1)))
+    }
+
+    /// How many events one `flush` may send, so that one flush per interval stays within
+    /// [`EVENTS_PER_MINUTE`].
+    fn flush_limit(&self) -> usize {
+        let share = self.interval().as_secs().saturating_mul(EVENTS_PER_MINUTE) / 60;
+        usize::try_from(share).map_or(MAX_PER_FLUSH, |share| share.clamp(1, MAX_PER_FLUSH))
+    }
+
+    /// What the Hub's status page says: `Some(false)` when it says the Hub is down. `None` when
+    /// there is no readable answer: the network is down too, or no proxy serves the page. The
+    /// answer is not signed, so it only words a notice and never decides what happens to a report.
+    #[must_use]
+    pub fn hub_up_by_status_page(&self) -> Option<bool> {
+        let url = self.address(STATUS_PATH)?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(SEND_TIMEOUT))
+            .build()
+            .into();
+        let body = agent
+            .get(&url)
+            .call()
+            .ok()?
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER_BYTES)
+            .read_to_vec()
+            .ok()?;
+        let page: serde_json::Value = serde_json::from_slice(&body).ok()?;
+        match page.get("hub")?.as_str()? {
+            "up" => Some(true),
+            "down" => Some(false),
+            _ => None,
+        }
+    }
+
     /// The address events go to, or `None` when the admin set no server.
     #[must_use]
     pub fn events_url(&self) -> Option<String> {
@@ -212,13 +301,16 @@ impl Uplink {
     /// A 409 means the Hub already has that event (its answer was lost earlier), so it counts as
     /// sent. A 400, 413 or 422 means it never will: the event is set aside as `.refused`. An error is returned only when nothing was sent; events not sent stay in the queue.
     ///
-    /// At most `MAX_PER_FLUSH` events go in one call, so a long backlog does not hold up the
+    /// One call sends at most the interval's share of `EVENTS_PER_MINUTE`, and never more than `MAX_PER_FLUSH`, so a long backlog does not hold up the
     /// heartbeats and commands that share the loop; the next round sends the rest.
     pub fn flush(&self, queue: &Queue, url: &str) -> Result<usize, Error> {
         let mut sent = 0;
         let started = Instant::now();
-        for (attempts, (counter, event)) in
-            queue.pending()?.into_iter().take(MAX_PER_FLUSH).enumerate()
+        for (attempts, (counter, event)) in queue
+            .pending()?
+            .into_iter()
+            .take(self.flush_limit())
+            .enumerate()
         {
             // Slow answers must not hold the loop for minutes either. The first request always
             // runs; refusals count as attempts too.

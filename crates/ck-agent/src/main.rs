@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, bluetooth_unblock_needed,
+    Error, Root, Trust, apply_basics, apply_branding, apply_files, bluetooth_unblock_needed,
     finish_bluetooth_unblock, load_for_boot, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
@@ -15,6 +15,7 @@ use clap::{Parser, Subcommand};
 
 mod admin_account;
 mod hub_commands;
+mod offline;
 mod self_test;
 
 /// The settings file is missing, so the image keeps its defaults. The service treats this
@@ -22,6 +23,9 @@ mod self_test;
 const EXIT_NO_SETTINGS: u8 = 3;
 /// Where waiting events are kept, below the root.
 const QUEUE_FOLDER: &str = "var/lib/ck/queue";
+/// Where the contestant's messages window connects; systemd makes the folder on the stick.
+const MESSAGES_SOCKET: &str = "run/ck-messages/socket";
+const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(
@@ -174,6 +178,10 @@ fn apply_config(root: &Root) -> ExitCode {
         tracing::error!("applying the branding failed: {error}");
         failed = true;
     }
+    if let Err(error) = apply_files(root, &loaded) {
+        tracing::error!("placing the files failed: {error}");
+        failed = true;
+    }
     if root.is_real_root() {
         set_running_hostname(&loaded.config.computer_name());
         if loaded.config.settings.block_bluetooth {
@@ -211,7 +219,7 @@ fn record_trust(root: &Root, trust: &Trust) {
     }
 }
 
-/// Gives `ckadmin` the password the admin chose. Without a hash the account is locked, also when an
+/// Gives `admin` the password the admin chose. Without a hash the account is locked, also when an
 /// earlier boot had set a password. A failed `chpasswd`
 /// leaves it locked (nobody can use sudo); a failed lock is logged, and the rest of the settings still apply.
 fn set_admin_password(hash: Option<&str>) {
@@ -545,10 +553,6 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = uplink.claim_enrolment() {
-        tracing::warn!("the stick could not enrol: {error}");
-        return ExitCode::FAILURE;
-    }
     let Some(url) = uplink.url() else {
         tracing::info!("the settings name no server, so nothing is reported");
         return ExitCode::SUCCESS;
@@ -562,7 +566,17 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         }
     };
 
+    if !once {
+        answer_messages(root, &uplink);
+    }
+    if !enrolled(&uplink, once) {
+        return ExitCode::FAILURE;
+    }
+
     let mut failing = false;
+    // Rounds in a row in which neither the heartbeat nor any event got through.
+    let mut stuck = 0_u32;
+    let mut notice = offline::Notice::default();
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let heartbeat = uplink.next_heartbeat(
@@ -579,7 +593,9 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             Ok(_) if heartbeat.seq == 1 => tracing::info!("the first heartbeat was accepted"),
             Err(error) if !failing => {
                 failing = true;
-                tracing::warn!("the heartbeat failed, trying again every interval: {error}");
+                tracing::warn!(
+                    "the heartbeat failed, trying again, less often while it fails: {error}"
+                );
             }
             Ok(_) | Err(_) => {}
         }
@@ -596,10 +612,14 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             );
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }
+        let mut delivered = false;
         if let (Some(queue), Some(events_url)) = (&queue, uplink.events_url()) {
             match uplink.flush(queue, &events_url) {
                 Ok(0) => {}
-                Ok(sent) => tracing::info!(sent, "events delivered to the Hub"),
+                Ok(sent) => {
+                    delivered = true;
+                    tracing::info!(sent, "events delivered to the Hub");
+                }
                 Err(error) => {
                     tracing::warn!("events are waiting, the Hub did not take them: {error}");
                 }
@@ -612,8 +632,69 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
                 ExitCode::FAILURE
             };
         }
-        std::thread::sleep(uplink.interval());
+        // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
+        stuck = if result.is_ok() || delivered {
+            0
+        } else {
+            stuck.saturating_add(1)
+        };
+        // The notice says reports are saved, which is not so without a queue.
+        if queue.is_some() {
+            notice.after_round(
+                stuck,
+                result.as_ref().err(),
+                || uplink.hub_up_by_status_page(),
+                hub_commands::tell_contestant,
+            );
+        }
+        std::thread::sleep(uplink.wait_after(stuck));
     }
+}
+
+/// Claims the stick's enrolment, trying again until the Hub takes it; one try with `once`. Nothing is reported before it,
+/// but a message can already be written: the queue keeps it.
+fn enrolled(uplink: &Uplink, once: bool) -> bool {
+    while let Err(error) = uplink.claim_enrolment() {
+        tracing::warn!("the stick could not enrol: {error}");
+        if once {
+            return false;
+        }
+        std::thread::sleep(ENROLMENT_RETRY);
+    }
+    true
+}
+
+/// The primary group of the `contestant` account, the only group allowed to use the messages socket.
+#[cfg(unix)]
+fn contestant_group(root: &std::path::Path) -> Option<u32> {
+    let passwd = std::fs::read_to_string(root.join("etc/passwd")).ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some("contestant")).then_some(())?;
+        fields.nth(2)?.parse().ok()
+    })
+}
+
+/// Takes the contestant's messages from the window on this computer. Without it the stick still reports.
+fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
+    #[cfg(unix)]
+    {
+        let socket = root.join(MESSAGES_SOCKET);
+        if !socket.parent().is_some_and(std::path::Path::is_dir) {
+            return;
+        }
+        let served = Queue::open(root.join(QUEUE_FOLDER))
+            .map_err(|e| e.to_string())
+            .and_then(|queue| {
+                ck_agent_uplink::serve_messages(&socket, contestant_group(root), uplink.desk(queue))
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(error) = served {
+            tracing::warn!("the messages window cannot be answered: {error}");
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, uplink, MESSAGES_SOCKET);
 }
 
 fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
@@ -646,5 +727,26 @@ fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
             tracing::error!("cannot queue the event: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod contestant_group_tests {
+    use super::contestant_group;
+
+    #[test]
+    fn the_group_comes_from_the_contestant_line_only() {
+        let root = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(root.path().join("etc")).expect("etc");
+        std::fs::write(
+            root.path().join("etc/passwd"),
+            "root:x:0:0:r:/root:/bin/bash
+xcontestant:x:5:6::/h:/bin/sh
+contestant:x:1000:1001::/home/contestant:/bin/bash
+",
+        )
+        .expect("write");
+        assert_eq!(contestant_group(root.path()), Some(1001));
+        assert_eq!(contestant_group(&root.path().join("none")), None);
     }
 }

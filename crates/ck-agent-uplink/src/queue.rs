@@ -18,6 +18,9 @@ use crate::Error;
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
 pub const MAX_PENDING: usize = 10_000;
+/// Places in the queue that network reports and the contestant's messages may not take. Both can be
+/// made at will, and would otherwise leave no room for a login or a submission late in a long outage.
+const KEPT_FOR_EVIDENCE: usize = 2_000;
 /// An event is a few lines of text. A bigger payload is not one.
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 
@@ -39,6 +42,9 @@ struct State {
     boot_id: String,
     last_seq: u64,
     last_hash: String,
+    /// A sequence number was already left out for the reports refused since the last one taken.
+    #[serde(default)]
+    gap: bool,
 }
 
 pub struct Queue {
@@ -71,18 +77,37 @@ impl Queue {
         }
         // Released when `_lock` goes out of scope, also on an early return.
         let _lock = self.lock()?;
-        if self.count_pending()? >= MAX_PENDING {
-            return Err(Error::Queue(format!(
-                "{MAX_PENDING} events are already waiting; the Hub has been unreachable for too long"
-            )));
-        }
+        let room = if matches!(kind, EventKind::Network | EventKind::Message) {
+            MAX_PENDING - KEPT_FOR_EVIDENCE
+        } else {
+            MAX_PENDING
+        };
+        let full = self.count_pending()? >= room;
 
         let mut state = self.state()?;
         if state.boot_id != boot_id {
             boot_id.clone_into(&mut state.boot_id);
             state.last_seq = 0;
+            state.gap = false;
             FIRST_PREV_HASH.clone_into(&mut state.last_hash);
         }
+        if full {
+            // A number is left out, so the Hub sees that a report is missing. Once until the next
+            // one is taken: a caller may try the same report again every few seconds.
+            // Not for network reports: the proxy log's reader keeps a refused one and sends it later.
+            if kind != EventKind::Network && !state.gap {
+                state.last_seq += 1;
+                state.gap = true;
+                if let Err(error) = self.save_state(&state) {
+                    tracing::warn!("the lost report cannot be noted: {error}");
+                }
+            }
+            return Err(Error::Queue(format!(
+                "{room} events are already waiting; the Hub has been unreachable for too long"
+            )));
+        }
+
+        state.gap = false;
         let event = Event {
             stick_id: stick_id.clone(),
             boot_id: boot_id.to_owned(),
@@ -99,10 +124,7 @@ impl Queue {
         // The state first, then the event. A crash between the two leaves a gap in the sequence,
         // which the Hub shows as a warning. The other order would reuse the counter and the
         // sequence for a different event, and one of the two would be lost without a trace.
-        write_atomically(
-            &self.dir.join(STATE_FILE),
-            &serde_json::to_vec(&state).expect("the state always serializes"),
-        )?;
+        self.save_state(&state)?;
         write_atomically(
             &self.dir.join(event_file(state.counter)),
             &serde_json::to_vec(&event).expect("an event always serializes"),
@@ -208,6 +230,13 @@ impl Queue {
                 let _ = fs::remove_file(path);
             }
         }
+    }
+
+    fn save_state(&self, state: &State) -> Result<(), Error> {
+        write_atomically(
+            &self.dir.join(STATE_FILE),
+            &serde_json::to_vec(state).expect("the state always serializes"),
+        )
     }
 
     fn state(&self) -> Result<State, Error> {

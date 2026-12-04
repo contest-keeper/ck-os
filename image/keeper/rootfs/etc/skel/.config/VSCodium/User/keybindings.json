@@ -1,5 +1,6 @@
 [
   { "key": "ctrl+`", "command": "-workbench.action.terminal.toggleTerminal" },
   { "key": "ctrl+shift+`", "command": "-workbench.action.terminal.new" },
-  { "key": "ctrl+shift+c", "command": "-workbench.action.terminal.openNativeConsole" }
+  { "key": "ctrl+shift+c", "command": "-workbench.action.terminal.openNativeConsole" },
+  { "key": "ctrl+f5", "command": "workbench.action.tasks.runTask", "args": "Run current file" }
 ]

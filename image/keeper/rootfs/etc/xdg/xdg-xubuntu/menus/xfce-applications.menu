@@ -1,7 +1,7 @@
 <!DOCTYPE Menu PUBLIC "-//freedesktop//DTD Menu 1.0//EN"
   "http://www.freedesktop.org/standards/menu-spec/1.0/menu.dtd">
 
-<!-- Keeper OS: the application menu lists the four contest programs and nothing else. -->
+<!-- Keeper OS: the application menu lists the three contest programs and nothing else. -->
 <Menu>
     <Name>Xfce</Name>
 
@@ -12,6 +12,5 @@
         <Filename>firefox.desktop</Filename>
         <Filename>codium.desktop</Filename>
         <Filename>codeblocks.desktop</Filename>
-        <Filename>geany.desktop</Filename>
     </Include>
 </Menu>

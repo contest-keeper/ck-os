@@ -31,7 +31,7 @@ find_linux_partition() {
 prepare_payload() {
   local source_directory=$1
   local payload_directory=$2
-  cp -r "$source_directory" "$payload_directory"
+  cp -R "$source_directory" "$payload_directory"
   # Only text files are here at this point; the agent binary is added afterwards.
   find "$payload_directory" -type f -exec sed -i 's/\r$//' {} +
 }
@@ -121,7 +121,7 @@ payload_file_mode() {
     /grub/grub.cfg | /grub/custom.cfg)
       printf '0100600\n'
       ;;
-    /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-welcome | /usr/local/sbin/ck-squid-ca)
+    /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-welcome | /usr/local/bin/ck-recording-indicator | /usr/local/bin/ck-screenshot | /usr/local/sbin/ck-squid-ca)
       printf '0100755\n'
       ;;
     *)
