@@ -110,8 +110,10 @@ The settings live on the stick's `CKCONFIG` partition; their format is in
   Other sites are refused.
 - A stick with a Hub sends: heartbeats (computer name, team, site, uptime, recorder state), Codeforces and
   vJudge logins and submissions (a hash and the size of the source, not the source), the addresses of pages
-  loaded through the proxy without the part after `?` (a token that a site puts in the path itself is sent too), the team name, messages to the organizers and a
-  screenshot when the organizer asks for one.
+  loaded through the proxy, the team name, messages to the organizers and a screenshot when the organizer
+  asks for one. An address is sent without the part after `?`, and with `*` in place of any part of the
+  path that is not plainly a page name or a number, and of everything after parts such as `reset` or
+  `invite`. A secret that reads like ordinary words under another name would still be sent.
 - **The screen is recorded by default** (low quality, kept on the stick). It is uploaded only if the
   organizer chooses so. A recording shows whatever was on the screen.
 - Telling contestants, and having the right to record them, is the organizer's responsibility. The
