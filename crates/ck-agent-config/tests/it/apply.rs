@@ -162,6 +162,19 @@ fn lists_each_site_once_in_lowercase() {
     assert_eq!(sites, [".example.org", ".other.net"]);
 }
 
+/// Squid does not start on a list holding a name and a wildcard covering it, whatever their order,
+/// and with no organiser list saved the settings' list is all it reads.
+#[test]
+fn a_subdomain_listed_before_its_parent_is_left_out() {
+    let sites = r#"["docs.example.org", "example.org"]"#;
+    let (dir, root) = stick(&SETTINGS.replace(r#"["example.org", ".docs.example.org"]"#, sites));
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+
+    let list = read(&dir, "etc/squid/acl_allowed_domains.txt");
+    let sites: Vec<&str> = list.lines().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(sites, [".example.org"]);
+}
+
 #[test]
 fn refuses_team_and_site_that_are_not_one_line() {
     // JSON allows "\n" escapes, so a settings file can carry a line break inside a name.
