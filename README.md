@@ -104,6 +104,7 @@ The settings live on the stick's `CKCONFIG` partition; their format is in
 
 ## Security and privacy
 
+- Contact for privacy, security, legal matters and abuse: [support@contestkeeper.com](mailto:support@contestkeeper.com).
 - The contestant reaches the network only through the stick's proxy, and only the allowed sites.
 - To see logins and submissions, the proxy **opens the HTTPS traffic to the allowed sites** on the stick.
   Other sites are refused.
