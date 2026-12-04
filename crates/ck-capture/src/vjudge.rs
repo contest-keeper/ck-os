@@ -178,12 +178,17 @@ impl Rule for Vjudge {
         if head.method == "POST" && is_vjudge(head) && head.path() == "/user/login" {
             let now = Instant::now();
             self.signing_in = Some(match self.signing_in.take() {
-                // One that was never answered stops counting after the hold.
-                Some(old) if now.saturating_duration_since(old.since) < HOLD => SignIn {
-                    name: None,
-                    open: old.open + 1,
-                    since: now,
-                },
+                // One that was never answered stops counting after the hold, but only once no name is tied to it: its
+                // answer may still come late and must not pass for the answer to this form.
+                Some(old)
+                    if old.name.is_some() || now.saturating_duration_since(old.since) < HOLD =>
+                {
+                    SignIn {
+                        name: None,
+                        open: old.open + 1,
+                        since: now,
+                    }
+                }
                 _ => SignIn {
                     name: sign_in_name(request),
                     open: 1,
@@ -477,6 +482,27 @@ mod tests {
         for status in [400, 200] {
             assert_eq!(rule.on_response(&head, &json_answer(status, "")), []);
         }
+        let _ = rule.on_request(&post);
+        assert_eq!(rule.on_response(&head, &json_answer(200, "")).len(), 1);
+    }
+
+    #[test]
+    fn a_late_answer_never_names_the_next_user_and_a_lost_one_stops_counting() {
+        let mut rule = Vjudge::new();
+        let (mut post, head) = submit("/user/login", "unused");
+        let age = |rule: &mut Vjudge| {
+            let group = rule.signing_in.as_mut().unwrap();
+            group.since = group.since.checked_sub(HOLD).unwrap();
+        };
+        post.body = b"username=ana".to_vec();
+        let _ = rule.on_request(&post);
+        age(&mut rule);
+        post.body = b"username=somebody-else".to_vec();
+        let _ = rule.on_request(&post);
+        // This may be the answer to `ana`'s form.
+        assert_eq!(rule.on_response(&head, &json_answer(200, "")), []);
+        // The other answer never comes: after the hold, a new sign-in counts again.
+        age(&mut rule);
         let _ = rule.on_request(&post);
         assert_eq!(rule.on_response(&head, &json_answer(200, "")).len(), 1);
     }
