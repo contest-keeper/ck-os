@@ -29,6 +29,9 @@ organizer's settings at boot, reports to Keeper Hub and tells it about logins an
 Codeforces and vJudge. A patch can add the agent to an existing Linux contest image instead. It
 targets x86-64 PCs booting from USB.
 
+It is for contest organizers who want contestants to work on a known, locked-down system. It is a work in
+progress: see [Known limits](#known-limits) before relying on it.
+
 <p align="center">
   <img src="docs/images/os-desktop.png" width="720" alt="The Keeper OS desktop at start, with icons for Home, Refresh Connection, Code::Blocks, VSCodium, Messages and Firefox and a welcome window saying that the screen is recorded">
   <br>
@@ -53,17 +56,82 @@ targets x86-64 PCs booting from USB.
 
 ```mermaid
 flowchart LR
-    Forge["Keeper Forge<br/>settings, image, write"] -->|writes the stick| Stick["USB stick<br/>Keeper OS + ck-agent"]
-    Stick -->|signed heartbeats and events| Hub["Keeper Hub"]
-    Judge["Judge<br/>Codeforces, vJudge"] -->|submissions| Hub
-    Forge -->|registers sticks| Hub
+    Forge["Keeper Forge"] -->|writes| Stick["USB stick<br/>Keeper OS + ck-agent"]
+    Forge -->|registers sticks| Hub["Keeper Hub"]
+    Stick -->|signed reports| Hub
+    Hub -->|commands| Stick
+    Stick -->|submissions| Judge["Judge<br/>Codeforces, vJudge"]
+    Judge -->|submission list| Hub
 ```
 
-The Hub matches the judge's submissions to what the sticks report and flags the ones that did not
-come from a contest machine. Watching Kilonova is not built yet. The pieces are
-[Keeper Forge](https://github.com/contest-keeper/ck-forge) (prepares sticks),
-[Keeper Hub](https://github.com/contest-keeper/ck-hub) (the server) and the shared types in
-[ck-protocol](https://github.com/contest-keeper/ck-protocol).
+[Keeper Forge](https://github.com/contest-keeper/ck-forge) prepares the sticks,
+[Keeper OS](https://github.com/contest-keeper/ck-os) runs on them,
+[Keeper Hub](https://github.com/contest-keeper/ck-hub) collects what they report and compares it with
+the judge. They share the code in [ck-protocol](https://github.com/contest-keeper/ck-protocol); the Hub is
+deployed with [ck-infra](https://github.com/contest-keeper/ck-infra).
+
+## Boot, and the Hub going away
+
+```mermaid
+sequenceDiagram
+    participant S as USB stick
+    participant H as Keeper Hub
+    Note over S: Boot: network lock, then the settings
+    S->>H: signed heartbeat
+    H-->>S: commands
+    S->>H: signed events
+    Note over H: Hub cannot be reached
+    S-xH: heartbeat fails
+    Note over S: Events wait on the stick.<br/>It retries less often and<br/>tells the contestant if it lasts.
+    Note over H: Hub is back
+    S->>H: heartbeat
+    S->>H: waiting events, oldest first
+```
+
+The network lock is loaded before the network comes up, and the proxy's list of sites is on the stick, so
+neither depends on the Hub.
+
+## Use
+
+1. Make a stick with [Keeper Forge](https://github.com/contest-keeper/ck-forge): it puts the organizer's
+   settings on the image and writes it.
+2. Start the computer from the USB stick, using the computer's boot menu.
+3. The team gives its name on the first start. The organizer sees the stick in the Hub, if the settings
+   name one.
+
+The settings live on the stick's `CKCONFIG` partition; their format is in
+[ck-protocol](https://github.com/contest-keeper/ck-protocol/blob/develop/docs/ckconfig.md).
+
+## Security and privacy
+
+- The contestant reaches the network only through the stick's proxy, and only the allowed sites.
+- To see logins and submissions, the proxy **opens the HTTPS traffic to the allowed sites** on the stick.
+  Other sites are refused.
+- A stick with a Hub sends: heartbeats (computer name, team, site, uptime, recorder state), Codeforces and
+  vJudge logins and submissions (a hash and the size of the source, not the source), the addresses of pages
+  loaded through the proxy without the part after `?`, the team name, messages to the organizers and a
+  screenshot when the organizer asks for one.
+- **The screen is recorded by default** (low quality, kept on the stick). It is uploaded only if the
+  organizer chooses so. A recording shows whatever was on the screen.
+- Telling contestants, and having the right to record them, is the organizer's responsibility. The
+  [contestant notice](https://github.com/contest-keeper/ck-website/tree/develop/docs/guides) is a draft that
+  has had no legal review.
+- Known threats to the contestant desktop: [docs/contestant-desktop-threats.md](docs/contestant-desktop-threats.md).
+
+## Troubleshooting
+
+| Problem | Check |
+|---|---|
+| The stick does not appear in the Hub | The settings name a Hub with an `https` address, the stick is registered there (Keeper Forge, **Add sticks to Hub**) and the computer has a network. As `admin`: `sudo journalctl -u ck-uplink`. |
+| Allowed sites answer with an error | The proxy refuses to pass them unobserved when capture is down: `systemctl status ck-capture squid`. |
+| The settings were not applied | `sudo journalctl -u ck-config`. A release build of the agent accepts settings only on an image with the public keys that sign them. |
+| `apply-to-image.sh` refuses to run | It changes the image file itself: give it a copy and `--in-place`. |
+
+## Known limits
+
+- Not tested end to end on real contest hardware.
+- Watching Kilonova is not built.
+- Releases can be behind `develop`: parts of what is described here may not be in the latest release yet.
 
 ## What is here
 
@@ -146,7 +214,7 @@ The Python tests cover the patch script (against simulated filesystem tools), th
 and the programs on the desktop; they do not modify a real image. Shell scripts are checked with
 ShellCheck. CI builds images and boots them in QEMU with `tools/qemu-smoke`. Testing a configured
 stick image with `ck-vmtest` is described in [docs/testing.md](docs/testing.md); it needs a large
-image and runs on a developer machine, not in CI. Real contest hardware has not been tested yet.
+image and runs on a developer machine, not in CI.
 
 ## Contributing
 
