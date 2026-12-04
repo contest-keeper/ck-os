@@ -330,6 +330,39 @@ fn a_command_with_an_unknown_action_does_not_drop_the_others() {
     assert_eq!(reply.commands, [known]);
 }
 
+/// Counts the pictures it is asked for. None is ever made, so nothing is uploaded.
+#[derive(Default)]
+struct Camera(Mutex<usize>);
+
+impl Executor for Camera {
+    fn run(&self, _: &Action) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn picture(&self) -> Result<Vec<u8>, String> {
+        *self.0.lock().expect("lock") += 1;
+        Err("no screen".to_owned())
+    }
+}
+
+#[test]
+fn a_replayed_screenshot_does_not_hold_back_the_next_one() {
+    let stick = stick();
+    let camera = Camera::default();
+    let shots = [
+        signed(command("shot-1", Action::Screenshot)),
+        signed(command("shot-2", Action::Screenshot)),
+    ];
+    let uplink = stick.uplink();
+    uplink.process_commands(&stick.queue, &shots, now(), &camera);
+    assert_eq!(*camera.0.lock().expect("lock"), 1, "one picture a reply");
+    // The Hub has not seen the first answer yet and sends both again.
+    uplink.process_commands(&stick.queue, &shots, now(), &camera);
+    assert_eq!(*camera.0.lock().expect("lock"), 2);
+    let last = acks(&stick.queue).pop().expect("an ack");
+    assert_eq!(last.command_id, "shot-2");
+}
+
 /// Takes a moment for every command, as an upload does.
 struct Slow;
 
