@@ -91,6 +91,7 @@ class ImagePublishTests(unittest.TestCase):
         (self.files / f"{NAME}.sha256").write_text(f"{self.sha}  {NAME}\n")
         (self.files / "keeper-os-1.2.3.packages.txt").write_text("package 1\n")
         (self.files / "SOURCE-OFFER.txt").write_text("The written offer\n")
+        (self.files / "keeper-os-1.2.3.THIRD-PARTY-LICENSES.txt").write_text("The notices\n")
         self.write_build_info()
         self.state = self.directory / "storage.json"
         self.state.write_text(json.dumps({"calls": [], "blobs": {}}))
@@ -137,7 +138,8 @@ class ImagePublishTests(unittest.TestCase):
         uploads = [(name, args) for action, name, args in state["calls"] if action == "upload"]
         self.assertEqual([name for name, _ in uploads], [
             f"images/{NAME}", f"images/{NAME}.sha256",
-            "images/keeper-os-1.2.3.packages.txt", "images/keeper-os-1.2.3.SOURCE-OFFER.txt", INDEX,
+            "images/keeper-os-1.2.3.packages.txt", "images/keeper-os-1.2.3.SOURCE-OFFER.txt",
+            "images/keeper-os-1.2.3.THIRD-PARTY-LICENSES.txt", INDEX,
         ])
         self.assertIn("previous-etag", uploads[-1][1])
         images = json.loads(bytes.fromhex(state["blobs"][INDEX]["data"]))["images"]
@@ -185,6 +187,13 @@ class ImagePublishTests(unittest.TestCase):
         module["refuse_test_build"](info, "1.2.3-dev.4.1-debian")
         with self.assertRaises(ValueError):
             module["refuse_test_build"](info, "1.2.3-debian")
+
+    def test_an_image_without_the_agents_licence_notices_is_refused(self):
+        (self.files / "keeper-os-1.2.3.THIRD-PARTY-LICENSES.txt").unlink()
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("THIRD-PARTY-LICENSES", run.stderr)
+        self.assertEqual(self.storage()["calls"], [])
 
     def test_invalid_checksum_stops_before_contacting_storage(self):
         (self.files / NAME).write_bytes(b"a different archive")
