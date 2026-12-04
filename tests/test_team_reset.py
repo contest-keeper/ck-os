@@ -22,6 +22,8 @@ STUBS = {
 }
 for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync"):
     STUBS[name] = LOG
+# Nothing is active unless a test says so (3 is systemctl's "inactive").
+STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || exit 3\n'
 # mv is logged and then really done, so the order of the rename and the syncs can be checked.
 STUBS["mv"] = LOG + 'exec /bin/mv "$@"\n'
 
@@ -76,6 +78,17 @@ class TeamResetTests(unittest.TestCase):
         self.assertTrue(marker.exists(), "the lock was lifted although the old account can still sign in")
         self.assertNotIn("userdel", self.calls_text())
 
+    def test_a_reset_stops_before_any_change_when_the_agent_keeps_running(self):
+        marker = self.root / "run/ck-screen/session"
+        marker.write_text("c2\n")
+        (self.bin / "systemctl").write_text(LOG)  # is-active succeeds: the stop did not work
+        result = self.run_reset()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("still running", result.stderr)
+        self.assertTrue(marker.exists())
+        self.assertNotIn("userdel", self.calls_text())
+        self.assertNotIn("gpasswd", self.calls_text())
+
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"
         linger = self.root / "var/lib/systemd/linger/contestant"
@@ -99,9 +112,10 @@ class TeamResetTests(unittest.TestCase):
         self.assertFalse(person.exists(), "the next team would see the old contestant's name")
         self.assertTrue((self.root / "n").exists())
         calls = self.calls_text()
-        self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("systemctl start ck-uplink.service"),
+        self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("userdel"),
                         "the agent kept writing the history while it was removed")
-        calls = self.calls_text()
+        self.assertLess(calls.index("useradd"), calls.index("systemctl start ck-uplink.service"),
+                        "the agent started without the contestant group, so its messages socket is root only")
         self.assertIn("ipcrm -m 7", calls)
         self.assertNotIn("ipcrm -m 8", calls, "another account's shared memory was removed")
 
