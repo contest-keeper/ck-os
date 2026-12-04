@@ -109,7 +109,7 @@ fn without_secrets(path: &str) -> String {
             let lower = segment.to_ascii_lowercase();
             hide_rest = TOKEN_FOLLOWS.iter().any(|word| lower.contains(word))
                 || lower
-                    .split(['-', '_', '.'])
+                    .split(['-', '_', '.', '+'])
                     .any(|word| TOKEN_FOLLOWS_WORDS.contains(&word));
             if plain(segment) { segment } else { "*" }
         })
@@ -450,6 +450,7 @@ mod tests {
             ("/password_reset/correcthorse", "/password_reset/*"),
             ("/enter/verify/123456", "/enter/verify/*"),
             ("/api/key/abcd", "/api/key/*"),
+            ("/api/key+download/123456", "/api/key+download/*"),
             ("/d/1a2B3c4D5e6F", "/d/*"),
             ("/u/9f86d081884c7d659a2feaa0c55ad015", "/u/*"),
             ("/f/550e8400-e29b-41d4-a716-446655440000", "/f/*"),
