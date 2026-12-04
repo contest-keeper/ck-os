@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.2](https://github.com/contest-keeper/ck-os/compare/v0.2.1...v0.2.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* build the unix-only config tests only on unix ([#205](https://github.com/contest-keeper/ck-os/issues/205)) ([782d9b9](https://github.com/contest-keeper/ck-os/commit/782d9b97335efbf80ea243019df94e2473b76be2))
+* honour a recorder stop during the start delay ([#207](https://github.com/contest-keeper/ck-os/issues/207)) ([b842173](https://github.com/contest-keeper/ck-os/commit/b8421733fe164fa61e55631a116f7e3c8f782288))
+* start nothing when another file became active while saving ([#209](https://github.com/contest-keeper/ck-os/issues/209)) ([9785720](https://github.com/contest-keeper/ck-os/commit/978572004aebd0eab1a4fdf4b7df8608fa81954e))
+
 ## [0.2.1](https://github.com/contest-keeper/ck-os/compare/v0.2.0...v0.2.1) (2026-12-04)
 
 
