@@ -127,6 +127,39 @@ fn applied(root: &Path) -> Applied {
         )),
         wifi_ssid: wifi_ssid(root),
         wifi_profile_private: wifi_profile_private(root),
+        netlock_enforcing: netlock_enforcing(root),
+    }
+}
+
+/// Asks the kernel for the lock's rules. A unit that says "active" only says the loader ran: a later
+/// `flush ruleset` would leave it active with no rules. Only on the real machine, never in a scratch root.
+fn netlock_enforcing(root: &Path) -> Option<bool> {
+    if root != Path::new("/") {
+        return None;
+    }
+    let output = Command::new("nft")
+        .args(["list", "table", "inet", "ck_netlock"])
+        .output()
+        .ok()?;
+    // A missing table is an answer too: the lock is not there.
+    Some(output.status.success() && lock_drops_by_default(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether the listed table drops by default in the input chain and in the output chain (each one, not two
+/// anywhere), and the output chain lets the network slice out.
+fn lock_drops_by_default(listing: &str) -> bool {
+    let chain = |name: &str| {
+        let start = listing.find(&format!("chain {name} {{"))?;
+        let rest = &listing[start + 1..];
+        Some(&rest[..rest.find("chain ").unwrap_or(rest.len())])
+    };
+    match (chain("output"), chain("input")) {
+        (Some(output), Some(input)) => {
+            output.contains("policy drop;")
+                && output.contains("cknet.slice")
+                && input.contains("policy drop;")
+        }
+        _ => false,
     }
 }
 
@@ -326,6 +359,36 @@ mod tests {
         assert!(!oem_string_present(dir.path(), "ck-observe=1"));
         assert!(oem_string_present(dir.path(), "ck-observe=10"));
         assert!(oem_string_present(dir.path(), "other"));
+    }
+
+    #[test]
+    fn a_lock_that_does_not_drop_both_ways_is_not_enforcing() {
+        let both = "chain output { type filter hook output priority filter; policy drop;
+ socket cgroupv2 level 1 \"cknet.slice\" accept }
+chain input { type filter hook input priority filter; policy drop; }";
+        assert!(lock_drops_by_default(both));
+        assert!(!lock_drops_by_default(
+            &both.replace("policy drop;", "policy accept;")
+        ));
+        assert!(!lock_drops_by_default(&both.replace(
+            "input priority filter; policy drop;",
+            "input priority filter;"
+        )));
+        assert!(!lock_drops_by_default(
+            &both.replace("cknet.slice", "other.slice")
+        ));
+        // Two drops that are both in the input chain do not make the output chain drop.
+        let output_accepts = both
+            .replace(
+                "output priority filter; policy drop;",
+                "output priority filter; policy accept;",
+            )
+            .replace(
+                "input priority filter; policy drop;",
+                "input priority filter; policy drop; policy drop;",
+            );
+        assert!(!lock_drops_by_default(&output_accepts));
+        assert!(!lock_drops_by_default(""));
     }
 
     #[test]
