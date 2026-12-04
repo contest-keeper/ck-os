@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -170,6 +171,20 @@ class ImagePublishTests(unittest.TestCase):
         self.assertIn("images/keeper-os-1.2.0-debian.img.zst", state["blobs"])
         actions = [(action, name) for action, name, _ in state["calls"] if action in ("upload", "delete")]
         self.assertLess(actions.index(("upload", INDEX)), actions.index(("delete", "images/keeper-os-1.2.0.img.zst")))
+
+    def test_a_release_with_the_develop_hubs_key_is_refused(self):
+        self.write_build_info(config_public_keys="develop")
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("'develop'", run.stderr)
+        self.assertEqual(self.storage()["calls"], [])
+
+    def test_a_development_version_may_carry_the_develop_hubs_key(self):
+        module = runpy.run_path(str(PUBLISH))
+        info = {"debug_login": "0", "serial_console": "0", "config_public_keys": "develop"}
+        module["refuse_test_build"](info, "1.2.3-dev.4.1-debian")
+        with self.assertRaises(ValueError):
+            module["refuse_test_build"](info, "1.2.3-debian")
 
     def test_invalid_checksum_stops_before_contacting_storage(self):
         (self.files / NAME).write_bytes(b"a different archive")
