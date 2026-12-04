@@ -71,12 +71,12 @@ set_state() {
 # Claims "recording" only once the encoder has stayed up, so one that keeps failing at once never shows as recording.
 claim_recording() {
   (sleep "$PROVE_S" && set_state recording) >/dev/null 2>&1 &
-  claim=$!
 }
 
 drop_claim() {
-  kill "$claim" 2>/dev/null
-  wait "$claim" 2>/dev/null
+  # By job, not by process id: bash signals nothing once the job has ended, even if its id was given out again.
+  kill %% 2>/dev/null
+  wait 2>/dev/null
 }
 
 encoder_failed() {
