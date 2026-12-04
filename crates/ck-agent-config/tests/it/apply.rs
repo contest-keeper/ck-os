@@ -487,3 +487,14 @@ fn a_site_list_the_image_never_had_is_removed_again_with_the_setting() {
     apply_basics(&root, &load(&root).expect("valid settings")).expect("apply again");
     assert!(!list.exists());
 }
+
+#[test]
+fn recording_never_starts_before_the_privacy_notice_can_be_on_screen() {
+    let (dir, root) = stick(&SETTINGS.replace("\"start_delay_s\": 30", "\"start_delay_s\": 0"));
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    let recording = read(&dir, "etc/ck/recording.conf");
+    assert!(
+        recording.lines().any(|l| l == "START_DELAY=30"),
+        "{recording}"
+    );
+}
