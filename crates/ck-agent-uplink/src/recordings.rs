@@ -21,6 +21,8 @@ const CHUNK_LIMIT: u32 = 4 * 1024 * 1024;
 const FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 const CHUNKS_PER_PASS: usize = 8;
 const FILES_PER_PASS: usize = 8;
+/// A refused file is hashed and asked about again only after this long.
+const REFUSED_WAIT: Duration = Duration::from_secs(3600);
 const BYTES_PER_SECOND: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// A chunk is up to 4 MiB; a slow venue link needs longer than the small requests do.
@@ -128,9 +130,14 @@ impl Uplink {
         let mut chunks = CHUNKS_PER_PASS;
         let mut sent = 0;
         let mut refused = None;
+        let mut refusals = 0;
         for path in closed_files(&pending)? {
-            if sent == FILES_PER_PASS || chunks == 0 {
+            if sent + refusals == FILES_PER_PASS || chunks == 0 {
                 break;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
+                continue;
             }
             // A file that cannot be read must not stop the ones after it.
             let opened = File::open(&path).and_then(|file| Ok((file.metadata()?.len(), file)));
@@ -174,6 +181,10 @@ impl Uplink {
                 Err(error @ RecordingError::Rejected(400 | 409)) => {
                     tracing::warn!("the Hub refuses a recording, going on with the next: {error}");
                     refused = Some(error);
+                    refusals += 1;
+                    if let Err(error) = File::create(&marker) {
+                        tracing::warn!("the refusal cannot be noted: {error}");
+                    }
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -183,6 +194,7 @@ impl Uplink {
             fs::create_dir_all(&uploaded)?;
             let destination = free_name(&uploaded, name)?;
             fs::rename(path.as_path(), destination)?;
+            let _ = fs::remove_file(marker);
             sent += 1;
         }
         match refused {
@@ -212,6 +224,18 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
         }
     }
     unreachable!("a free number is always found")
+}
+
+/// An empty hidden file beside a refused recording; its age says when to ask again.
+fn refusal_marker(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.refused"))
+}
+
+fn refused_lately(marker: &Path) -> bool {
+    fs::metadata(marker)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REFUSED_WAIT))
 }
 
 fn upload_due(mode: UploadMode, end: Option<LocalDateTime>) -> bool {
@@ -308,6 +332,7 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
                 .duration_since(modified)
                 .is_ok_and(|age| age >= maximum_age)
             {
+                let _ = fs::remove_file(refusal_marker(&path));
                 match fs::remove_file(&path) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                     _ => {}

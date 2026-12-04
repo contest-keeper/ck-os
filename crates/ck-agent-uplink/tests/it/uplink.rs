@@ -335,6 +335,14 @@ fn a_recording_the_hub_refuses_does_not_stop_the_ones_after_it() {
     );
     assert!(pending.join("screen-1.mkv").exists());
     assert!(!pending.join("screen-2.mkv").exists());
+    // The next pass leaves the refused file alone: the fake Hub has no answer left for it.
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("nothing asked"),
+        0
+    );
 }
 
 #[test]
