@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.4](https://github.com/contest-keeper/ck-os/compare/v0.2.3...v0.2.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* keep the agent stopped through a team reset and start it after the new account ([#206](https://github.com/contest-keeper/ck-os/issues/206)) ([9905d7e](https://github.com/contest-keeper/ck-os/commit/9905d7ed3de433b0a89e5a113c8c3bd0580246d8))
+
 ## [0.2.3](https://github.com/contest-keeper/ck-os/compare/v0.2.2...v0.2.3) (2026-12-04)
 
 
