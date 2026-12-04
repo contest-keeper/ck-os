@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import tempfile
 import unittest
 
 
@@ -46,6 +47,15 @@ class SelectableAppsTests(unittest.TestCase):
     def test_missing_local_deb_is_refused(self):
         result = build_image("--local-deb", "/no/such.deb")
         self.assertEqual(result.returncode, 2)
+
+    def test_a_key_list_with_a_mistyped_key_is_refused_before_building(self):
+        with tempfile.TemporaryDirectory() as folder:
+            keys = Path(folder) / "keys"
+            # A key with its last two characters lost.
+            keys.write_text("# the Hub's key\nM3LaJ74+WpLv4I4k3vN1OP0nTL9UsTyhf7fFk88zs\n")
+            result = build_image("--config-public-keys", str(keys))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a public key", result.stderr)
 
 
 if __name__ == "__main__":

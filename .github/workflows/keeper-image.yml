@@ -73,7 +73,7 @@ jobs:
         run: |
           cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
           file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
-      - name: Check the agent's third-party licences
+      - name: Write the agent's third-party licences
         run: |
           notices="$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt"
           cargo about generate --locked --manifest-path crates/ck-agent/Cargo.toml about.hbs -o "$notices"
@@ -103,6 +103,7 @@ jobs:
           # shellcheck disable=SC2086 # SMOKE_COMPRESS is empty or one flag
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
             --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys tools/ci-test-config-keys --serial-console $SMOKE_COMPRESS --profile "${{ matrix.profile }}"
       - name: Boot UEFI, Secure Boot and BIOS in QEMU
         run: sudo tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" all 360
@@ -112,7 +113,13 @@ jobs:
         if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true' || inputs.tag != ''
         env:
           CK_CONFIG_PUBLIC_KEYS: ${{ vars.CK_CONFIG_PUBLIC_KEYS }}
+          PUBLISH_ENABLED: ${{ vars.CK_IMAGE_PUBLISH_ENABLED }}
         run: |
+          # A release that built but did not publish would look done while organizers get nothing.
+          if [[ -n "$RELEASE_TAG" && "$PUBLISH_ENABLED" != true ]]; then
+            echo "::error::CK_IMAGE_PUBLISH_ENABLED is not true in the production environment"
+            exit 1
+          fi
           printf '%s\n' "$CK_CONFIG_PUBLIC_KEYS" >"$RUNNER_TEMP/config-public-keys"
           if ! grep -qvE '^[[:space:]]*(#|$)' "$RUNNER_TEMP/config-public-keys"; then
             echo "::error::CK_CONFIG_PUBLIC_KEYS is empty: a published image must carry the Hub's settings keys"
@@ -122,8 +129,16 @@ jobs:
             echo "::error::CK_CONFIG_PUBLIC_KEYS holds the CI test key"
             exit 1
           fi
+          # The develop value can be pasted by mistake, or fill in for a variable the production environment lacks.
+          if [[ -n "$RELEASE_TAG" ]] &&
+            sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$RUNNER_TEMP/config-public-keys" |
+              grep -xF -f <(grep -vE '^[[:space:]]*(#|$)' tools/develop-config-keys) >/dev/null; then
+            echo "::error::CK_CONFIG_PUBLIC_KEYS holds the develop Hub's key: a release needs the production key"
+            exit 1
+          fi
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
             --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}"
       # The cache is saved by the runner user, which cannot read apt's root-only download folders.
       - name: Make the download cache readable for saving
