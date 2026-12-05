@@ -1,0 +1,3 @@
+# Sourced by /etc/X11/Xsession after the user's own files: IceWM reads the system configuration only, so a keys,
+# menu or startup file written in the home folder changes nothing.
+export ICEWM_PRIVCFG=/etc/X11/icewm

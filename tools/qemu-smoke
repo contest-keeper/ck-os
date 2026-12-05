@@ -192,6 +192,7 @@ run_checks() {
   # Compute marker suffixes so the echoed commands cannot match the markers they are meant to print.
   # shellcheck disable=SC2016
   local -a cmds=(
+    'S=xfce4-session; command -v icewm-session >/dev/null && S=icewm-session'
     'echo CK1_$(systemctl is-active ck-netlock squid ck-capture ck-squid-ca | tr -s "\n" "_")'
     'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_table'
     'findmnt -nr -M /ck-config -o FSTYPE,VFS-OPTIONS | grep -qE "^vfat (.*,)?ro(,|$)" && echo CK39_ckconfig_$((2+3))'
@@ -211,9 +212,9 @@ run_checks() {
     'systemctl start ck-capture; sleep 2'
     "echo CK7_\$(seq 40 | xargs -P 20 -I{} curl $proxy -w '%{http_code}\n' https://example.com/ | sort | uniq -c | tr -s ' \n' '_')"
     "curl $proxy -w 'CK6_%{http_code}\n' https://example.com/"
-    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x xfce4-session | wc -l)_session'
-    'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
-    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
+    'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
+    'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
     'dpkg -s udisks2 >/dev/null 2>&1 && u=installed || u=absent; test -f /etc/polkit-1/rules.d/55-ck-udisks.rules && r=rule || r=norule; echo CK47_udisks_${u}_$r'
     'echo CK48_thunderbolt_$(modprobe -n -v thunderbolt 2>&1 | grep -c "/bin/false")'
     'echo CK49_homes_$(stat -c %a /home/contestant /home/admin | tr -s "
@@ -249,15 +250,15 @@ run_checks() {
     'runuser -u contestant -- systemctl start ck-refresh-connection.service >/dev/null 2>&1; echo CK32_refreshunit_$?'
     'runuser -u contestant -- systemctl --no-ask-password restart squid.service >/dev/null 2>&1; echo CK33_squidrestart_$?'
     'runuser -u contestant -- ck-refresh-connection --no-gui; echo CK34_refresh_$?'
-    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
     ${CK_SMOKE_EXTRA:+"$CK_SMOKE_EXTRA"}
     'echo CK18_java_store_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -ci ck-squid-ca)'
     'journalctl -u ck-squid-ca -u squid -u ck-capture --no-pager | grep -v "squid\[" | tail -12'
     'ls -l /etc/resolv.conf; cat /run/systemd/resolve/resolv.conf; nmcli -t device; ip -br addr; systemctl is-active NetworkManager systemd-resolved'
     'runuser -u ckreset -- sleep 40 & sleep 1; pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u ckreset -o -x sleep) >/dev/null 2>&1; echo CK35_resetlogin_$?'
-    'pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK36_contestantreset_$?'
+    'pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK36_contestantreset_$?'
     'uid0=$(id -u contestant); touch /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant; systemctl start ck-team-reset.service; echo CK37_reset_$?'
-    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK38_after_$(ls /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant 2>/dev/null | wc -l)_junk_launchers_$(ls /home/contestant/Desktop | wc -l)_session_$(pgrep -u contestant -c -x xfce4-session)_uid_$([ "$(id -u contestant)" = "$uid0" ] && echo same)'
+    'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK38_after_$(ls /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant 2>/dev/null | wc -l)_junk_launchers_$(ls /home/contestant/Desktop | wc -l)_session_$(pgrep -u contestant -c -x $S)_uid_$([ "$(id -u contestant)" = "$uid0" ] && echo same)'
     'echo CK93_reset_nopassword_$(id -nG contestant | grep -cw nopasswdlogin)'
     'echo CK55_ca_$(openssl x509 -checkend 6048000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)_$(openssl x509 -checkend 4320000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)'
     'for i in $(seq 90); do [ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && break; sleep 2; done; echo CK58_renew_timer_$(systemctl is-enabled ck-squid-ca-renew.timer)_ran_$([ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && echo 1 || echo 0)'
@@ -267,6 +268,26 @@ run_checks() {
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
     'echo CK_$((1+1))_DONE'
   )
+  # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
+  local icewm=0
+  if [[ $(basename "$image") == *debian-light* ]]; then
+    icewm=1
+    local -a light=()
+    # The guest shell expands these, not this one.
+    # shellcheck disable=SC2016
+    for cmd in "${cmds[@]}"; do
+      case $cmd in
+        *CK10_*) light+=('test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -qx TaskBarShowTray=1 /etc/X11/icewm/preferences && echo CK10_network_menu_ok') ;;
+        *CK28_*) light+=('echo CK28_shortcuts_terminal_$(cat /etc/X11/icewm/keys /etc/X11/icewm/menu /etc/X11/icewm/toolbar | grep -v "^#" | grep -ciE "term|address")_privcfg_$(grep -zcx ICEWM_PRIVCFG=/etc/X11/icewm /proc/$(pgrep -u contestant -o -x icewm)/environ)') ;;
+        *CK29_*) light+=('echo CK29_lock_$(grep -cE "^(ShowRun|ShowAddressBar|EnableAddressBar|ShowSettingsMenu|ShowProgramsMenu)=0$" /etc/X11/icewm/preferences)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)') ;;
+        *CK31_*) light+=('echo CK31_menu_$(grep -c "^prog " /etc/X11/icewm/menu)_panel_$(pgrep -u contestant -c -x icewm)_icons_$(ls /home/contestant/.idesktop/*.lnk | wc -l)_idesk_$(pgrep -u contestant -c -x idesk)') ;;
+        *CK60_*) light+=('echo CK96_notice_$(pgrep -u contestant -fc "title=Privacy notice")_badge_$(pgrep -u contestant -fc "bin/python3 /usr/local/bin/ck-recording-badge")_network_$(pgrep -u contestant -c -x nm-applet)'
+          'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus notify-send ck-smoke; echo CK97_notify_$?_daemon_$(pgrep -u contestant -c -x dunst)') ;;
+        *) light+=("$cmd") ;;
+      esac
+    done
+    cmds=("${light[@]}")
+  fi
   for cmd in "${cmds[@]}"; do printf '%s%s' "$cmd" "$cr" >&3; done
   wait_for 'CK_2_DONE' 600 || {
     echo "FAIL [checks]: the guest did not finish the checks" >&2
@@ -343,13 +364,21 @@ run_checks() {
   expect 'CK25_offer_5' 'SOURCE-OFFER.txt is in /usr/share/doc/keeper-os'
   expect 'CK26_networkd_masked_inactive_nm_active' 'systemd-networkd is masked and NetworkManager is the one network manager'
   expect 'CK27_terms_0_xterm_1' 'no terminal program except xterm (kept for the IDEs'"'"' Run)'
-  expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
-  expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
   expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
   expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (three programs, Messages and Refresh Connection)'
-  expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
-  expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
+  if [[ $icewm -eq 1 ]]; then
+    expect 'CK28_shortcuts_terminal_0_privcfg_1' 'IceWM reads only the system configuration, which has no terminal or address shortcut'
+    expect 'CK29_lock_5_vt_1' 'the IceWM run box, address bar, settings and program menus and the text consoles are off'
+    expect 'CK31_menu_7_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu lists the seven Keeper entries and the desktop shows five icons'
+    expect 'CK96_notice_1_badge_1_network_1' 'the privacy notice is on screen, the recording notice runs and the network menu is in the tray'
+    expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
+  else
+    expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
+    expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
+    expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
+    expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
+  fi
   expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
   expect 'CK33_squidrestart_1' 'the contestant still cannot restart Squid itself'
   expect 'CK34_refresh_0' 'Refresh Connection restarts Squid and every allowed site answers through it'

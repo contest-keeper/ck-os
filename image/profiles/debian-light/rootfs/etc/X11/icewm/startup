@@ -1,0 +1,9 @@
+#!/bin/sh
+# Run by icewm-session once the window manager is up. IceWM does not run XDG autostart itself.
+# The recording notice in the corner comes back if it ever stops: a recording must not go unmarked.
+while :; do /usr/local/bin/ck-recording-badge; sleep 2; done &
+idesk &
+volumeicon &
+# Only the system's own entries (welcome and privacy notice, messages, wallpaper, reset screen, network menu):
+# a file in the contestant's home cannot switch one of them off.
+exec dex --autostart --environment IceWM --search-paths /etc/xdg/autostart

@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Experimental light image: the Debian profile with IceWM in place of the Xfce desktop. For tools/build-image.
+# The image builder consumes the variables assigned by this sourced file.
+# shellcheck disable=SC2034
+
+# shellcheck source=../debian/profile.sh
+# shellcheck source-path=SCRIPTDIR
+source "$(dirname "${BASH_SOURCE[0]}")/../debian/profile.sh"
+
+configure_debian_light_profile() {
+  configure_debian_profile
+  # IceWM draws the taskbar and menu; idesk the desktop icons (it has no file manager or "create launcher" menu);
+  # dex runs the autostart entries and dunst shows notifications, which a bare window manager does neither of.
+  DESKTOP_PACKAGES=icewm,icewm-common,idesk,dex,dunst,volumeicon-alsa,alsa-utils,x11-xkb-utils,adwaita-icon-theme
+  DESKTOP_PACKAGES+=,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
+  PANEL_PACKAGES=
+  SESSION_PACKAGE=icewm
+}
+
+# finish_debian_light ROOT: what the payload copy cannot express.
+finish_debian_light() {
+  local root=$1 lnk icon
+  chmod 0755 "$root/etc/X11/icewm/startup" "$root/usr/local/bin/ck-recording-badge" "$root/usr/local/bin/ck-power"
+  ln -sfn /usr/lib/firefox/browser/chrome/icons/default/default48.png "$root/usr/share/pixmaps/ck-firefox.png"
+  # A guard: idesk shows nothing for a missing picture, so the contestant would not find the program.
+  for lnk in "$root"/etc/skel/.idesktop/*.lnk; do
+    icon=$(sed -n 's/^ *Icon: //p' "$lnk")
+    chroot "$root" test -s "$icon" || {
+      echo "ERROR: the desktop icon $icon of ${lnk##*/} is missing" >&2
+      return 1
+    }
+  done
+}
+
+# add_light_unlock_icon ROOT: the admin's way back after a Hub lock, as on the Xfce desktops.
+add_light_unlock_icon() {
+  cat >"$1/home/admin/.idesktop/unlock.lnk" <<'EOF'
+table Icon
+  Caption: Unlock contestant screen
+  Command: xterm -T "Unlock Contestant Screen" -hold -e sudo systemctl start ck-screen@unlock.service
+  Icon: /usr/share/icons/hicolor/scalable/apps/ck-messages.svg
+  Width: 48
+  Height: 48
+  X: 160
+  Y: 30
+end
+EOF
+  chroot "$1" chown admin:admin /home/admin/.idesktop/unlock.lnk
+}
+
+# add_light_menu_item ROOT DESKTOP_FILE MENU: a start menu entry for an app the admin added to the image.
+add_light_menu_item() {
+  local file=$1/usr/share/applications/$2 name command
+  if grep -qE '^(NoDisplay|Terminal)=true' "$file"; then return 0; fi
+  name=$(sed -n 's/^Name=//p' "$file" | head -1 | tr -d '"')
+  command=$(sed -n 's/^Exec=//p' "$file" | head -1 | sed 's/ *%[a-zA-Z]//g')
+  printf 'prog "%s" - %s\n' "$name" "$command" >>"$3"
+}

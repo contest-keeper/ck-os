@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|debian-light|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -72,9 +72,9 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;; # what cargo-about wrote for the crates inside ck-agent; tools/publish-image requires it
     --profile)
-      PROFILE=${2:?--profile requires ubuntu, debian or mint}
+      PROFILE=${2:?--profile requires ubuntu, debian, debian-light or mint}
       case $PROFILE in
-        ubuntu | debian | mint) ;;
+        ubuntu | debian | debian-light | mint) ;;
         *)
           echo "unknown image profile: $PROFILE" >&2
           exit 2
@@ -130,6 +130,9 @@ MIRROR=${CK_MIRROR:-https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT}
 # chips (Intel, Realtek, Broadcom, Mediatek) have no driver blob and no network card shows up.
 KERNEL_PACKAGES=linux-image-generic,linux-firmware
 DESKTOP_PACKAGES=xubuntu-core
+# What the desktop needs besides its own metapackage, and the process that must be installed for the image to have one.
+PANEL_PACKAGES=xfce4-genmon-plugin
+SESSION_PACKAGE=xfce4-session
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
 APT_SOURCES=(
@@ -147,6 +150,15 @@ if [[ $PROFILE == debian ]]; then
   source "$REPO/image/profiles/debian/profile.sh"
   configure_debian_profile
   VERSION=$VERSION-debian
+  SOURCE_OFFER=$REPO/image/profiles/debian/SOURCE-OFFER.txt.in
+  UBUNTU_RELEASE_FIELD=
+  PURGE_UBUNTU_BRANDING=0
+elif [[ $PROFILE == debian-light ]]; then
+  # shellcheck source=../image/profiles/debian-light/profile.sh
+  # shellcheck source-path=SCRIPTDIR
+  source "$REPO/image/profiles/debian-light/profile.sh"
+  configure_debian_light_profile
+  VERSION=$VERSION-debian-light
   SOURCE_OFFER=$REPO/image/profiles/debian/SOURCE-OFFER.txt.in
   UBUNTU_RELEASE_FIELD=
   PURGE_UBUNTU_BRANDING=0
@@ -394,7 +406,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
@@ -431,6 +443,10 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+if [[ $PROFILE == debian-light ]]; then
+  install_payload "$REPO/image/profiles/debian-light/rootfs" light
+  finish_debian_light "$MNT"
+fi
 # The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
 # deny rules would not be there to deny.
 # dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
@@ -456,17 +472,22 @@ install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
+if [[ $PROFILE == debian-light ]]; then MENU=$MNT/etc/X11/icewm/menu; fi
 MENU_PACKAGES=${EXTRA_PACKAGES//,/ }
 for deb in "${LOCAL_DEBS[@]}"; do MENU_PACKAGES+=" $(dpkg-deb -f "$deb" Package)"; done
 for package in $MENU_PACKAGES; do
   for desktop in $(chroot "$MNT" dpkg -L "$package" 2>/dev/null | sed -n 's#^/usr/share/applications/\(.*\.desktop\)$#\1#p'); do
-    sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    if [[ $PROFILE == debian-light ]]; then
+      add_light_menu_item "$MNT" "$desktop" "$MENU"
+    else
+      sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    fi
   done
 done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
 # directory that the xubuntu session adds in front. The restricted menu and shortcut files must therefore sit in
 # /etc/xdg itself, on every profile (CK60 compares them).
-cp -a "$MNT/etc/xdg/xdg-xubuntu/." "$MNT/etc/xdg/"
+if [[ $SESSION_PACKAGE == xfce4-session ]]; then cp -a "$MNT/etc/xdg/xdg-xubuntu/." "$MNT/etc/xdg/"; fi
 printf 'keeper-os %s\n' "$VERSION" >"$MNT/etc/ck/image-version"
 # Forge reads this from the raw image before offering first-boot enrolment.
 if [[ -r $AGENT ]] && grep -aFq 'Supports Keeper OS enrolment schema 3.' "$AGENT"; then
@@ -483,13 +504,15 @@ if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   fi
   install -m 0644 "$CONFIG_PUBLIC_KEYS" "$MNT/etc/ck/config-public-keys"
 fi
-# xfconf merges a settings channel from every config directory, so the stock shortcut file that xfce4-settings
-# keeps in /etc/xdg/xfce4 (it has a Ctrl+Alt+T terminal shortcut) must be replaced by the locked one as well.
-install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" \
-  "$MNT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
-# The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
-python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
-python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+if [[ $SESSION_PACKAGE == xfce4-session ]]; then
+  # xfconf merges a settings channel from every config directory, so the stock shortcut file that xfce4-settings
+  # keeps in /etc/xdg/xfce4 (it has a Ctrl+Alt+T terminal shortcut) must be replaced by the locked one as well.
+  install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" \
+    "$MNT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
+  # The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
+  python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+  python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+fi
 python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT"
 chroot "$MNT" chown proxy:proxy /etc/squid/acl_allowed_domains.txt
 # Masked services are linked to /dev/null; removed files are deleted.
@@ -608,7 +631,7 @@ chroot "$MNT" groupadd admin
 chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo admin
 # The reset login : no password, listed on the login screen, its session only starts
 # the reset (ck-reset-screen and polkit rule 52-ck-reset.rules). lightdm lets members of nopasswdlogin in without one, but ck-screen pam only lets ckreset in after the organizer ran ck-reset-allow.
-if [[ $PROFILE == debian ]]; then
+if [[ $PROFILE == debian || $PROFILE == debian-light ]]; then
   configure_debian_lightdm "$MNT"
 fi
 grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
@@ -637,6 +660,7 @@ for pam_service in lightdm lightdm-autologin; do
 done
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
   /home/admin/Desktop/ck-unlock-screen.desktop
+if [[ $PROFILE == debian-light ]]; then add_light_unlock_icon "$MNT"; fi
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then
   chroot "$MNT" passwd -d root
@@ -792,7 +816,7 @@ if grep -qE '^(xubuntu-core|xubuntu-desktop-minimal|xubuntu-artwork|xubuntu-wall
 fi
 if grep -qE '^(gnome-terminal|xfce4-terminal) ' "$OUT/keeper-os-$VERSION.packages.txt" ||
   ! grep -q '^xterm ' "$OUT/keeper-os-$VERSION.packages.txt" ||
-  ! grep -q '^xfce4-session ' "$OUT/keeper-os-$VERSION.packages.txt" || ! grep -q '^lightdm ' "$OUT/keeper-os-$VERSION.packages.txt"; then
+  ! grep -q "^$SESSION_PACKAGE " "$OUT/keeper-os-$VERSION.packages.txt" || ! grep -q '^lightdm ' "$OUT/keeper-os-$VERSION.packages.txt"; then
   echo "ERROR: desktop lockdown: a terminal program is installed besides xterm, or the desktop itself is gone" >&2
   exit 1
 fi
