@@ -15,6 +15,7 @@ mod network;
 mod observe;
 mod server;
 mod vjudge;
+mod vjudge_pages;
 
 pub use codeforces::Codeforces;
 pub use http::{Head, parse_request_head, parse_response_head};
@@ -23,6 +24,7 @@ pub use network::parse_line as parse_network_line;
 pub use observe::Observer;
 pub use server::serve;
 pub use vjudge::Vjudge;
+pub use vjudge_pages::vjudge_outside;
 
 /// A request the proxy saw, reduced to what the rules need. The body is only its first part.
 pub struct Request {

@@ -7,6 +7,8 @@
 //! involved. A sign-in (`POST /user/login`, a 2xx when taken) names the user before any submit.
 //! Only public facts leave this module: no password, cookie, access code or source code.
 
+use std::io::Write;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ck_crypto::sha256_hex;
@@ -53,12 +55,36 @@ pub struct Vjudge {
     signing_in: Option<SignIn>,
     pending: Vec<Pending>,
     awaiting: Vec<Awaiting>,
+    /// Where the run ids of this stick's submits are kept, one a line.
+    runs: Option<PathBuf>,
 }
 
 impl Vjudge {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps the run id of every taken submit in `file`, so opening one's own run is not taken for
+    /// opening somebody else's, also after a restart.
+    #[must_use]
+    pub fn keeping_runs_in(mut self, file: PathBuf) -> Self {
+        self.runs = Some(file);
+        self
+    }
+
+    fn keep_run(&self, run_id: u64) {
+        let Some(file) = &self.runs else {
+            return;
+        };
+        let kept = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(file)
+            .and_then(|mut file| writeln!(file, "{run_id}"));
+        if let Err(error) = kept {
+            tracing::warn!("a run id cannot be kept, opening that run will be flagged: {error}");
+        }
     }
 
     /// Tells the submits that waited too long, without an author or a time.
@@ -253,6 +279,8 @@ impl Rule for Vjudge {
                 }
                 return vec![refused];
             };
+            // Before this answer reaches the browser, so before its page asks for the run.
+            self.keep_run(run_id);
             // The oldest is told without author or time rather than lost.
             let evicted = (self.awaiting.len() >= MAX_WAITING)
                 .then(|| self.awaiting.remove(0))
@@ -549,6 +577,19 @@ mod tests {
             events(rule.on_response(&solution(5), &json_answer(200, r#"{"author":"x"}"#))),
             NO_EVENTS
         );
+    }
+
+    #[test]
+    fn the_run_ids_of_taken_submits_are_kept_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runs");
+        for run in [7, 8] {
+            let mut rule = Vjudge::new().keeping_runs_in(file.clone());
+            let (post, head) = submit("/contest/submit/871412/C", "x");
+            let _ = rule.on_request(&post);
+            let _ = rule.on_response(&head, &json_answer(200, &format!(r#"{{"runId":{run}}}"#)));
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n8\n");
     }
 
     #[test]
