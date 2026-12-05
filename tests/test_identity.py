@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -23,12 +24,14 @@ exit 0
 
 
 class IdentityTests(unittest.TestCase):
-    def run_identity(self, mode, answers, user="contestant", serve=True):
+    def run_identity(self, mode, answers, user="contestant", serve=True, uplink="ActiveState=active", tries="1"):
         with tempfile.TemporaryDirectory(prefix="ck-id-") as temp:
             base = Path(temp)
             (base / "run/ck-messages").mkdir(parents=True)
             (base / "zenity").write_text(ZENITY)
             (base / "zenity").chmod(0o755)
+            (base / "systemctl").write_text(f"#!/bin/sh\nprintf '%s\\n' {uplink}\n")
+            (base / "systemctl").chmod(0o755)
             (base / "answers").write_text("".join(a + "\n" for a in answers))
             received = []
             if serve:
@@ -57,7 +60,7 @@ class IdentityTests(unittest.TestCase):
 
                 threading.Thread(target=desk, daemon=True).start()
             env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_USER=user,
-                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES="1")
+                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES=tries)
             result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
             if serve:
                 listener.close()
@@ -93,6 +96,20 @@ class IdentityTests(unittest.TestCase):
         hook = (SCRIPT.parents[3] / "etc/X11/Xsession.d/30ck-identity").read_text()
         self.assertIn("/usr/local/bin/ck-identity", hook)
         self.assertNotIn("&", hook, "a background start would let the desktop appear first")
+
+    def test_the_desktop_does_not_wait_for_an_agent_that_ended_by_itself(self):
+        # 30 tries would take a minute; the run itself is stopped after 30 s.
+        result, log, _ = self.run_identity("name", [], serve=False, tries="30",
+                                           uplink="ActiveState=inactive ExecMainCode=1 ExecMainStatus=0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log, "")
+
+    def test_an_agent_a_team_reset_stopped_is_still_waited_for(self):
+        started = time.monotonic()
+        result, _, _ = self.run_identity("name", [], serve=False, tries="2",
+                                         uplink="ActiveState=inactive ExecMainCode=2 ExecMainStatus=15")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreaterEqual(time.monotonic() - started, 3.5, "both tries must be waited out")
 
 
 if __name__ == "__main__":
