@@ -431,6 +431,13 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# A program update that moves one of the files ck-warm-up reads would leave it silently reading less.
+while read -r file; do
+  [[ -f $MNT$file ]] || {
+    echo "ERROR: ck-warm-up reads $file, which the image does not have" >&2
+    exit 1
+  }
+done < <(grep -o ' /usr/[^ ]*' "$MNT/usr/local/bin/ck-warm-up")
 # The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
 # deny rules would not be there to deny.
 # dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
@@ -796,13 +803,6 @@ if grep -qE '^(gnome-terminal|xfce4-terminal) ' "$OUT/keeper-os-$VERSION.package
   echo "ERROR: desktop lockdown: a terminal program is installed besides xterm, or the desktop itself is gone" >&2
   exit 1
 fi
-# A program update that moves one of the files ck-warm-up reads would leave it silently reading less.
-while read -r file; do
-  [[ -f $MNT$file ]] || {
-    echo "ERROR: ck-warm-up reads $file, which the image does not have" >&2
-    exit 1
-  }
-done < <(grep -o ' /usr/[^ ]*' "$MNT/usr/local/bin/ck-warm-up")
 # Without xdpyinfo the recorder waits for a desktop it cannot see, and nothing is ever recorded.
 if [[ ! -x $MNT/usr/bin/xdpyinfo ]]; then
   echo "ERROR: xdpyinfo (package x11-utils) is missing, so the screen would not be recorded" >&2
