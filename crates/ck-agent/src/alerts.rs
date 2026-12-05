@@ -30,6 +30,10 @@ pub fn blocked_host(line: &str) -> Option<String> {
 
 /// A `VJudge` page outside the contest, read with the runs submitted up to now.
 fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<String> {
+    // Most lines are other sites: the file is not read for them.
+    if !line.to_ascii_lowercase().contains("vjudge.net") {
+        return None;
+    }
     // No file yet means nothing was submitted.
     let own = std::fs::read_to_string(runs).unwrap_or_default();
     ck_capture::vjudge_outside(line, contest_id, &own)

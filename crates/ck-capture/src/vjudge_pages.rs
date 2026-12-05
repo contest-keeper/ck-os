@@ -62,7 +62,9 @@ fn allowed_page(parts: &[&str], contest_id: &str, own: impl Fn(&str) -> bool) ->
     }
     // Compared exactly: another spelling of a page is not a page the contest links to.
     match parts {
-        ["contest", "submit", contest, ..] | ["contest", contest, ..] => *contest == contest_id,
+        // The contest is `/contest/{id}/..`, or follows one word, as in
+        // `/contest/appointDescription/{id}/A` and `/contest/submit/{id}/A`.
+        ["contest", rest @ ..] => rest.iter().take(2).any(|part| *part == contest_id),
         ["solution", run, ..] => own(run),
         // `description/{id}` is the statement of a contest problem, a frame of its own.
         []
@@ -135,6 +137,7 @@ mod tests {
             "//contest//872949",
             "/contest/872949?password=x",
             "/contest/872949/problemPdf/A",
+            "/contest/appointDescription/872949/A",
             "/contest/submit/872949/A",
             "/problem/description/48211?1700000000",
             "/solution/111",
@@ -151,6 +154,8 @@ mod tests {
         for path in [
             "/contest",
             "/contest/871412",
+            "/contest/appointDescription/871412/A",
+            "/contest/871412/problem/872949",
             "/contest/8729490",
             "/contest/87294",
             "/contest/872949abc",
