@@ -28,8 +28,10 @@ pub fn blocked_host(line: &str) -> Option<String> {
     refused.then(|| entry["host"].as_str().unwrap_or_default().to_owned())
 }
 
-/// A `VJudge` page outside the contest, read with the runs submitted up to now.
-fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<String> {
+/// A `VJudge` page outside the contest, read with the runs submitted up to now: which page it is, for
+/// the limiter, and what to tell the Hub. Pages can read the same once possible tokens are starred
+/// out, so they are told apart by the address without its query, which stays on the stick.
+fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<(String, String)> {
     // Most lines are other sites: the file is not read for them.
     if !line.to_ascii_lowercase().contains("vjudge.net") {
         return None;
@@ -43,7 +45,9 @@ fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<String> {
             None
         }
     };
-    ck_capture::vjudge_outside(line, contest_id, own.as_deref())
+    let what = ck_capture::vjudge_outside(line, contest_id, own.as_deref())?;
+    let page = line.split_whitespace().nth(6)?.split(['?', '#']).next()?;
+    Some((page.to_owned(), what))
 }
 
 /// Says which refusals or pages become alerts: each once, and not too many, not too close together.
@@ -115,16 +119,16 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
             Ok(mut child) => {
                 if let Some(out) = child.stdout.take() {
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        let (what, limiter) = if let Some(host) = blocked_host(&line) {
-                            (host, &mut blocked)
-                        } else if let Some(page) =
+                        let (page, what, limiter) = if let Some(host) = blocked_host(&line) {
+                            (host.clone(), host, &mut blocked)
+                        } else if let Some((page, what)) =
                             vjudge.and_then(|id| outside_page(&line, id, runs))
                         {
-                            (page, &mut outside)
+                            (page, what, &mut outside)
                         } else {
                             continue;
                         };
-                        if !limiter.allow(&what, Instant::now()) {
+                        if !limiter.allow(&page, Instant::now()) {
                             continue;
                         }
                         let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
@@ -171,6 +175,12 @@ mod tests {
         };
         assert_eq!(outside_page(&line("/solution/111"), "1", &runs), None);
         assert!(outside_page(&line("/status"), "1", &runs).is_some());
+        // Two pages that read the same to the Hub are still two pages to the limiter.
+        let first = outside_page(&line("/user/AbCdEfGh?x=1"), "1", &runs).expect("outside");
+        let second = outside_page(&line("/user/HgFeDcBa"), "1", &runs).expect("outside");
+        assert_eq!(first.1, second.1);
+        assert_ne!(first.0, second.0);
+        assert!(!first.0.contains('?'));
     }
 
     #[test]
