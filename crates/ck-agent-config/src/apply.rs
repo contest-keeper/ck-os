@@ -210,7 +210,7 @@ fn keyfile_value(value: &str) -> String {
 }
 
 /// Where the image's own version of a file the settings can change is kept, the first time it is changed.
-fn image_copy_path(absolute: &str) -> String {
+pub(crate) fn image_copy_path(absolute: &str) -> String {
     format!("{absolute}.ck-image")
 }
 
@@ -221,7 +221,7 @@ fn exists(root: &Root, absolute: &str) -> Result<bool, Error> {
         .map_err(|e| Error::io(format!("checking {absolute}"), e))
 }
 
-fn image_absent_path(absolute: &str) -> String {
+pub(crate) fn image_absent_path(absolute: &str) -> String {
     format!("{absolute}.ck-image-absent")
 }
 

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_agent_config::{
-    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, firewall, read_applied_config,
 };
 use ck_protocol::{
     ConfigTrust, Contest, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
@@ -192,8 +192,6 @@ impl Uplink {
         }
         let settings = &self.config.settings;
         Heartbeat {
-            // shortcut: not reported until the replace-allowlist PR (ck-os #222) fills it in.
-            firewall: None,
             screen_unlock: screen_unlock_supported(&self.root),
             screenshot: screenshot_supported(&self.root),
             recording_control: recording_control_supported(&self.root),
@@ -212,6 +210,7 @@ impl Uplink {
                 state: recorder,
             },
             allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
+            firewall: firewall(&Root::new(&self.root), settings),
             identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
         }

@@ -464,6 +464,28 @@ fn a_site_list_is_applied_and_the_heartbeat_reports_its_hash() {
         hash(&mut uplink),
         Some(ck_protocol::allowed_sites_sha256(&sites))
     );
+
+    let replaced = |uplink: &mut Uplink| {
+        let beat = uplink.next_heartbeat(now(), RecorderState::Off);
+        beat.firewall.expect("a stick with a proxy")
+    };
+    let only = vec!["only.example.org".to_owned()];
+    let replace = signed(command(
+        "c-replace",
+        Action::ReplaceAllowedSites {
+            sites: only.clone(),
+        },
+    ));
+    uplink.process_commands(&stick.queue, &[replace], now(), &Proxy);
+    assert_eq!(replaced(&mut uplink).allowed, Some(only.clone()));
+    assert_eq!(
+        replaced(&mut uplink).replaced_sha256,
+        Some(ck_protocol::allowed_sites_sha256(&only))
+    );
+    let reset = signed(command("c-reset", Action::ResetAllowedSites));
+    uplink.process_commands(&stick.queue, &[reset], now(), &Proxy);
+    assert_eq!(replaced(&mut uplink).replaced_sha256, None);
+    assert_eq!(replaced(&mut uplink).allowed, Some(sites));
 }
 
 #[test]
