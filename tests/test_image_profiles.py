@@ -29,9 +29,6 @@ class DebianImageProfileTests(unittest.TestCase):
         # Without these the desktop or Wi-Fi does not start on common hardware, and a VM boot test cannot show it.
         for firmware in ("amd-graphics", "intel-graphics", "nvidia-graphics", "iwlwifi", "realtek"):
             self.assertIn("firmware-" + firmware, kernel.split(","))
-        # Only recommended by network-manager, and a VM boot test has no Wi-Fi to notice them missing.
-        self.assertIn("wpasupplicant", kernel.split(","))
-        self.assertIn("wireless-regdb", kernel.split(","))
         self.assertIn("lightdm", desktop.split(","))
         self.assertIn("xfce4-whiskermenu-plugin", desktop.split(","))
         self.assertNotIn("xubuntu-core", desktop.split(","))
@@ -42,6 +39,13 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("trixie-updates main", sources[1])
         self.assertIn("/archive/debian-security/", sources[2])
         self.assertIn("trixie-security main", sources[2])
+
+    def test_every_image_gets_what_wifi_needs(self):
+        # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.
+        build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
+        include = next(line for line in build.splitlines() if line.lstrip().startswith("--include=apt,"))
+        for package in ("network-manager", "wpasupplicant", "wireless-regdb"):
+            self.assertIn(package, include.split("--include=")[1].split(","))
 
     def test_debian_source_overrides_keep_security_separate(self):
         output = self.shell(

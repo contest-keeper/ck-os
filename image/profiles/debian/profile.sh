@@ -11,9 +11,7 @@ configure_debian_profile() {
   # Debian keeps hardware firmware apart from the kernel. Without it the screen or Wi-Fi of many computers does not start.
   local firmware=firmware-amd-graphics,firmware-intel-graphics,firmware-nvidia-graphics,firmware-misc-nonfree
   firmware+=,firmware-iwlwifi,firmware-realtek,firmware-atheros,firmware-brcm80211,firmware-mediatek
-  # The image is built without recommended packages, and NetworkManager only recommends these two: without
-  # wpasupplicant it cannot join any Wi-Fi, and without wireless-regdb many 5 GHz channels stay off.
-  KERNEL_PACKAGES=linux-image-amd64,$firmware,wpasupplicant,wireless-regdb
+  KERNEL_PACKAGES=linux-image-amd64,$firmware
   DESKTOP_PACKAGES=xfce4-session,xfce4-panel,xfce4-settings,xfce4-whiskermenu-plugin,xfdesktop4,xfwm4,thunar,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   APT_SOURCES=(
     "deb $MIRROR $SUITE main non-free-firmware"
