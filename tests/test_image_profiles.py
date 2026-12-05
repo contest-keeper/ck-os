@@ -69,6 +69,34 @@ class DebianImageProfileTests(unittest.TestCase):
         offer = (BASE / "image/profiles/debian-light/SOURCE-OFFER.txt.in").read_text()
         self.assertNotIn("Kotlin", offer)
 
+    def test_light_desktop_icons_are_pictures_idesk_can_draw(self):
+        # The chroot stand-in makes the PNGs the build asks for and answers "test -s" from the fixture.
+        script = r'''
+            source image/profiles/debian-light/profile.sh
+            root=$(mktemp -d)
+            trap 'rm -rf "$root"' EXIT
+            mkdir -p "$root/etc/X11/icewm" "$root/etc/skel" "$root/usr/local/bin" "$root/usr/share/pixmaps"
+            cp -R image/profiles/debian-light/rootfs/etc/skel/.idesktop "$root/etc/skel/"
+            touch "$root/etc/X11/icewm/startup" "$root/usr/local/bin/ck-recording-badge" "$root/usr/local/bin/ck-power"
+            for name in codeblocks vscodium ck-firefox-source; do echo x >"$root/usr/share/pixmaps/$name.png"; done
+            ln() { echo x >"$root/usr/share/pixmaps/ck-firefox.png"; }
+            chroot() {
+              if [[ $2 == python3 ]]; then
+                for name in ck-messages ck-refresh; do
+                  [[ $4 == *"\"$name\""* ]] && echo x >"$1/usr/share/pixmaps/$name.png"
+                done
+              else test -s "$1$4"; fi
+            }
+            finish_debian_light "$root" && echo accepted
+            lnk=$root/etc/skel/.idesktop/refresh.lnk
+            sed -i 's/Icon: .*/Icon: \/usr\/share\/pixmaps\/gone.png/' "$lnk"
+            finish_debian_light "$root" 2>/dev/null || echo missing refused
+            echo x >"$root/usr/share/pixmaps/gone.svg"
+            sed -i 's/gone\.png/gone.svg/' "$lnk"
+            finish_debian_light "$root" 2>/dev/null || echo svg refused
+        '''
+        self.assertEqual(self.shell(script).splitlines(), ["accepted", "missing refused", "svg refused"])
+
     def test_light_menu_entry_gives_an_added_app_its_name_and_drops_file_codes(self):
         output = self.shell(
             "source image/profiles/debian-light/profile.sh; root=$(mktemp -d); "
