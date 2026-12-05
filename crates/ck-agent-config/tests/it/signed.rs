@@ -521,4 +521,17 @@ fn a_replacing_list_that_cannot_be_written_leaves_no_longer_one_behind() {
     fs::create_dir(stick.path("etc/squid/acl_allowed_domains.txt.ck-tmp")).expect("blocker");
     assert!(apply_saved_replacement(&stick.root).is_err());
     assert!(!live.exists());
+
+    // The same when the image's list cannot be copied first: it is moved there instead.
+    fs::remove_file(stick.path("etc/squid/acl_allowed_domains.txt.ck-image")).expect("copy");
+    fs::write(&live, ".image.example.org").expect("the image's list");
+    fs::create_dir(stick.path("etc/squid/acl_allowed_domains.txt.ck-image.ck-tmp"))
+        .expect("blocker");
+    assert!(apply_saved_replacement(&stick.root).is_err());
+    assert!(!live.exists());
+    let copy = stick.path("etc/squid/acl_allowed_domains.txt.ck-image");
+    assert_eq!(
+        fs::read_to_string(copy).expect("kept"),
+        ".image.example.org"
+    );
 }

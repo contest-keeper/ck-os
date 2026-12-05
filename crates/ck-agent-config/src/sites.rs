@@ -17,7 +17,8 @@ use ck_protocol::{
 };
 
 use crate::apply::{
-    GENERATED, SQUID_ALLOWLIST, allowlist, image_list, keep_image_copy, restore_image_copy, write,
+    GENERATED, SQUID_ALLOWLIST, allowlist, image_copy_path, image_list, keep_image_copy,
+    restore_image_copy, write,
 };
 use crate::error::Error;
 use crate::root::Root;
@@ -181,11 +182,25 @@ pub fn apply_saved_replacement(root: &Root) -> Result<(), Error> {
     let written = keep_image_copy(root, SQUID_ALLOWLIST)
         .and_then(|()| write(root, SQUID_ALLOWLIST, list.as_bytes(), 0o644));
     if written.is_err() {
-        // Squid reads a missing list as an empty one: everything is blocked, not the longer list.
-        // Removing needs no free space, which is the likeliest reason for the write to fail.
-        let _ = fs::remove_file(root.path(SQUID_ALLOWLIST));
+        block_every_site(root);
     }
     written
+}
+
+/// Takes the proxy's list away: Squid reads a missing list as an empty one. Neither step needs free
+/// space, which is the likeliest reason to be here. A list that was never copied is the image's only
+/// one, so it becomes the copy.
+fn block_every_site(root: &Root) {
+    let live = root.path(SQUID_ALLOWLIST);
+    let copy = root.path(&image_copy_path(SQUID_ALLOWLIST));
+    if matches!(copy.try_exists(), Ok(false)) && fs::rename(&live, &copy).is_ok() {
+        return;
+    }
+    if let Err(error) = fs::remove_file(&live)
+        && error.kind() != ErrorKind::NotFound
+    {
+        tracing::error!("the longer list of sites stays in force: {error}");
+    }
 }
 
 /// Replaces the organiser's added sites (`set_allowed_sites`) while the machine runs. `reload`
