@@ -1,0 +1,9 @@
+table Icon
+  Caption: Firefox
+  Command: firefox
+  Icon: /usr/share/pixmaps/ck-firefox.png
+  Width: 48
+  Height: 48
+  X: 70
+  Y: 30
+end

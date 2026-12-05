@@ -1,0 +1,68 @@
+#!/usr/bin/python3
+"""The recording notice in the bottom right corner, next to the IceWM taskbar (which cannot run a command item).
+
+The words come from ck-recording-indicator, the same program the Xfce panel runs; nothing is shown when recording
+is off.
+"""
+import re
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+# The share of the screen the taskbar leaves free (TaskBarWidthPercentage=84), and the taskbar's height.
+FREE = 0.16
+HEIGHT = 26
+INDICATOR = "/usr/local/bin/ck-recording-indicator"
+
+
+def markup():
+    """The indicator's text; a failing indicator must not look like "not recording"."""
+    try:
+        out = subprocess.run([INDICATOR], capture_output=True, text=True, timeout=4, check=True).stdout
+        return re.search(r"<txt>(.*)</txt>", out, re.S).group(1).strip()
+    except (OSError, subprocess.SubprocessError, AttributeError):
+        return "Recording: unknown"
+
+
+def main():
+    window = Gtk.Window(title="Recording")
+    window.set_type_hint(Gdk.WindowTypeHint.DOCK)
+    window.set_keep_above(True)
+    window.stick()
+    window.set_accept_focus(False)
+    label = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+    background = Gtk.EventBox()
+    background.add(label)
+    window.add(background)
+    css = Gtk.CssProvider()
+    css.load_from_data(b"* { background: #ffffff; color: #101828; font-size: 9pt; font-weight: bold; }")
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def refresh():
+        text = markup()
+        if not text:
+            window.hide()
+            return True
+        label.set_markup(text)
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        area = monitor.get_geometry()
+        width = int(area.width * FREE)
+        window.set_size_request(width, HEIGHT)
+        window.resize(width, HEIGHT)
+        window.show_all()
+        window.move(area.x + area.width - width, area.y + area.height - window.get_size()[1])
+        return True
+
+    refresh()
+    GLib.timeout_add_seconds(5, refresh)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

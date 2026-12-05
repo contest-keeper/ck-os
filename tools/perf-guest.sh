@@ -65,6 +65,6 @@ launch 'codium|codeoss' codium
 launch codeblocks /usr/local/bin/ck-codeblocks
 d=$(as_user mktemp -d); printf '#include <bits/stdc++.h>\nint main(){std::puts("x");}\n' >"$d/a.cpp"; echo 'class A{public static void main(String[] a){}}' >"$d/A.java"; chmod 0644 "$d"/*
 timed g++ g++ -O2 -o "$d/a" "$d/a.cpp"
-timed javac javac -d "$d" "$d/A.java"
+if [ -e /etc/ck/languages ] && ! grep -qw java /etc/ck/languages; then echo "timed javac skipped: this image has no Java"; else timed javac javac -d "$d" "$d/A.java"; fi
 [ -z "$missing" ] || echo "PERF_$((1+1))_MISSING$missing"
 echo PERF_$((1+1))_END

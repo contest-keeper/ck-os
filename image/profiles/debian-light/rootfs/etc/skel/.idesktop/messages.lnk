@@ -1,0 +1,9 @@
+table Icon
+  Caption: Messages
+  Command: /usr/local/bin/ck-messages
+  Icon: /usr/share/pixmaps/ck-messages.png
+  Width: 48
+  Height: 48
+  X: 70
+  Y: 330
+end

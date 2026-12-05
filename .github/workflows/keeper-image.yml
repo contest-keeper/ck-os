@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [ubuntu, debian, mint]
+        profile: [ubuntu, debian, debian-light, mint]
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}

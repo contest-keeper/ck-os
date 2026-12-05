@@ -1,7 +1,10 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
+import types
 import unittest
+from unittest import mock
 
 
 BASE = Path(__file__).resolve().parents[1]
@@ -40,6 +43,104 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("trixie-updates main", sources[1])
         self.assertIn("/archive/debian-security/", sources[2])
         self.assertIn("trixie-security main", sources[2])
+
+    def test_light_profile_is_debian_with_icewm_and_no_xfce(self):
+        output = self.shell(
+            'source image/profiles/debian-light/profile.sh; configure_debian_light_profile; '
+            'printf "%s\n" "$SUITE" "$KERNEL_PACKAGES" "$DESKTOP_PACKAGES" "$SESSION_PACKAGE" "$PANEL_PACKAGES"'
+        )
+        suite, kernel, desktop, session, panel = output.splitlines()
+        self.assertEqual((suite, session, panel), ("trixie", "icewm", ""))
+        self.assertIn("firmware-iwlwifi", kernel.split(","))
+        self.assertNotIn("xfce", desktop)
+        # A bare window manager runs no autostart entry and shows no notification without these two.
+        for package in ("icewm", "lightdm", "dex", "dunst", "x11-utils"):
+            self.assertIn(package, desktop.split(","))
+
+    def test_light_profile_drops_java_but_keeps_every_licence_notice(self):
+        output = self.shell(
+            "source image/profiles/debian-light/profile.sh; configure_debian_light_profile; "
+            'printf "%s\\n" "$WITH_JVM" "${APT_PROFILE_OPTIONS[@]}"'
+        )
+        jvm, *options = output.splitlines()
+        self.assertEqual(jvm, "0")
+        exclude = options.index("--dpkgopt=path-exclude=/usr/share/doc/*")
+        # dpkg applies the last matching rule, so the include must come after the exclude.
+        self.assertGreater(options.index("--dpkgopt=path-include=/usr/share/doc/*/copyright"), exclude)
+        offer = (BASE / "image/profiles/debian-light/SOURCE-OFFER.txt.in").read_text()
+        self.assertNotIn("Kotlin", offer)
+
+    def test_light_desktop_icons_are_pictures_idesk_can_draw(self):
+        # The chroot stand-in makes the pictures the build asks for and answers "test -s" from the fixture.
+        script = r'''
+            source image/profiles/debian-light/profile.sh
+            root=$(mktemp -d)
+            trap 'rm -rf "$root"' EXIT
+            mkdir -p "$root/etc/X11/icewm" "$root/etc/skel" "$root/usr/local/bin" "$root/usr/share/pixmaps"
+            cp -R image/profiles/debian-light/rootfs/etc/skel/.idesktop "$root/etc/skel/"
+            touch "$root/etc/X11/icewm/startup" "$root/usr/local/bin/ck-recording-badge" "$root/usr/local/bin/ck-power"
+            for name in codeblocks vscodium ck-firefox-source; do echo x >"$root/usr/share/pixmaps/$name.png"; done
+            ln() { echo x >"$root/usr/share/pixmaps/ck-firefox.png"; }
+            chroot() {
+              if [[ $2 == python3 ]]; then
+                for name in ck-messages ck-refresh; do
+                  [[ $4 == *"\"$name\""* ]] && echo x >"$1/usr/share/pixmaps/$name.png"
+                done
+              else test -s "$1$4"; fi
+            }
+            finish_debian_light "$root" && echo accepted
+            lnk=$root/etc/skel/.idesktop/refresh.lnk
+            sed -i 's/Icon: .*/Icon: \/usr\/share\/pixmaps\/gone.png/' "$lnk"
+            finish_debian_light "$root" 2>/dev/null || echo missing refused
+            echo x >"$root/usr/share/pixmaps/gone.svg"
+            sed -i 's/gone\.png/gone.svg/' "$lnk"
+            finish_debian_light "$root" 2>/dev/null || echo svg refused
+        '''
+        self.assertEqual(self.shell(script).splitlines(), ["accepted", "missing refused", "svg refused"])
+
+    def test_light_menu_entry_gives_an_added_app_its_name_and_drops_file_codes(self):
+        output = self.shell(
+            "source image/profiles/debian-light/profile.sh; root=$(mktemp -d); "
+            'mkdir -p "$root/usr/share/applications"; '
+            "printf 'Name=A & B\nExec=/usr/bin/demo --title %%c %%U\n' >\"$root/usr/share/applications/d.desktop\"; "
+            'add_light_menu_item "$root" d.desktop "$root/menu"; cat "$root/menu"; rm -rf "$root"'
+        )
+        self.assertEqual(output.strip(), 'prog "A & B" - /usr/bin/demo --title "A & B"')
+
+    def test_light_recording_notice_never_goes_blank_when_the_indicator_fails(self):
+        gi = types.ModuleType("gi")
+        gi.require_version = lambda *_: None
+        gi.repository = types.ModuleType("gi.repository")
+        gi.repository.Gdk = gi.repository.GLib = gi.repository.Gtk = None
+        script = BASE / "image/profiles/debian-light/rootfs/usr/local/bin/ck-recording-badge"
+        with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": gi.repository}):
+            badge = {"__name__": "badge"}
+            exec(compile(script.read_text(), str(script), "exec"), badge)
+
+        def run(result):
+            with mock.patch.object(subprocess, "run", side_effect=[result]):
+                return badge["markup"]()
+
+        done = lambda out: subprocess.CompletedProcess([], 0, out)
+        self.assertEqual(run(done("<txt>Recording</txt>")), "Recording")
+        self.assertEqual(run(done("<txt> </txt>")), "")  # recording is off
+        for failure in (done("broken"), subprocess.CalledProcessError(1, "x"), subprocess.TimeoutExpired("x", 4)):
+            self.assertEqual(run(failure), "Recording: unknown")
+
+    def test_light_desktop_offers_no_terminal_run_box_or_home_overrides(self):
+        icewm = BASE / "image/profiles/debian-light/rootfs/etc/X11/icewm"
+        preferences = (icewm / "preferences").read_text().splitlines()
+        for off in ("ShowRun=0", "ShowAddressBar=0", "EnableAddressBar=0", "ShowSettingsMenu=0",
+                    "ShowProgramsMenu=0", 'KeySysAddressBar=""', 'KeySysDialog=""'):
+            self.assertIn(off, preferences)
+        for name in ("keys", "menu", "toolbar"):
+            for line in (icewm / name).read_text().splitlines():
+                if not line.startswith("#"):
+                    self.assertNotRegex(line.lower(), "term")
+        session = (icewm.parent / "Xsession.d/95ck-icewm").read_text()
+        self.assertIn("export ICEWM_PRIVCFG=/etc/X11/icewm", session)
+        # The privacy notice is an autostart entry: only the system folder, which the contestant cannot hide it from.
+        self.assertIn("--search-paths /etc/xdg/autostart", (icewm / "startup").read_text())
 
     def test_every_image_gets_what_wifi_needs(self):
         # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.

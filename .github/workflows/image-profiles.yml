@@ -95,6 +95,13 @@ jobs:
             checks: false
             modes: all
             mirror: ''
+          # Experimental: Debian with IceWM. Its checks run the IceWM versions of the desktop checks.
+          - name: debian-light
+            profile: debian-light
+            perf: true
+            checks: true
+            modes: all
+            mirror: ''
           - name: mint
             profile: mint
             perf: true
@@ -210,12 +217,19 @@ jobs:
             cat "$log_dir/${boot_modes[$i]}.log"
           done
           exit "$failed"
-      # The checks suite assumes the Ubuntu profile (Firefox pin, Xubuntu menu paths), so only that one runs it.
+      # The checks suite knows the Ubuntu profile (Xubuntu menu paths) and the IceWM one; the others do not run it.
       - name: Run the checks suite in QEMU
         if: matrix.checks
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
-          sudo tools/qemu-smoke "$image" checks 900
+          sudo env CK_SCREENSHOT="$RUNNER_TEMP/desktop.jpg" tools/qemu-smoke "$image" checks 900
+      # The booted desktop of the light image, to look at.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.checks && matrix.profile == 'debian-light'
+        with:
+          name: desktop-debian-light
+          path: ${{ runner.temp }}/desktop*.jpg
+          if-no-files-found: error
       # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a
       # number that cannot be taken never keeps the checks above from running.
       - name: Measure in QEMU

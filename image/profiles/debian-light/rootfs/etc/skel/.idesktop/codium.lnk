@@ -1,0 +1,9 @@
+table Icon
+  Caption: Code editor
+  Command: codium
+  Icon: /usr/share/pixmaps/vscodium.png
+  Width: 48
+  Height: 48
+  X: 70
+  Y: 130
+end
