@@ -5,14 +5,15 @@
 # Squid's unit calls it with the action "squid-start" to record them. CK_RESOLV and CK_STAMP are for the tests.
 resolv=${CK_RESOLV:-/run/systemd/resolve/resolv.conf}
 stamp=${CK_STAMP:-/run/ck-squid-dns}
-servers() { grep '^nameserver' "$resolv" 2>/dev/null | sort | cksum; }
+servers() { grep '^nameserver[[:space:]]' "$resolv" 2>/dev/null | sort | cksum; }
 
 case "$2" in
 squid-start) servers >"$stamp" ;;
-up | dhcp4-change | dhcp6-change)
-	# NetworkManager hands the servers to systemd-resolved just before or after this runs.
+up | dhcp4-change | dhcp6-change | dns-change)
+	# NetworkManager hands the servers to systemd-resolved around the time this runs, so wait for them to differ
+	# from Squid's (a non-empty file may still hold the old ones). If they never do, nothing needs restarting.
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		grep -q '^nameserver' "$resolv" 2>/dev/null && break
+		[ "$(servers)" != "$(cat "$stamp" 2>/dev/null)" ] && break
 		sleep 1
 	done
 	[ "$(servers)" = "$(cat "$stamp" 2>/dev/null)" ] || systemctl try-restart --no-block squid.service
