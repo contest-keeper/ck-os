@@ -397,6 +397,8 @@ mod tests {
         wanted.settings.wifi = Some(ck_protocol::Wifi {
             ssid: "Venue".to_owned(),
             password: None,
+            security: None,
+            hidden: false,
         });
         let mut report = good_report();
         assert!(!problems(&wanted, &report).is_empty(), "no profile yet");
