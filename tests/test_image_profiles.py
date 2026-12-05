@@ -40,6 +40,34 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("/archive/debian-security/", sources[2])
         self.assertIn("trixie-security main", sources[2])
 
+    def test_light_profile_is_debian_with_icewm_and_no_xfce(self):
+        output = self.shell(
+            'source image/profiles/debian-light/profile.sh; configure_debian_light_profile; '
+            'printf "%s\n" "$SUITE" "$KERNEL_PACKAGES" "$DESKTOP_PACKAGES" "$SESSION_PACKAGE" "$PANEL_PACKAGES"'
+        )
+        suite, kernel, desktop, session, panel = output.splitlines()
+        self.assertEqual((suite, session, panel), ("trixie", "icewm", ""))
+        self.assertIn("firmware-iwlwifi", kernel.split(","))
+        self.assertNotIn("xfce", desktop)
+        # A bare window manager runs no autostart entry and shows no notification without these two.
+        for package in ("icewm", "lightdm", "dex", "dunst"):
+            self.assertIn(package, desktop.split(","))
+
+    def test_light_desktop_offers_no_terminal_run_box_or_home_overrides(self):
+        icewm = BASE / "image/profiles/debian-light/rootfs/etc/X11/icewm"
+        preferences = (icewm / "preferences").read_text().splitlines()
+        for off in ("ShowRun=0", "ShowAddressBar=0", "EnableAddressBar=0", "ShowSettingsMenu=0",
+                    "ShowProgramsMenu=0", 'KeySysAddressBar=""', 'KeySysDialog=""'):
+            self.assertIn(off, preferences)
+        for name in ("keys", "menu", "toolbar"):
+            for line in (icewm / name).read_text().splitlines():
+                if not line.startswith("#"):
+                    self.assertNotRegex(line.lower(), "term")
+        session = (icewm.parent / "Xsession.d/95ck-icewm").read_text()
+        self.assertIn("export ICEWM_PRIVCFG=/etc/X11/icewm", session)
+        # The privacy notice is an autostart entry: only the system folder, which the contestant cannot hide it from.
+        self.assertIn("--search-paths /etc/xdg/autostart", (icewm / "startup").read_text())
+
     def test_every_image_gets_what_wifi_needs(self):
         # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.
         build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")

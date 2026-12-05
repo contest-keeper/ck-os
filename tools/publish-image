@@ -74,7 +74,7 @@ def prepare(directory, version, publishing=False):
         if not file.is_file() or file.stat().st_size == 0:
             raise ValueError(f"missing or empty release file: {file}")
     info = read_build_info(build)
-    if not re.fullmatch(r"[a-z]+", info.get("profile", "")):
+    if not re.fullmatch(r"[a-z]+(-[a-z]+)?", info.get("profile", "")):
         raise ValueError(f"{build.name} does not name the image profile")
     if publishing:
         refuse_test_build(info, version)
