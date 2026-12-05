@@ -13,7 +13,8 @@ configure_debian_profile() {
   firmware+=,firmware-iwlwifi,firmware-realtek,firmware-atheros,firmware-brcm80211,firmware-mediatek
   KERNEL_PACKAGES=linux-image-amd64,$firmware
   # x11-utils is only recommended by Debian's desktop packages; ck-recorder finds the screen with its xdpyinfo.
-  DESKTOP_PACKAGES=x11-utils,xfce4-session,xfce4-panel,xfce4-settings,xfce4-whiskermenu-plugin,xfdesktop4,xfwm4,thunar,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
+  # xfce4-notifyd too: without it no pop-up, such as a new message from the organisers, is shown.
+  DESKTOP_PACKAGES=x11-utils,xfce4-notifyd,xfce4-session,xfce4-panel,xfce4-settings,xfce4-whiskermenu-plugin,xfdesktop4,xfwm4,thunar,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   APT_SOURCES=(
     "deb $MIRROR $SUITE main non-free-firmware"
     "deb $MIRROR $SUITE-updates main non-free-firmware"
