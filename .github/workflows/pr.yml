@@ -57,20 +57,42 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The agent is built from the crates and what they are built with, so a pull request that changes only
+      # the image, the tools or the docs skips the build. The checkout is the pull request merged into its
+      # base, so the difference with the base is exactly what the pull request changes. The develop build
+      # still builds the agent on every merge.
+      - name: Check whether the agent can change
+        id: agent
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          if git diff --name-only --no-renames FETCH_HEAD HEAD | grep -qE '^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|about\.(toml|hbs)$|\.github/workflows/pr\.yml$)'; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        if: steps.agent.outputs.build == 'true'
         with:
           version: 0.17.0
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        if: steps.agent.outputs.build == 'true'
         with:
           tool: cargo-zigbuild,cargo-about
       - run: rustup toolchain install --profile minimal
+        if: steps.agent.outputs.build == 'true'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.agent.outputs.build == 'true'
         with:
           shared-key: ck-os-agent
       - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
+        if: steps.agent.outputs.build == 'true'
       - name: Check the agent is static
+        if: steps.agent.outputs.build == 'true'
         run: file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
       - name: Write the third-party licences of the agent
+        if: steps.agent.outputs.build == 'true'
         # Fails on a licence that is not allowed (about.toml) or on an empty result.
         run: |
           mkdir -p out
