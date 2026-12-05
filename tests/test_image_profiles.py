@@ -53,6 +53,19 @@ class DebianImageProfileTests(unittest.TestCase):
         for package in ("icewm", "lightdm", "dex", "dunst", "x11-utils"):
             self.assertIn(package, desktop.split(","))
 
+    def test_light_profile_drops_java_but_keeps_every_licence_notice(self):
+        output = self.shell(
+            "source image/profiles/debian-light/profile.sh; configure_debian_light_profile; "
+            'printf "%s\\n" "$WITH_JVM" "${APT_PROFILE_OPTIONS[@]}"'
+        )
+        jvm, *options = output.splitlines()
+        self.assertEqual(jvm, "0")
+        exclude = options.index("--dpkgopt=path-exclude=/usr/share/doc/*")
+        # dpkg applies the last matching rule, so the include must come after the exclude.
+        self.assertGreater(options.index("--dpkgopt=path-include=/usr/share/doc/*/copyright"), exclude)
+        offer = (BASE / "image/profiles/debian-light/SOURCE-OFFER.txt.in").read_text()
+        self.assertNotIn("Kotlin", offer)
+
     def test_light_desktop_offers_no_terminal_run_box_or_home_overrides(self):
         icewm = BASE / "image/profiles/debian-light/rootfs/etc/X11/icewm"
         preferences = (icewm / "preferences").read_text().splitlines()

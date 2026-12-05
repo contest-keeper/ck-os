@@ -133,6 +133,8 @@ DESKTOP_PACKAGES=xubuntu-core
 # What the desktop needs besides its own metapackage, and the process that must be installed for the image to have one.
 PANEL_PACKAGES=xfce4-genmon-plugin
 SESSION_PACKAGE=xfce4-session
+# The JDK and the Kotlin compiler; the light profile leaves both out.
+WITH_JVM=1
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
 APT_SOURCES=(
@@ -159,7 +161,7 @@ elif [[ $PROFILE == debian-light ]]; then
   source "$REPO/image/profiles/debian-light/profile.sh"
   configure_debian_light_profile
   VERSION=$VERSION-debian-light
-  SOURCE_OFFER=$REPO/image/profiles/debian/SOURCE-OFFER.txt.in
+  SOURCE_OFFER=$REPO/image/profiles/debian-light/SOURCE-OFFER.txt.in
   UBUNTU_RELEASE_FIELD=
   PURGE_UBUNTU_BRANDING=0
 elif [[ $PROFILE == mint ]]; then
@@ -365,7 +367,16 @@ fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
 fetch_pinned "$CODIUM_URL" "$CODIUM_SHA256" codium.deb
 fetch_pinned "$CLANGD_VSIX_URL" "$CLANGD_VSIX_SHA256" clangd.vsix
 fetch_pinned "$GDB_EXT_URL" "$GDB_EXT_SHA256" gdb-debug.vsix
-fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
+JVM_PACKAGES=
+JVM_HOOKS=()
+# shellcheck disable=SC2016 # the hook scripts are expanded by mmdebstrap, not here
+if [[ $WITH_JVM -eq 1 ]]; then
+  fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
+  JVM_PACKAGES=,openjdk-21-jdk
+  JVM_HOOKS=(--customize-hook="copy-in $WORK/kotlin.zip /tmp"
+    --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt && rm -f "$1"/tmp/kotlin.zip'
+    --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done')
+fi
 PROFILE_HOOKS=()
 if [[ $PROFILE == mint ]]; then
   # The Mint repository is checked, used and taken out again inside the build (see image/profiles/mint/profile.sh).
@@ -406,15 +417,14 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
-  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
-  --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
-  --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done' \
+  "${JVM_HOOKS[@]}" \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd; mkdir "$ext" && chroot "$1" unzip -q /tmp/clangd.vsix "extension/*" -d /tmp/clangd-x && cp -r "$1"/tmp/clangd-x/extension/. "$ext" && rm -rf "$1"/tmp/clangd-x' \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/webfreak.debug; mkdir "$ext" && chroot "$1" unzip -q /tmp/gdb-debug.vsix "extension/*" -d /tmp/gdb-x && cp -r "$1"/tmp/gdb-x/extension/. "$ext" && rm -rf "$1"/tmp/gdb-x' \
   "${LOCAL_HOOKS[@]}" \
-  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix "$1"/tmp/kotlin.zip' \
+  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix' \
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"

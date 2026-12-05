@@ -3,7 +3,8 @@
 # Lists the contest languages with their versions. With --run it also compiles and runs a small program in
 # each one as the current user, so a missing compiler, a broken library path or a read-only folder shows up
 # before the contest. Prints one line per language ("ck-toolchain ok c <version>" or "ck-toolchain FAIL c")
-# and exits 1 if any failed. Languages: c, cpp, java (21), python3, kotlin.
+# and exits 1 if any failed. Languages: c, cpp, java (21), python3, kotlin; an image without all of them lists its
+# own in /etc/ck/languages.
 run=0
 [[ ${1:-} == --run ]] && run=1
 dir=$(mktemp -d)
@@ -26,6 +27,7 @@ report() { # report LANGUAGE VERSION-COMMAND... ; reads $ok
 check() { # check LANGUAGE VERSION-COMMAND... ; the program to run is in $dir, set by the caller
   local language=$1
   shift
+  if [[ -e /etc/ck/languages ]] && ! grep -qw "$language" /etc/ck/languages; then return 0; fi
   ok=1
   command -v "$1" >/dev/null || ok=0
   if [[ $ok -eq 1 && $run -eq 1 ]]; then

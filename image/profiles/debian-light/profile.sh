@@ -12,10 +12,20 @@ configure_debian_light_profile() {
   # IceWM draws the taskbar and menu; idesk the desktop icons (it has no file manager or "create launcher" menu);
   # dex runs the autostart entries and dunst shows notifications, which a bare window manager does neither of.
   # x11-utils has xdpyinfo: without it ck-recorder never sees the screen and records nothing.
-  DESKTOP_PACKAGES=icewm,icewm-common,idesk,dex,dunst,volumeicon-alsa,alsa-utils,x11-xkb-utils,x11-utils,adwaita-icon-theme
+  DESKTOP_PACKAGES=icewm,icewm-common,idesk,dex,dunst,volumeicon-alsa,alsa-utils,x11-xkb-utils,x11-utils,adwaita-icon-theme,systemd-zram-generator
   DESKTOP_PACKAGES+=,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   PANEL_PACKAGES=
   SESSION_PACKAGE=icewm
+  WITH_JVM=0
+  # No manuals and only English and Romanian translations. dpkg keeps these rules in the image, so security
+  # updates do not bring the files back. Every copyright file stays: the licences ask for it.
+  local rule
+  for rule in 'exclude=/usr/share/man/*' 'exclude=/usr/share/info/*' \
+    'exclude=/usr/share/doc/*' 'include=/usr/share/doc/*/copyright' \
+    'exclude=/usr/share/locale/*' 'include=/usr/share/locale/locale.alias' \
+    'include=/usr/share/locale/en*' 'include=/usr/share/locale/ro*'; do
+    APT_PROFILE_OPTIONS+=("--dpkgopt=path-$rule")
+  done
 }
 
 # finish_debian_light ROOT: what the payload copy cannot express.
