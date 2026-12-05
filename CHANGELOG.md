@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0](https://github.com/contest-keeper/ck-os/compare/v0.2.4...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* ask for the name or team name before the desktop ([#215](https://github.com/contest-keeper/ck-os/issues/215)) ([b8fe405](https://github.com/contest-keeper/ck-os/commit/b8fe4054143f3cb20b006fe44fb34a35138239ea))
+* send a network alert with a screenshot when the proxy refuses a request ([#216](https://github.com/contest-keeper/ck-os/issues/216)) ([e9567ed](https://github.com/contest-keeper/ck-os/commit/e9567edb3203e0b437a4fe940d572fe5258ff655))
+
+
+### Bug Fixes
+
+* install the svg loader and rebuild the icon cache so messages has an icon ([#220](https://github.com/contest-keeper/ck-os/issues/220)) ([614a2ce](https://github.com/contest-keeper/ck-os/commit/614a2ceb72ab82e175d1fd2e43f83d8c9263b2f5))
+* install wpasupplicant, wireless-regdb and polkitd in every image ([#219](https://github.com/contest-keeper/ck-os/issues/219)) ([1825e9f](https://github.com/contest-keeper/ck-os/commit/1825e9fde29fb6afcfa2b664bad562329d221f84))
+* restart squid when dns appears and write the wifi file before networkmanager starts ([#218](https://github.com/contest-keeper/ck-os/issues/218)) ([200d03d](https://github.com/contest-keeper/ck-os/commit/200d03de293b52782b8b469b450d573f7912c16d))
+* ship wifi firmware and harden the network lock ([#214](https://github.com/contest-keeper/ck-os/issues/214)) ([3a9aefb](https://github.com/contest-keeper/ck-os/commit/3a9aefb8c8ac01952ac2bf8e7faa90a4fa7bf98c))
+
 ## [0.2.4](https://github.com/contest-keeper/ck-os/compare/v0.2.3...v0.2.4) (2026-12-04)
 
 
