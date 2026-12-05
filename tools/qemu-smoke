@@ -288,7 +288,7 @@ run_checks() {
           'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus notify-send ck-smoke; echo CK97_notify_$?_daemon_$(pgrep -u contestant -c -x dunst)') ;;
         *CK25_*) light+=("$cmd" 'echo CK99_jvm_$(command -v java javac keytool kotlinc | wc -l)_manpages_$(find /usr/share/man -type f 2>/dev/null | wc -l)'
           'echo CK100_zram_$(swapon --show=NAME --noheadings | grep -c zram)_codium_autostart_$(cat /etc/xdg/autostart/* /etc/X11/icewm/startup | grep -ci codium)'
-          'du -sm /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox | sed "s/^/CKSIZE$((1+1)) MB /"; dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
+          'for d in /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox; do du -sm $d | sed "s/^/CKSIZE$((1+1)) MB /"; done;dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
         *) light+=("$cmd") ;;
       esac
     done
@@ -384,9 +384,10 @@ run_checks() {
     expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
     expect 'CK99_jvm_0_manpages_0' 'the light image carries no Java, no Kotlin and no manual pages'
     expect 'CK100_zram_1_codium_autostart_0' 'compressed swap in memory is on and nothing starts VSCodium by itself'
-    grep '^CKSIZE2 ' "$log" | tr -d '\r'
+    # No ^: the first line a command prints carries the guest shell's escape sequence in front.
+    grep -o 'CKSIZE2 .*' "$log" | tr -d '\r'
     if [[ -n ${CK_SCREENSHOT:-} ]]; then
-      sed -n '/^CKSHOT2_BEGIN/,/^CKSHOT2_END/p' "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$CK_SCREENSHOT" ||
+      sed -n '/CKSHOT2_BEGIN/,/CKSHOT2_END/p'"$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$CK_SCREENSHOT" ||
         echo 'WARNING: the screenshot could not be taken from the serial log' >&2
     fi
   else
