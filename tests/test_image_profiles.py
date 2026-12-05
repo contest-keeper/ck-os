@@ -44,7 +44,7 @@ class DebianImageProfileTests(unittest.TestCase):
         # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.
         build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
         include = next(line for line in build.splitlines() if line.lstrip().startswith("--include=apt,"))
-        for package in ("network-manager", "wpasupplicant", "wireless-regdb"):
+        for package in ("network-manager", "wpasupplicant", "wireless-regdb", "polkitd"):
             self.assertIn(package, include.split("--include=")[1].split(","))
 
     def test_debian_source_overrides_keep_security_separate(self):
