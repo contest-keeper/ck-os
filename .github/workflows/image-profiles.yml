@@ -74,9 +74,15 @@ jobs:
           # builds from the snapshot.
           - name: ubuntu
             profile: ubuntu
-            perf: true
             checks: true
             modes: all
+            mirror: http://azure.archive.ubuntu.com/ubuntu
+          # The timing run is the longest step, so it gets its own job and runs next to the boots and checks.
+          - name: ubuntu-perf
+            profile: ubuntu
+            perf: true
+            checks: false
+            modes: ''
             mirror: http://azure.archive.ubuntu.com/ubuntu
           - name: debian
             profile: debian
@@ -169,6 +175,7 @@ jobs:
           kill "$watchdog" 2>/dev/null || true
           wait "$watchdog" 2>/dev/null || true
       - name: Boot in QEMU
+        if: matrix.modes != ''
         env:
           MODES: ${{ matrix.modes }}
         run: |
