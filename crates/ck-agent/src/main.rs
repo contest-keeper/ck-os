@@ -107,6 +107,8 @@ enum Command {
 const PROXY_LOG: &str = "var/log/squid/access.log";
 /// Where the place reached in that log is kept, so a restart does not send it again.
 const NETWORK_STATE: &str = "var/lib/ck/netlog/offset";
+/// The `VJudge` run ids this stick submitted: written by the capture service, read by the alerts.
+const VJUDGE_RUNS: &str = "var/lib/ck/netlog/vjudge-runs";
 const NETWORK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn main() -> ExitCode {
@@ -354,7 +356,7 @@ fn capture(
         &listener,
         Box::new(ck_capture::Rules(vec![
             Box::new(ck_capture::Codeforces::new(observe)),
-            Box::new(ck_capture::Vjudge::new()),
+            Box::new(ck_capture::Vjudge::new().keeping_runs_in(root.join(VJUDGE_RUNS))),
         ])),
         sink,
         Box::new(Shared(events)),
@@ -569,7 +571,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
 
     if !once {
         answer_messages(root, &uplink);
-        alerts::watch(root, &root.join(PROXY_LOG));
+        alerts::watch(root, &root.join(PROXY_LOG), &root.join(VJUDGE_RUNS));
     }
     if !enrolled(&uplink, once) {
         return ExitCode::FAILURE;

@@ -2,7 +2,8 @@
 //!
 //! `tail -F` hands over each line of Squid's log as it is written, so nothing waits for a timer and a rotated
 //! log is followed. A refused request is an event; the alert goes out at once, but not for every refusal: a
-//! browser asks for many things nobody typed.
+//! browser asks for many things nobody typed. A stick of a `VJudge` contest also alerts on a `VJudge`
+//! page outside that contest.
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
@@ -11,6 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ck_agent_uplink::{Queue, Uplink};
+use ck_protocol::Platform;
 
 use crate::hub_commands::SystemExecutor;
 
@@ -26,7 +28,25 @@ pub fn blocked_host(line: &str) -> Option<String> {
     refused.then(|| entry["host"].as_str().unwrap_or_default().to_owned())
 }
 
-/// Says which refusals become alerts: a host once, and not too many, not too close together.
+/// A `VJudge` page outside the contest, read with the runs submitted up to now.
+fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<String> {
+    // Most lines are other sites: the file is not read for them.
+    if !line.to_ascii_lowercase().contains("vjudge.net") {
+        return None;
+    }
+    let own = match std::fs::read_to_string(runs) {
+        Ok(own) => Some(own),
+        // No file yet means nothing was submitted.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(error) => {
+            tracing::warn!("the stick's own runs cannot be read, so no run is flagged: {error}");
+            None
+        }
+    };
+    ck_capture::vjudge_outside(line, contest_id, own.as_deref())
+}
+
+/// Says which refusals or pages become alerts: each once, and not too many, not too close together.
 pub struct Limiter {
     seen: HashSet<String>,
     last: Option<Instant>,
@@ -57,9 +77,10 @@ impl Limiter {
 }
 
 /// Follows the proxy's log from a thread of its own. A stick with no Hub address has no use for it.
-pub fn watch(root: &Path, log: &Path) {
+pub fn watch(root: &Path, log: &Path, runs: &Path) {
     let root = root.to_owned();
     let log = log.to_owned();
+    let runs = runs.to_owned();
     let queue = root.join(crate::QUEUE_FOLDER);
     let spawned = std::thread::Builder::new().spawn(move || {
         let (Ok(uplink), Ok(queue)) = (Uplink::load(&root), Queue::open(queue)) else {
@@ -68,15 +89,20 @@ pub fn watch(root: &Path, log: &Path) {
             );
             return;
         };
-        run(&uplink, &queue, &log);
+        run(&uplink, &queue, &log, &runs);
     });
     if let Err(error) = spawned {
         tracing::warn!("blocked sites will not be reported: {error}");
     }
 }
 
-fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf) {
-    let mut limiter = Limiter::new();
+fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
+    let contest = uplink.contest();
+    let vjudge = (contest.platform == Platform::Vjudge).then(|| contest.contest_id.trim());
+    let mut blocked = Limiter::new();
+    // A limit of its own: the trackers every page asks for are refused, and must not use up or
+    // hold back the alerts about the contest.
+    let mut outside = Limiter::new();
     loop {
         // -n 0: only what is written from now on. The log of an earlier boot is not an alert.
         let child = Command::new("tail")
@@ -89,16 +115,22 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf) {
             Ok(mut child) => {
                 if let Some(out) = child.stdout.take() {
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        let Some(host) = blocked_host(&line) else {
+                        let (what, limiter) = if let Some(host) = blocked_host(&line) {
+                            (host, &mut blocked)
+                        } else if let Some(page) =
+                            vjudge.and_then(|id| outside_page(&line, id, runs))
+                        {
+                            (page, &mut outside)
+                        } else {
                             continue;
                         };
-                        if !limiter.allow(&host, Instant::now()) {
+                        if !limiter.allow(&what, Instant::now()) {
                             continue;
                         }
                         let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
-                        if let Err(error) = uplink.network_alert(queue, &SystemExecutor, &host, at)
+                        if let Err(error) = uplink.network_alert(queue, &SystemExecutor, &what, at)
                         {
-                            tracing::warn!("a blocked site could not be reported: {error}");
+                            tracing::warn!("an alert could not be reported: {error}");
                         }
                     }
                 }
@@ -126,6 +158,19 @@ mod tests {
         let carried = DENIED.replace("TCP_DENIED/403", "TCP_TUNNEL/200");
         assert_eq!(blocked_host(&carried), None);
         assert_eq!(blocked_host("not a log line"), None);
+    }
+
+    #[test]
+    fn runs_that_cannot_be_read_flag_no_run_but_other_pages() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runs = dir.path().join("runs");
+        // Not text, so reading it fails whoever runs the test.
+        std::fs::write(&runs, [0xff]).expect("write");
+        let line = |path: &str| {
+            format!("1.0 1 c TCP_MISS/200 1 GET https://vjudge.net{path} - HIER_DIRECT/1 text/html")
+        };
+        assert_eq!(outside_page(&line("/solution/111"), "1", &runs), None);
+        assert!(outside_page(&line("/status"), "1", &runs).is_some());
     }
 
     #[test]
