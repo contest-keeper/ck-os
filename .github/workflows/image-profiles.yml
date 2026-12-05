@@ -14,6 +14,7 @@ on:
       - 'image/**'
       - 'tools/build-image'
       - 'tools/qemu-smoke'
+      - 'tools/perf-guest.sh'
       - 'tools/ci-test-config-keys'
   push:
     branches: [develop]
@@ -22,6 +23,7 @@ on:
       - 'image/**'
       - 'tools/build-image'
       - 'tools/qemu-smoke'
+      - 'tools/perf-guest.sh'
       - 'tools/ci-test-config-keys'
   workflow_dispatch:
 
@@ -47,16 +49,19 @@ jobs:
           # builds from the snapshot.
           - name: ubuntu
             profile: ubuntu
+            perf: true
             checks: true
             modes: all
             mirror: http://azure.archive.ubuntu.com/ubuntu
           - name: debian
             profile: debian
+            perf: true
             checks: false
             modes: all
             mirror: ''
           - name: mint
             profile: mint
+            perf: true
             checks: false
             modes: all
             mirror: http://azure.archive.ubuntu.com/ubuntu
@@ -159,3 +164,10 @@ jobs:
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
           sudo tools/qemu-smoke "$image" checks 900
+      # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a
+      # number that cannot be taken never keeps the checks above from running.
+      - name: Measure in QEMU
+        if: matrix.perf
+        run: |
+          image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
+          sudo tools/qemu-smoke "$image" perf 1200
