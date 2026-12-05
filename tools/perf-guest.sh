@@ -1,8 +1,10 @@
 # shellcheck shell=bash
 # Runs inside the guest, typed on the serial console by tools/qemu-smoke perf: boot time, memory, processes, stick
-# traffic after the desktop is up and how long the contest programs take to open. It prints numbers and judges nothing.
+# traffic after the desktop is up and how long the contest programs take to open. It prints numbers and judges none; a
+# number it could not take ends the run as failed.
 # No tab characters: the interactive shell that reads this would complete on them.
 export SYSTEMD_PAGER="" SYSTEMD_COLORS=0
+missing=
 uptime_s() { cut -d' ' -f1 /proc/uptime; }
 disk=/sys/class/block/$(lsblk -no PKNAME "$(findmnt -no SOURCE /home | sed 's/\[.*//')" | head -1)
 mb() { awk -v f="$1" '{printf "%.1f", $f / 2048}' "$disk/stat"; }
@@ -16,6 +18,7 @@ launch() {
   start=$(date +%s%N) read0=$(mb 3)
   as_user setsid -f "${@:2}" >/dev/null 2>&1
   for _ in $(seq 600); do if windows | grep -qiE "$1"; then seen=ok; break; fi; sleep 0.2; done
+  [ $seen = ok ] || missing+=" $1"
   echo "launch $1 $seen $(( ($(date +%s%N) - start) / 1000000 ))ms read_MB $(awk -v a="$(mb 3)" -v b="$read0" 'BEGIN{print a - b}')"
   sleep 20
   echo "with $1 open: $(free -m | awk '/^Mem:/{print "used_MB " $3 " available_MB " $7}')"
@@ -27,12 +30,20 @@ timed() {
   local start
   start=$(date +%s%N)
   as_user "${@:2}" >/dev/null 2>&1
-  echo "timed $1 exit $? $(( ($(date +%s%N) - start) / 1000000 ))ms"
+  local status=$?
+  [ $status = 0 ] || missing+=" $1"
+  echo "timed $1 exit $status $(( ($(date +%s%N) - start) / 1000000 ))ms"
 }
 echo PERF_$((1+1))_BEGIN
+# The desktop first, so the disk counters are the ones of the moment it appears.
+panel=
+for _ in $(seq 240); do panel=$(pgrep -u contestant -o -x 'xfce4-panel|icewm-session') && break; sleep 1; done
+if [ -n "$panel" ]; then
+  echo "panel started at $(awk -v u="$(uptime_s)" -v e="$(ps -o etimes= -p "$panel")" 'BEGIN{print u - e}')s after the kernel; read from the disk so far: $(mb 3) MB, written: $(mb 7) MB"
+else
+  missing+=" panel"
+fi
 timeout 240 systemctl is-system-running --wait
-for _ in $(seq 120); do pgrep -u contestant -x xfce4-panel >/dev/null && break; sleep 2; done
-echo "panel started at $(awk -v u="$(uptime_s)" -v e="$(ps -o etimes= -p "$(pgrep -u contestant -o -x xfce4-panel)")" 'BEGIN{print u - e}')s after the kernel; read from the disk so far: $(mb 3) MB, written: $(mb 7) MB"
 # Past the recorder's 60 s start delay, so the encoder is part of what is measured.
 sleep 100
 systemd-analyze
@@ -55,4 +66,5 @@ launch codeblocks /usr/local/bin/ck-codeblocks
 d=$(as_user mktemp -d); printf '#include <bits/stdc++.h>\nint main(){std::puts("x");}\n' >"$d/a.cpp"; echo 'class A{public static void main(String[] a){}}' >"$d/A.java"; chmod 0644 "$d"/*
 timed g++ g++ -O2 -o "$d/a" "$d/a.cpp"
 timed javac javac -d "$d" "$d/A.java"
+[ -z "$missing" ] || echo "PERF_$((1+1))_MISSING$missing"
 echo PERF_$((1+1))_END

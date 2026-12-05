@@ -158,15 +158,16 @@ jobs:
             sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "$mode" "$timeout" || failed=1
           done
           exit "$failed"
-      # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes.
-      - name: Measure in QEMU
-        if: matrix.perf
-        run: |
-          image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
-          sudo tools/qemu-smoke "$image" perf 1200
       # The checks suite assumes the Ubuntu profile (Firefox pin, Xubuntu menu paths), so only that one runs it.
       - name: Run the checks suite in QEMU
         if: matrix.checks
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
           sudo tools/qemu-smoke "$image" checks 900
+      # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a
+      # number that cannot be taken never keeps the checks above from running.
+      - name: Measure in QEMU
+        if: matrix.perf
+        run: |
+          image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
+          sudo tools/qemu-smoke "$image" perf 1200

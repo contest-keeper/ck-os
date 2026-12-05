@@ -28,6 +28,8 @@ set -euo pipefail
 image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|perf] [timeout]}
 mode=${2:-all}
 timeout_s=${3:-240}
+# The measuring alone waits for more than four minutes in the guest.
+[[ $mode != perf ]] || timeout_s=${3:-1200}
 
 if [[ $mode == all ]]; then
   failed=0
@@ -389,6 +391,10 @@ run_perf() {
   wait_for 'PERF_2_END' 900 || done=1
   sed -n '/PERF_2_BEGIN/,/PERF_2_END/p' "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g'
   [[ $done -eq 0 ]] || echo "FAIL [perf]: the guest did not finish measuring" >&2
+  if grep -q 'PERF_2_MISSING' "$log"; then
+    echo "FAIL [perf]: some numbers could not be taken (see PERF_2_MISSING)" >&2
+    done=1
+  fi
   return "$done"
 }
 
