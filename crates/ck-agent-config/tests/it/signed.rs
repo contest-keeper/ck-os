@@ -531,7 +531,15 @@ fn a_replacing_list_that_cannot_be_written_leaves_no_longer_one_behind() {
     assert!(!live.exists());
     let copy = stick.path("etc/squid/acl_allowed_domains.txt.ck-image");
     assert_eq!(
-        fs::read_to_string(copy).expect("kept"),
+        fs::read_to_string(&copy).expect("kept"),
         ".image.example.org"
     );
+
+    // An image without a list of its own never gets one from what the Hub sent.
+    fs::remove_file(&copy).expect("copy");
+    let marker = stick.path("etc/squid/acl_allowed_domains.txt.ck-image-absent");
+    fs::write(marker, "absent").expect("marker");
+    fs::write(&live, ".sent.example.org").expect("a generated list");
+    assert!(apply_saved_replacement(&stick.root).is_err());
+    assert!(!live.exists() && !copy.exists());
 }
