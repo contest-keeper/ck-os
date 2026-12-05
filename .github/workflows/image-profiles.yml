@@ -216,7 +216,7 @@ jobs:
         if: matrix.checks && matrix.profile == 'debian-light'
         with:
           name: desktop-debian-light
-          path: ${{ runner.temp }}/desktop.jpg
+          path: ${{ runner.temp }}/desktop*.jpg
           if-no-files-found: error
       # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a
       # number that cannot be taken never keeps the checks above from running.

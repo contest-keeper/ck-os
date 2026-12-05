@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Keeper warm-up
+Comment=Reads the contest programs ahead, so their first start from the stick is short
+Exec=/usr/local/bin/ck-warm-up
+Terminal=false
+NoDisplay=true

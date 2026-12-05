@@ -57,7 +57,7 @@ table Icon
   Icon: /usr/share/pixmaps/ck-messages.png
   Width: 48
   Height: 48
-  X: 160
+  X: 220
   Y: 30
 end
 EOF
