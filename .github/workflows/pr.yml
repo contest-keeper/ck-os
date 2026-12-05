@@ -24,7 +24,15 @@ jobs:
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
           CK_TOOLCHAIN_REQUIRED: '1'
-        run: python3 -m unittest discover -s tests -v
+        # The tests wait on timers more than they compute, so the files run side by side with separate logs.
+        run: |
+          out=$(mktemp -d)
+          rc=0
+          printf '%s
+' tests/test_*.py | xargs -P "$(nproc)" -I{} bash -c             'f=$(basename "$1"); python3 -m unittest discover -s tests -p "$f" -v >"$2/$f.log" 2>&1 || echo "$f" >>"$2/failed"' _ {} "$out" || rc=$?
+          cat "$out"/*.log
+          if [ -e "$out/failed" ] || [ "$rc" -ne 0 ]; then echo "::error::failed: $(cat "$out/failed" 2>/dev/null | tr '
+' ' ')"; exit 1; fi
   rust:
     permissions:
       contents: read
