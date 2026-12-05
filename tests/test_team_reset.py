@@ -112,11 +112,15 @@ class TeamResetTests(unittest.TestCase):
         person.write_text("Old person")
         identity = history.with_name("identity")
         identity.write_text("name" + chr(10) + "Old person")
+        runs = self.root / "var/lib/ck/netlog/vjudge-runs"
+        runs.parent.mkdir(parents=True)
+        runs.write_text("111" + chr(10))
         # The cleanup must name its files exactly: an unrelated file in the working directory stays.
         (self.root / "n").write_text("keep")
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(crontab.exists())
+        self.assertFalse(runs.exists(), "the next team could open this team's solutions unflagged")
         self.assertFalse(linger.exists())
         self.assertFalse(history.exists(), "the next team would read these messages")
         self.assertFalse(team.exists(), "the next team would not be asked for its name")

@@ -29,7 +29,7 @@ use ck_agent_config::{
     PendingEnrolment, Root, applied_sites_sha256, blocking_problems, firewall, read_applied_config,
 };
 use ck_protocol::{
-    ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
+    ConfigTrust, Contest, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
 };
 
@@ -170,6 +170,12 @@ impl Uplink {
     #[must_use]
     pub fn interval(&self) -> Duration {
         Duration::from_secs(self.config.settings.api.heartbeat_s.max(1))
+    }
+
+    /// The contest in the stick's settings.
+    #[must_use]
+    pub fn contest(&self) -> &Contest {
+        &self.config.settings.contest
     }
 
     #[must_use]
