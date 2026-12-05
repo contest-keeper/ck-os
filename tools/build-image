@@ -801,6 +801,11 @@ if [[ ! -x $MNT/usr/bin/xdpyinfo ]]; then
   echo "ERROR: xdpyinfo (package x11-utils) is missing, so the screen would not be recorded" >&2
   exit 1
 fi
+# notify-send and the Messages pop-up need a notification service in the session.
+if [[ ! -f $MNT/usr/share/dbus-1/services/org.xfce.xfce4-notifyd.Notifications.service ]]; then
+  echo "ERROR: xfce4-notifyd is missing, so no pop-up would be shown" >&2
+  exit 1
+fi
 if [[ $READ_ONLY_ROOT -eq 1 ]] && ! grep -q 'ck.overlay=1' "$MNT/boot/grub/grub.cfg"; then
   echo "ERROR: a --read-only-root image must boot with ck.overlay=1" >&2
   exit 1
