@@ -29,6 +29,9 @@ class DebianImageProfileTests(unittest.TestCase):
         # Without these the desktop or Wi-Fi does not start on common hardware, and a VM boot test cannot show it.
         for firmware in ("amd-graphics", "intel-graphics", "nvidia-graphics", "iwlwifi", "realtek"):
             self.assertIn("firmware-" + firmware, kernel.split(","))
+        # Only recommended by network-manager, and a VM boot test has no Wi-Fi to notice them missing.
+        self.assertIn("wpasupplicant", kernel.split(","))
+        self.assertIn("wireless-regdb", kernel.split(","))
         self.assertIn("lightdm", desktop.split(","))
         self.assertIn("xfce4-whiskermenu-plugin", desktop.split(","))
         self.assertNotIn("xubuntu-core", desktop.split(","))
