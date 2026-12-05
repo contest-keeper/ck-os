@@ -244,6 +244,7 @@ class ImagePublishTests(unittest.TestCase):
         # The light image is its own family, so retention keeps its releases apart from Debian's.
         self.write_build_info(profile="debian-light")
         self.assertEqual(json.loads(self.run_publish().stdout)["images"][0]["family"], "debian-light")
+        self.assertIn("experimental", json.loads(self.run_publish().stdout)["images"][0]["name"])
 
     def test_a_test_build_is_staged_but_never_published(self):
         for field in ({"debug_login": "1"}, {"serial_console": "1"}, {"config_public_keys": "test"},

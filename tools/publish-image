@@ -81,8 +81,10 @@ def prepare(directory, version, publishing=False):
     digest = sha256(image)
     if checksum.read_text().splitlines() != [f"{digest}  {image.name}"]:
         raise ValueError(f"checksum does not match {image.name}")
+    # Forge lists images by this name, so an experimental one has to say it here.
+    name = "Keeper OS (experimental, C, C++ and Python only)" if info["profile"] == "debian-light" else "Keeper OS"
     entry = {
-        "id": image_id, "name": "Keeper OS", "version": version, "filename": image.name,
+        "id": image_id, "name": name, "version": version, "filename": image.name,
         "blob": f"images/{image.name}", "size": image.stat().st_size, "sha256": digest,
         "family": info["profile"], "profile": "generic", "source_offer": f"images/{image_id}.SOURCE-OFFER.txt",
     }
