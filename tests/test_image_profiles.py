@@ -40,6 +40,23 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("/archive/debian-security/", sources[2])
         self.assertIn("trixie-security main", sources[2])
 
+    def test_every_image_gets_what_wifi_needs(self):
+        # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.
+        build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
+        include = next(line for line in build.splitlines() if line.lstrip().startswith("--include=apt,"))
+        for package in ("network-manager", "wpasupplicant", "wireless-regdb", "polkitd"):
+            self.assertIn(package, include.split("--include=")[1].split(","))
+
+    def test_the_build_wants_polkitd_installed_not_only_known(self):
+        build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
+        start = build.index('[[ $(chroot "$MNT" dpkg-query')
+        guard = build[start:build.index("\n}\n", start) + 3]
+        # A removed package that left its settings answers "config-files" with success; a missing one fails.
+        for answer, accepted in (("printf installed", True), ("printf config-files", False), ("return 1", False)):
+            script = "chroot() { %s; }\n%secho passed" % (answer, guard)
+            run = subprocess.run(["bash", "-c", script], text=True, capture_output=True)
+            self.assertEqual(run.stdout.strip() == "passed", accepted, answer)
+
     def test_debian_source_overrides_keep_security_separate(self):
         output = self.shell(
             'source image/profiles/debian/profile.sh; configure_debian_profile; '
