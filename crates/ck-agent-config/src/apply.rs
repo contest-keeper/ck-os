@@ -211,7 +211,7 @@ fn exists(root: &Root, absolute: &str) -> Result<bool, Error> {
         .map_err(|e| Error::io(format!("checking {absolute}"), e))
 }
 
-fn image_absent_path(absolute: &str) -> String {
+pub(crate) fn image_absent_path(absolute: &str) -> String {
     format!("{absolute}.ck-image-absent")
 }
 

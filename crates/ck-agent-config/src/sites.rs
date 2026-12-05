@@ -17,7 +17,7 @@ use ck_protocol::{
 };
 
 use crate::apply::{
-    GENERATED, SQUID_ALLOWLIST, allowlist, image_copy_path, image_list, keep_image_copy,
+    GENERATED, SQUID_ALLOWLIST, allowlist, image_absent_path, image_copy_path, image_list, keep_image_copy,
     restore_image_copy, write,
 };
 use crate::error::Error;
@@ -193,7 +193,12 @@ pub fn apply_saved_replacement(root: &Root) -> Result<(), Error> {
 fn block_every_site(root: &Root) {
     let live = root.path(SQUID_ALLOWLIST);
     let copy = root.path(&image_copy_path(SQUID_ALLOWLIST));
-    if matches!(copy.try_exists(), Ok(false)) && fs::rename(&live, &copy).is_ok() {
+    // With "the image has no list" on record, what is in force is ours and never becomes the copy.
+    let none = root.path(&image_absent_path(SQUID_ALLOWLIST));
+    let uncopied = [&copy, &none]
+        .iter()
+        .all(|path| matches!(path.try_exists(), Ok(false)));
+    if uncopied && fs::rename(&live, &copy).is_ok() {
         return;
     }
     if let Err(error) = fs::remove_file(&live)
