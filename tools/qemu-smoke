@@ -269,8 +269,15 @@ run_checks() {
     'echo CK_$((1+1))_DONE'
   )
   # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
+  # Asked of the guest, not read from the file name: a renamed image gets the same checks.
   local icewm=0
-  if [[ $(basename "$image") == *debian-light* ]]; then
+  # shellcheck disable=SC2016 # the guest shell expands this
+  printf 'echo CKDESK_$(command -v icewm-session >/dev/null && echo icewm || echo other)_$((1+1))%s' "$cr" >&3
+  wait_for 'CKDESK_[a-z]*_2' 60 || {
+    echo "FAIL [checks]: the guest did not say which desktop it has" >&2
+    return 1
+  }
+  if grep -q 'CKDESK_icewm_2' "$log"; then
     icewm=1
     local -a light=()
     # The guest shell expands these, not this one.
@@ -290,7 +297,7 @@ run_checks() {
           'echo CK100_zram_$(swapon --show=NAME --noheadings | grep -c zram)_codium_autostart_$(grep -h ^Exec= /etc/xdg/autostart/*.desktop | cat - /etc/X11/icewm/startup | grep -ci codium)'
           'for d in /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox; do du -sm $d | sed "s/^/CKSIZE$((1+1)) MB /"; done;dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
         # Last, when every other check is done: the notice is closed and the desktop under it photographed.
-        *CK_*_DONE*) light+=('pkill -u contestant -f "title=Privacy notice"; sleep 8; /usr/local/bin/ck-screenshot >/tmp/ck-shot3.jpg; echo CKSHOT$((2+1))_BEGIN; base64 -w 76 /tmp/ck-shot3.jpg; echo CKSHOT$((2+1))_END' "$cmd") ;;
+        *CK_*_DONE*) light+=('pkill -u contestant -f "title=Privacy notice"; sleep 8; /usr/local/bin/ck-screenshot >/tmp/ck-shot3.jpg; echo CK101_closed_$?_$(od -An -tx1 -N2 /tmp/ck-shot3.jpg | tr -d " "); echo CKSHOT$((2+1))_BEGIN; base64 -w 76 /tmp/ck-shot3.jpg; echo CKSHOT$((2+1))_END' "$cmd") ;;
         *) light+=("$cmd") ;;
       esac
     done
@@ -385,14 +392,17 @@ run_checks() {
     expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
     expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
     expect 'CK99_jvm_0_manpages_0' 'the light image carries no Java, no Kotlin and no manual pages'
+    expect 'CK101_closed_0_ffd8' 'a second screenshot shows the desktop with the privacy notice closed'
     expect 'CK100_zram_1_codium_autostart_0' 'compressed swap in memory is on and nothing starts VSCodium by itself'
     # No ^: the first line a command prints carries the guest shell's escape sequence in front.
     grep -o 'CKSIZE2 .*' "$log" | tr -d '\r'
     if [[ -n ${CK_SCREENSHOT:-} ]]; then
       local shot
       for shot in "2 $CK_SCREENSHOT" "3 ${CK_SCREENSHOT%.jpg}-closed.jpg"; do
-        sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" ||
-          echo "WARNING: screenshot ${shot%% *} could not be taken from the serial log" >&2
+        sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" && [[ -s ${shot#* } ]] || {
+          echo "FAIL screenshot ${shot%% *} could not be taken from the serial log" >&2
+          failed=1
+        }
       done
     fi
   else

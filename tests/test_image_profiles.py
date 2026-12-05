@@ -70,7 +70,7 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertNotIn("Kotlin", offer)
 
     def test_light_desktop_icons_are_pictures_idesk_can_draw(self):
-        # The chroot stand-in makes the PNGs the build asks for and answers "test -s" from the fixture.
+        # The chroot stand-in makes the pictures the build asks for and answers "test -s" from the fixture.
         script = r'''
             source image/profiles/debian-light/profile.sh
             root=$(mktemp -d)
