@@ -391,7 +391,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
@@ -428,6 +428,15 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# The icon cache was written by the package install, before our icons were copied, and GTK does not look past it.
+chroot "$MNT" gtk-update-icon-cache -f /usr/share/icons/hicolor
+# Without the cache entry or the SVG loader (librsvg2-common, only recommended) the Messages launcher is blank.
+chroot "$MNT" python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk
+theme = Gtk.IconTheme(); theme.set_search_path(["/usr/share/icons"]); theme.set_custom_theme("hicolor")
+theme.lookup_icon("ck-messages", 48, 0).load_icon()' || {
+  echo "ERROR: GTK cannot load the ck-messages icon in the image" >&2
+  exit 1
+}
 # Our refused-site page goes where Squid reads its templates. That folder is a link in the base image, so it
 # cannot come from the payload.
 squid_templates=$(chroot "$MNT" readlink -f /usr/share/squid/errors)/templates
