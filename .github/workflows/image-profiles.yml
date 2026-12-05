@@ -34,9 +34,9 @@ defaults:
   run:
     shell: bash
 
-# A new push to a pull request stops the old image builds (six 10-minute jobs); runs on develop are never cut short.
+# A new push to a pull request stops the old image builds (six 10-minute jobs); runs on develop get a group of their own, so none is cut short or replaced while it waits.
 concurrency:
-  group: image-profiles-${{ github.ref }}
+  group: image-profiles-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
