@@ -23,6 +23,8 @@ pub use error::Error;
 pub use files::apply_files;
 pub use load::{Loaded, blocking_problems, load};
 pub use root::Root;
-pub use sites::{applied_sites_sha256, apply_allowed_sites};
+pub use sites::{
+    applied_sites_sha256, apply_allowed_sites, apply_replacement, apply_saved_replacement, firewall,
+};
 pub use trust::{Booted, TRUST_MARKER, Trust, load_for_boot, load_last_good, write_trust};
 pub use usb_storage::{BLOCK_USB_STORAGE, boot_usb_devices, usb_storage_blocked};

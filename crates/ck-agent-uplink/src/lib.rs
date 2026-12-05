@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_agent_config::{
-    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, firewall, read_applied_config,
 };
 use ck_protocol::{
     ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
@@ -204,6 +204,7 @@ impl Uplink {
                 state: recorder,
             },
             allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
+            firewall: firewall(&Root::new(&self.root), settings),
             identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
         }

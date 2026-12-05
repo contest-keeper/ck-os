@@ -4,8 +4,8 @@
 use std::fs;
 
 use ck_agent_config::{
-    Error, Root, Trust, applied_sites_sha256, apply_allowed_sites, apply_basics, load,
-    load_for_boot, write_trust,
+    Error, Root, Trust, applied_sites_sha256, apply_allowed_sites, apply_basics, apply_replacement,
+    apply_saved_replacement, firewall, load, load_for_boot, write_trust,
 };
 use ck_crypto::ConfigSigningKey;
 use ck_protocol::allowed_sites_sha256;
@@ -406,4 +406,105 @@ fn settings_listing_a_name_before_its_parent_give_a_list_the_proxy_takes() {
     let list = stick.allowlist();
     let domains: Vec<&str> = list.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(domains, [".example.org"]);
+}
+
+#[test]
+fn a_replacing_list_wins_over_everything_until_it_is_reset() {
+    let stick = Stick::new(&[]);
+    stick.put(SETTINGS);
+    fs::create_dir_all(stick.path("etc/squid")).expect("squid folder");
+    fs::write(
+        stick.path("etc/squid/acl_allowed_domains.txt"),
+        ".image.example.org
+",
+    )
+    .expect("the image's list");
+    let settings = stick.boot().expect("boot").loaded.config.settings;
+    let report = || firewall(&stick.root, &settings).expect("a stick with a proxy");
+    let own = report();
+    assert_eq!(own.replaced_sha256, None);
+    assert_eq!(own.allowed, Some(vec!["*.example.org".to_owned()]));
+    let own_list = stick.allowlist();
+
+    // Saving the reported list unchanged allows exactly what was allowed before.
+    let same = own.allowed.expect("reported");
+    apply_replacement(&stick.root, &settings, Some(&same), &|| Ok(())).expect("replaced");
+    assert_eq!(stick.allowlist(), own_list);
+    assert_eq!(report().replaced_sha256, Some(allowed_sites_sha256(&same)));
+
+    // The replacement drops the settings' site, and the added list does not come on top of it.
+    let only = ["judge.example.net".to_owned()];
+    apply_replacement(&stick.root, &settings, Some(&only), &|| Ok(())).expect("replaced");
+    let added = ["added.example.net".to_owned()];
+    apply_allowed_sites(&stick.root, &settings, &added, &|| Ok(())).expect("kept, unused");
+    assert_eq!(
+        applied_sites_sha256(&stick.root, &settings),
+        allowed_sites_sha256(&added)
+    );
+    stick.boot().expect("boot");
+    assert_eq!(report().allowed, Some(only.to_vec()));
+
+    // A reload that fails keeps the list in force, for a replace and for a reset.
+    let before = stick.allowlist();
+    let fail = || Err("bad".to_owned());
+    apply_replacement(&stick.root, &settings, Some(&added), &fail).expect_err("reload");
+    apply_replacement(&stick.root, &settings, None, &fail).expect_err("reload");
+    assert_eq!(stick.allowlist(), before);
+    assert_eq!(report().replaced_sha256, Some(allowed_sites_sha256(&only)));
+
+    // An empty list blocks everything; it is not "no list".
+    apply_replacement(&stick.root, &settings, Some(&[]), &|| Ok(())).expect("blocked");
+    assert_eq!(report().allowed, Some(Vec::new()));
+    stick.boot().expect("boot");
+    assert_eq!(report().allowed, Some(Vec::new()));
+
+    // A damaged or hostile saved list blocks everything too, and is not reported as applied.
+    for bad in [
+        "{",
+        r#"["*.com"]"#,
+        r#"["a.org
+.com"]"#,
+    ] {
+        fs::write(stick.path("var/lib/ck/sites/replaced.json"), bad).expect("damage");
+        stick.boot().expect("boot");
+        assert_eq!(report().allowed, Some(Vec::new()), "{bad}");
+        assert_eq!(report().replaced_sha256, Some("0".repeat(64)), "{bad}");
+    }
+    // It holds before the settings are read, whatever they turn out to be.
+    fs::write(
+        stick.path("etc/squid/acl_allowed_domains.txt"),
+        ".image.example.org
+",
+    )
+    .expect("the image's list again");
+    apply_saved_replacement(&stick.root).expect("early");
+    assert_eq!(report().allowed, Some(Vec::new()));
+
+    // Reset: the settings' own list again, with the added one on top.
+    apply_replacement(&stick.root, &settings, None, &|| Ok(())).expect("reset");
+    assert_eq!(report().replaced_sha256, None);
+    assert_eq!(
+        report().allowed,
+        Some(vec![
+            "*.example.org".to_owned(),
+            "added.example.net".to_owned()
+        ])
+    );
+}
+
+#[test]
+fn a_list_too_long_for_a_heartbeat_is_left_out_whole() {
+    let stick = Stick::new(&[]);
+    stick.put(SETTINGS);
+    let settings = stick.boot().expect("boot").loaded.config.settings;
+    let names: Vec<String> = (0..201).map(|i| format!("a{i}.example.org")).collect();
+    let long = names.join(
+        "
+",
+    );
+    fs::write(stick.path("etc/squid/acl_allowed_domains.txt"), long).expect("long list");
+    assert_eq!(
+        firewall(&stick.root, &settings).expect("proxy").allowed,
+        None
+    );
 }
