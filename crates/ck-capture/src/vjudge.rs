@@ -96,9 +96,23 @@ impl Vjudge {
     }
 }
 
+/// `file` with `suffix` added to the whole name, so it is never `file` itself.
+fn beside(file: &Path, suffix: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Adds a line to `file`, replacing it whole: a half-written run id must never join the next one
 /// into the id of somebody else's run.
 fn add_line(file: &Path, run_id: u64) -> std::io::Result<()> {
+    // Held until the new file is in place: a team reset removes `file` under the same lock, so a
+    // write under way cannot bring the old team's runs back.
+    let lock = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(beside(file, ".lock"))?;
+    lock.lock()?;
     let mut lines = match std::fs::read_to_string(file) {
         Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -108,10 +122,7 @@ fn add_line(file: &Path, run_id: u64) -> std::io::Result<()> {
     lines.truncate(lines.rfind('\n').map_or(0, |end| end + 1));
     lines.push_str(&run_id.to_string());
     lines.push('\n');
-    // Added to the whole name, so it is never `file` itself.
-    let mut new = file.as_os_str().to_owned();
-    new.push(".new");
-    let new = PathBuf::from(new);
+    let new = beside(file, ".new");
     std::fs::write(&new, lines)?;
     std::fs::rename(new, file)
 }
@@ -613,6 +624,21 @@ mod tests {
         std::fs::write(&file, "7\n12").unwrap();
         add_line(&file, 9).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n9\n");
+        // While a team reset holds the lock nothing is written, and afterwards the runs it removed
+        // stay removed.
+        let reset = std::fs::File::open(beside(&file, ".lock")).unwrap();
+        reset.lock().unwrap();
+        let target = file.clone();
+        let writer = std::thread::spawn(move || add_line(&target, 10).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !writer.is_finished(),
+            "the write did not wait for the reset"
+        );
+        std::fs::remove_file(&file).unwrap();
+        drop(reset);
+        writer.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "10\n");
     }
 
     #[test]
