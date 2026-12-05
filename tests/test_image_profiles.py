@@ -50,7 +50,7 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("firmware-iwlwifi", kernel.split(","))
         self.assertNotIn("xfce", desktop)
         # A bare window manager runs no autostart entry and shows no notification without these two.
-        for package in ("icewm", "lightdm", "dex", "dunst"):
+        for package in ("icewm", "lightdm", "dex", "dunst", "x11-utils"):
             self.assertIn(package, desktop.split(","))
 
     def test_light_desktop_offers_no_terminal_run_box_or_home_overrides(self):

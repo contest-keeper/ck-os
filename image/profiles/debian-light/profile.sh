@@ -11,7 +11,8 @@ configure_debian_light_profile() {
   configure_debian_profile
   # IceWM draws the taskbar and menu; idesk the desktop icons (it has no file manager or "create launcher" menu);
   # dex runs the autostart entries and dunst shows notifications, which a bare window manager does neither of.
-  DESKTOP_PACKAGES=icewm,icewm-common,idesk,dex,dunst,volumeicon-alsa,alsa-utils,x11-xkb-utils,adwaita-icon-theme
+  # x11-utils has xdpyinfo: without it ck-recorder never sees the screen and records nothing.
+  DESKTOP_PACKAGES=icewm,icewm-common,idesk,dex,dunst,volumeicon-alsa,alsa-utils,x11-xkb-utils,x11-utils,adwaita-icon-theme
   DESKTOP_PACKAGES+=,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   PANEL_PACKAGES=
   SESSION_PACKAGE=icewm

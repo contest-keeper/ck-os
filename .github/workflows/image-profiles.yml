@@ -87,6 +87,7 @@ jobs:
           # Experimental: Debian with IceWM. Its checks run the IceWM versions of the desktop checks.
           - name: debian-light
             profile: debian-light
+            perf: true
             checks: true
             modes: all
             mirror: ''
