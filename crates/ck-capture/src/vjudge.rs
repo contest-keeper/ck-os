@@ -128,7 +128,8 @@ fn login(name: &str) -> Output {
     }
 }
 
-/// `("871412", "C")` in `/contest/submit/871412/C`.
+/// `("871412", "C")` in `/contest/submit/871412/C`; a practice submit `/problem/submit/{id}` is contest "0",
+/// the number the Hub gives runs that belong to no contest.
 fn submit_path(path: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     match parts.as_slice() {
@@ -136,6 +137,9 @@ fn submit_path(path: &str) -> Option<(String, String)> {
             if contest.bytes().all(|b| b.is_ascii_digit()) && !contest.is_empty() =>
         {
             Some(((*contest).to_owned(), (*problem).to_owned()))
+        }
+        ["problem", "submit", problem] if problem.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(("0".to_owned(), (*problem).to_owned()))
         }
         _ => None,
     }
@@ -559,6 +563,11 @@ mod tests {
         );
         assert_eq!(submit_path("/contest/submit/abc/C"), None);
         assert_eq!(submit_path("/contest/871412"), None);
+        assert_eq!(
+            submit_path("/problem/submit/12345"),
+            Some(("0".to_owned(), "12345".to_owned()))
+        );
+        assert_eq!(submit_path("/problem/submit/abc"), None);
         assert_eq!(solution_run("/solution/data/74477117"), Some(74_477_117));
         assert_eq!(solution_run("/solution/data/x"), None);
     }
