@@ -24,7 +24,27 @@ jobs:
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
           CK_TOOLCHAIN_REQUIRED: '1'
-        run: python3 -m unittest discover -s tests -v
+        # The tests wait on timers more than they compute, and one file holds 38 of the 139, so the
+        # individual tests are dealt out to one process per core, each with its own log.
+        run: |
+          out=$(mktemp -d)
+          python3 - >"$out/ids" <<'PY'
+          import unittest
+          def walk(s):
+              for t in s:
+                  yield from walk(t) if isinstance(t, unittest.TestSuite) else [t]
+          for t in walk(unittest.defaultTestLoader.discover("tests")):
+              print(t.id())
+          PY
+          [ -s "$out/ids" ]
+          split -n "r/$(nproc)" "$out/ids" "$out/shard."
+          for s in "$out"/shard.*; do
+            # shellcheck disable=SC2046 # test ids hold no spaces
+            (PYTHONPATH=tests python3 -m unittest -v $(cat "$s") >"$s.log" 2>&1 || echo "$s" >>"$out/failed") &
+          done
+          wait
+          cat "$out"/shard.*.log
+          if [ -e "$out/failed" ]; then echo "::error::a test shard failed"; exit 1; fi
   rust:
     permissions:
       contents: read
