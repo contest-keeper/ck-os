@@ -14,8 +14,9 @@ const SAID: &str = "VJudge page outside the contest: ";
 const MAX_WHAT: usize = 80;
 
 /// What to tell the Hub about this line of Squid's log, if it is a visit outside contest
-/// `contest_id`. `own_runs` holds the run ids this stick submitted, one a line.
-pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: &str) -> Option<String> {
+/// `contest_id`. `own_runs` holds the run ids this stick submitted, one a line; `None` when they
+/// cannot be read, and then no run is told, as any of them may be the stick's own.
+pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: Option<&str>) -> Option<String> {
     // Without a contest number every page would be outside.
     if contest_id.is_empty() || !contest_id.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -36,13 +37,16 @@ pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: &str) -> Option<St
     let url = line.split_whitespace().nth(6)?;
     let (_, asked) = site_and_path(method, url);
     let parts: Vec<&str> = asked.split('/').filter(|part| !part.is_empty()).collect();
-    let own = |run: &str| own_runs.lines().any(|line| line == run);
+    let own = |run: &str| own_runs.is_none_or(|runs| runs.lines().any(|line| line == run));
     let outside = match parts.as_slice() {
         ["solution", "data", run, ..] => !own(run),
         ["contest", "submit", contest, ..] if method == "POST" => *contest != contest_id,
         ["problem", "submit", ..] if method == "POST" => true,
         _ => {
-            let page = method == "GET" && entry["type"].as_str()?.starts_with("text/html");
+            // A redirect is not a page: where it leads has a line of its own.
+            let redirect = (300..400).contains(&entry["status"].as_u64()?);
+            let page =
+                method == "GET" && !redirect && entry["type"].as_str()?.starts_with("text/html");
             page && !allowed_page(&parts, contest_id, own)
         }
     };
@@ -121,7 +125,7 @@ mod tests {
 
     fn page(path: &str) -> Option<String> {
         let url = format!("https://vjudge.net{path}");
-        vjudge_outside(&line("GET", &url, HTML), "872949", "111\n222\n")
+        vjudge_outside(&line("GET", &url, HTML), "872949", Some("111\n222\n"))
     }
 
     #[test]
@@ -204,7 +208,7 @@ mod tests {
     fn run_data_and_submits_are_judged_whatever_they_answer_and_other_data_never() {
         let told = |method: &str, path: &str| {
             let url = format!("https://vjudge.net{path}");
-            vjudge_outside(&line(method, &url, JSON), "872949", "111\n")
+            vjudge_outside(&line(method, &url, JSON), "872949", Some("111\n"))
         };
         assert_eq!(
             told("POST", "/solution/data/333").unwrap(),
@@ -229,7 +233,7 @@ mod tests {
     #[test]
     fn other_sites_tunnels_refusals_and_a_stick_without_a_contest_number_are_silent() {
         let url = "https://vjudge.net/status";
-        let at = |line: &str, contest: &str| vjudge_outside(line, contest, "");
+        let at = |line: &str, contest: &str| vjudge_outside(line, contest, Some(""));
         assert!(at(&line("GET", url, HTML), "1").is_some());
         assert!(at(&line("GET", "https://WWW.VJudge.net./status", HTML), "1").is_some());
         for other in [
@@ -241,6 +245,12 @@ mod tests {
         assert_eq!(at(&line("CONNECT", "vjudge.net:443", "-"), "1"), None);
         let refused = line("GET", url, HTML).replace("TCP_MISS", "TCP_DENIED");
         assert_eq!(at(&refused, "1"), None);
+        let redirected = line("GET", url, HTML).replace("/200", "/302");
+        assert_eq!(at(&redirected, "1"), None);
+        // Runs that cannot be read tell no run, and still tell other pages.
+        let run = line("GET", "https://vjudge.net/solution/5", HTML);
+        assert_eq!(vjudge_outside(&run, "1", None), None);
+        assert!(vjudge_outside(&line("GET", url, HTML), "1", None).is_some());
         for contest in ["", "abc", "12a"] {
             assert_eq!(at(&line("GET", url, HTML), contest), None, "{contest:?}");
         }

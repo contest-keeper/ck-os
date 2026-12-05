@@ -7,8 +7,7 @@
 //! involved. A sign-in (`POST /user/login`, a 2xx when taken) names the user before any submit.
 //! Only public facts leave this module: no password, cookie, access code or source code.
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_crypto::sha256_hex;
@@ -77,11 +76,7 @@ impl Vjudge {
         let Some(file) = &self.runs else {
             return;
         };
-        let kept = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(file)
-            .and_then(|mut file| writeln!(file, "{run_id}"));
+        let kept = add_line(file, run_id);
         if let Err(error) = kept {
             tracing::warn!("a run id cannot be kept, opening that run will be flagged: {error}");
         }
@@ -99,6 +94,23 @@ impl Vjudge {
             .map(|waiting| event(waiting, None, None))
             .collect()
     }
+}
+
+/// Adds a line to `file`, replacing it whole: a half-written run id must never join the next one
+/// into the id of somebody else's run.
+fn add_line(file: &Path, run_id: u64) -> std::io::Result<()> {
+    let mut lines = match std::fs::read_to_string(file) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Writing over a file that cannot be read would lose the runs in it.
+        Err(error) => return Err(error),
+    };
+    lines.truncate(lines.rfind('\n').map_or(0, |end| end + 1));
+    lines.push_str(&run_id.to_string());
+    lines.push('\n');
+    let new = file.with_extension("new");
+    std::fs::write(&new, lines)?;
+    std::fs::rename(new, file)
 }
 
 fn event(waiting: &Awaiting, author: Option<&str>, judge_time_ms: Option<i64>) -> Output {
@@ -590,6 +602,10 @@ mod tests {
             let _ = rule.on_response(&head, &json_answer(200, &format!(r#"{{"runId":{run}}}"#)));
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n8\n");
+        // A line cut short by a full disk or a power cut is dropped, not glued to the next.
+        std::fs::write(&file, "7\n12").unwrap();
+        add_line(&file, 9).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n9\n");
     }
 
     #[test]

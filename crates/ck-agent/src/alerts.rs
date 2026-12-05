@@ -34,9 +34,16 @@ fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<String> {
     if !line.to_ascii_lowercase().contains("vjudge.net") {
         return None;
     }
-    // No file yet means nothing was submitted.
-    let own = std::fs::read_to_string(runs).unwrap_or_default();
-    ck_capture::vjudge_outside(line, contest_id, &own)
+    let own = match std::fs::read_to_string(runs) {
+        Ok(own) => Some(own),
+        // No file yet means nothing was submitted.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(error) => {
+            tracing::warn!("the stick's own runs cannot be read, so no run is flagged: {error}");
+            None
+        }
+    };
+    ck_capture::vjudge_outside(line, contest_id, own.as_deref())
 }
 
 /// Says which refusals or pages become alerts: each once, and not too many, not too close together.
