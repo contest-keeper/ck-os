@@ -1,0 +1,11 @@
+#!/bin/sh
+# Reads the largest files of Firefox and VSCodium into memory once the desktop is up. From a stick their first start
+# is mostly reading these in small pieces; read in one go beforehand, it is far shorter. The copy is only cache: the
+# kernel drops it when a program needs the memory.
+sleep 5
+# On a machine short of memory the copy would push out what is already in use.
+available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+[ "${available:-0}" -ge 1500000 ] || exit 0
+# Idle disk priority: what the contestant opens meanwhile is read first.
+exec ionice -c3 nice -n19 cat /usr/lib/firefox/libxul.so /usr/lib/firefox/omni.ja /usr/lib/firefox/browser/omni.ja \
+  /usr/share/codium/codium /usr/share/codium/resources/app/out/vs/workbench/workbench.desktop.main.js >/dev/null 2>&1
