@@ -43,7 +43,7 @@ pub trait Executor {
     }
 
     /// Checks the proxy's configuration and makes the proxy read it, for
-    /// [`Action::SetAllowedSites`].
+    /// the allowed-sites actions.
     ///
     /// # Errors
     /// A short reason, shown in the log only. The proxy still has its old list then.
@@ -165,6 +165,18 @@ impl Uplink {
                 sites,
                 &|| executor.reload_proxy(),
             ),
+            Action::ReplaceAllowedSites { sites } => ck_agent_config::apply_replacement(
+                &Root::new(&self.root),
+                &self.config.settings,
+                Some(sites),
+                &|| executor.reload_proxy(),
+            ),
+            Action::ResetAllowedSites => ck_agent_config::apply_replacement(
+                &Root::new(&self.root),
+                &self.config.settings,
+                None,
+                &|| executor.reload_proxy(),
+            ),
             Action::SetIdentityRequired { mode } => {
                 keep_identity_required(&self.root, *mode).map_err(|error| error.to_string())
             }
@@ -232,6 +244,8 @@ fn kind_of(action: &Action) -> &'static str {
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
         Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
+        Action::ResetAllowedSites => "reset_allowed_sites",
         Action::SetIdentityRequired { .. } => "set_identity_required",
         _ => "unknown",
     }

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, apply_files, bluetooth_unblock_needed,
-    finish_bluetooth_unblock, load_for_boot, write_trust,
+    Error, Root, Trust, apply_basics, apply_branding, apply_files, apply_saved_replacement,
+    bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -141,6 +141,9 @@ fn main() -> ExitCode {
 }
 
 fn apply_config(root: &Root) -> ExitCode {
+    if let Err(error) = apply_saved_replacement(root) {
+        tracing::error!("the saved list of allowed sites was not applied: {error}");
+    }
     let booted = match load_for_boot(root) {
         Ok(booted) => booted,
         Err(Error::SettingsMissing(path)) => {
