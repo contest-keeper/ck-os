@@ -186,6 +186,8 @@ impl Uplink {
         }
         let settings = &self.config.settings;
         Heartbeat {
+            // shortcut: not reported until the replace-allowlist PR (ck-os #222) fills it in.
+            firewall: None,
             screen_unlock: screen_unlock_supported(&self.root),
             screenshot: screenshot_supported(&self.root),
             recording_control: recording_control_supported(&self.root),
