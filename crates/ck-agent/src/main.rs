@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, bluetooth_unblock_needed,
+    Error, Root, Trust, apply_basics, apply_branding, apply_files, bluetooth_unblock_needed,
     finish_bluetooth_unblock, load_for_boot, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
 
 mod admin_account;
+mod alerts;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -176,6 +177,10 @@ fn apply_config(root: &Root) -> ExitCode {
     }
     if let Err(error) = apply_branding(root, &loaded) {
         tracing::error!("applying the branding failed: {error}");
+        failed = true;
+    }
+    if let Err(error) = apply_files(root, &loaded) {
+        tracing::error!("placing the files failed: {error}");
         failed = true;
     }
     if root.is_real_root() {
@@ -564,6 +569,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
 
     if !once {
         answer_messages(root, &uplink);
+        alerts::watch(root, &root.join(PROXY_LOG));
     }
     if !enrolled(&uplink, once) {
         return ExitCode::FAILURE;

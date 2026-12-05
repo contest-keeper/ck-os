@@ -19,6 +19,9 @@ table inet ck_netlock {
 
 		ct state established,related accept
 		socket cgroupv2 level 1 "cknet.slice" accept
+		# The kernel sends these itself, from a socket that is in no slice, so the rule above never matches them.
+		# Without them IPv6 neighbours (the router) cannot be found and IPv6 on the Wi-Fi stops after the first minutes.
+		icmpv6 type { 133, 135, 136 } accept
 		# Everyone else may only talk to Squid, not to the local name resolver.
 		oifname "lo" tcp dport 3128 accept
 	}

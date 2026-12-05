@@ -13,7 +13,9 @@ mod recordings;
 pub use commands::Executor;
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
-pub use messages::{Answer, Desk, Entry, Sender, keep_message};
+pub use messages::{
+    Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
+};
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
@@ -23,7 +25,9 @@ use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ck_agent_config::{PendingEnrolment, Root, blocking_problems, read_applied_config};
+use ck_agent_config::{
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+};
 use ck_protocol::{
     ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
@@ -48,8 +52,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Time after which a flush stops starting new requests.
 const FLUSH_BUDGET: Duration = Duration::from_secs(20);
 const SEQUENCE_FILE: &str = "var/lib/ck/queue/heartbeat.json";
-/// The most the Hub may answer with. A few commands are a few kilobytes.
-const MAX_ANSWER_BYTES: u64 = 64 * 1024;
+/// The most the Hub may answer with. A full list of allowed sites is about 52 KB, and a reply may
+/// carry an old and a new one next to other commands.
+const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 /// How long one heartbeat may take. A slow network must not make the next one late.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -92,6 +97,15 @@ pub fn screen_unlock_supported(root: &Path) -> bool {
 /// Whether this image carries the helper that takes a picture of the screen.
 pub fn screenshot_supported(root: &Path) -> bool {
     root.join("usr/local/bin/ck-screenshot").is_file()
+}
+
+/// Whether this image carries the recorder and the service that runs it, which the Hub can then start
+/// and stop.
+pub fn recording_control_supported(root: &Path) -> bool {
+    root.join("usr/local/bin/ck-recorder").is_file()
+        && root
+            .join("etc/systemd/system/ck-recorder.service")
+            .is_file()
 }
 
 /// One stick's reporting state: who it is, which boot this is, and the next sequence number.
@@ -174,6 +188,7 @@ impl Uplink {
         Heartbeat {
             screen_unlock: screen_unlock_supported(&self.root),
             screenshot: screenshot_supported(&self.root),
+            recording_control: recording_control_supported(&self.root),
             stick_id: self.config.stick_id.clone(),
             boot_id: self.boot_id.clone(),
             seq: self.seq,
@@ -188,6 +203,8 @@ impl Uplink {
                 mode: settings.recording.mode,
                 state: recorder,
             },
+            allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
+            identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
         }
     }

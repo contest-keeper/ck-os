@@ -3,8 +3,12 @@
 
 use std::fs;
 
-use ck_agent_config::{Error, Root, Trust, apply_basics, load, load_for_boot, write_trust};
+use ck_agent_config::{
+    Error, Root, Trust, applied_sites_sha256, apply_allowed_sites, apply_basics, load,
+    load_for_boot, write_trust,
+};
 use ck_crypto::ConfigSigningKey;
+use ck_protocol::allowed_sites_sha256;
 use tempfile::TempDir;
 
 const SETTINGS: &str = r#"{
@@ -224,12 +228,12 @@ fn a_signed_file_of_another_stick_is_refused_once_the_stick_is_set_up() {
     // The same stick with new signed settings is taken.
     let changed = SETTINGS.replace(
         r#"["example.org"]"#,
-        r#"["example.org", "new.example.org"]"#,
+        r#"["example.org", "new.example.net"]"#,
     );
     stick.put_signed(&key, &changed);
     let booted = stick.boot().expect("new settings of this stick");
     assert_eq!(booted.trust, Trust::Verified);
-    assert!(stick.allowlist().contains("new.example.org"));
+    assert!(stick.allowlist().contains("new.example.net"));
 }
 
 #[test]
@@ -306,4 +310,100 @@ fn a_damaged_copy_of_the_last_settings_is_no_last_good_instead_of_a_failure() {
     fs::write(stick.path("etc/ck/config.json"), b"{ not json").expect("damage the copy");
     stick.put(OTHER_STICK); // no longer matches its signature: refused, and the copy is no use either
     assert!(rejected(&stick.boot()));
+}
+
+#[test]
+fn the_saved_allowed_sites_are_applied_at_boot_without_a_hub() {
+    let stick = Stick::new(&[]);
+    stick.put(SETTINGS);
+    fs::create_dir_all(stick.path("var/lib/ck/sites")).expect("folder");
+    fs::write(
+        stick.path("var/lib/ck/sites/allowed.json"),
+        r#"["*.judge.example.net","docs.example.org"]"#,
+    )
+    .expect("saved list");
+    let booted = stick.boot().expect("boot");
+    let list = stick.allowlist();
+    assert!(list.contains("\n.example.org\n"), "{list}");
+    assert!(list.contains("\n.judge.example.net\n"), "{list}");
+    // Covered by the settings' own wildcard: listing both would stop the proxy.
+    assert!(!list.contains("docs.example.org"), "{list}");
+    assert_eq!(
+        applied_sites_sha256(&stick.root, &booted.loaded.config.settings),
+        allowed_sites_sha256(&[
+            "docs.example.org".to_owned(),
+            "*.judge.example.net".to_owned()
+        ])
+    );
+
+    // A damaged or hostile saved list reaches nothing, and the stick says it has none.
+    for bad in ["{", r#"["*.com"]"#] {
+        fs::write(stick.path("var/lib/ck/sites/allowed.json"), bad).expect("damage");
+        stick.boot().expect("boot");
+        assert!(!stick.allowlist().contains("judge"));
+        assert_eq!(
+            applied_sites_sha256(&stick.root, &booted.loaded.config.settings),
+            allowed_sites_sha256(&[])
+        );
+    }
+}
+
+#[test]
+fn the_sites_go_on_top_of_the_images_list_and_leave_it_as_it_was_when_cleared() {
+    let stick = Stick::new(&[]);
+    stick.put(&SETTINGS.replace(r#"["example.org"]"#, "[]"));
+    let list = stick.path("etc/squid/acl_allowed_domains.txt");
+    fs::create_dir_all(list.parent().expect("parent")).expect("squid folder");
+    fs::write(&list, ".image.example.org\n").expect("the image's list");
+    let settings = stick.boot().expect("boot").loaded.config.settings;
+    let hash = allowed_sites_sha256;
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&[]));
+
+    let sites = ["judge.example.net".to_owned()];
+    apply_allowed_sites(&stick.root, &settings, &sites, &|| Ok(())).expect("applied");
+    assert!(stick.allowlist().contains(".image.example.org\n"));
+    assert!(stick.allowlist().contains("judge.example.net\n"));
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&sites));
+    // The same list again reloads again: the file alone does not show that the proxy read it.
+    let reloads = std::cell::Cell::new(0);
+    let reload = || {
+        reloads.set(reloads.get() + 1);
+        Ok(())
+    };
+    apply_allowed_sites(&stick.root, &settings, &sites, &reload).expect("same");
+    assert_eq!(reloads.get(), 1);
+
+    // A reload that fails keeps the old list, and the old hash.
+    let before = stick.allowlist();
+    let other = ["other.example.net".to_owned()];
+    apply_allowed_sites(&stick.root, &settings, &other, &|| Err("bad".to_owned()))
+        .expect_err("the reload failed");
+    assert_eq!(stick.allowlist(), before);
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&sites));
+
+    // A file that does not hold the saved list is not reported as applied.
+    fs::write(&list, ".image.example.org\n").expect("overwrite");
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), "0".repeat(64));
+    stick.boot().expect("boot");
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&sites));
+
+    apply_allowed_sites(&stick.root, &settings, &[], &|| Ok(())).expect("cleared");
+    assert_eq!(stick.allowlist(), ".image.example.org\n");
+    assert_eq!(applied_sites_sha256(&stick.root, &settings), hash(&[]));
+}
+
+#[test]
+fn settings_listing_a_name_before_its_parent_give_a_list_the_proxy_takes() {
+    let stick = Stick::new(&[]);
+    stick.put(&SETTINGS.replace(
+        r#"["example.org"]"#,
+        r#"["docs.example.org", "Example.org"]"#,
+    ));
+    let settings = stick.boot().expect("boot").loaded.config.settings;
+    let sites = ["judge.example.net".to_owned()];
+    apply_allowed_sites(&stick.root, &settings, &sites, &|| Ok(())).expect("applied");
+    apply_allowed_sites(&stick.root, &settings, &[], &|| Ok(())).expect("cleared");
+    let list = stick.allowlist();
+    let domains: Vec<&str> = list.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(domains, [".example.org"]);
 }

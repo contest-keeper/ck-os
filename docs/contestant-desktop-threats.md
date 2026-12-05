@@ -20,6 +20,7 @@ what to block, how, and how we test it as `contestant`.
 | 13 | Reading other contestants or admin data (`/home/*`, `/ck-config`, token) | `/ck-config` root-only 0700 or read via agent only; `/home` mode 0750 | `cat /ck-config/*` denied |
 | 14 | Persistence across reset (cron, autostart, `~/.config`) | Reset recreates `contestant` from template (#16); no cron for the user | After reset, home matches template |
 | 15 | Screen lock bypass and sleep | Lock screen only via Hub command (#1); screensaver passwordless guard decided with lane B | Manual lock unavailable or agent-controlled |
+| 16 | A file on the Desktop or in Documents that the admin did not choose (CKCONFIG edited, file swapped, hostile name) | The list is part of the signed settings; the agent copies a file only when its size and SHA-256 match; names are checked in the settings (no folders, hidden, reserved or `.desktop` names); a name that exists is never replaced and a folder that is a link is not followed; files are root-owned `0644`, never executable; what an earlier boot placed and the settings no longer list is taken back only while it still has the placed bytes | `files` tests in `ck-agent-config` |
 
 ## What the contestant can run
 

@@ -8,6 +8,7 @@ use ck_protocol::{Settings, StickConfig, UploadMode, Wifi};
 use crate::error::Error;
 use crate::load::Loaded;
 use crate::root::Root;
+use crate::sites::{apply_saved, merged};
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
@@ -53,9 +54,9 @@ polkit.addRule(function (action, subject) {
   }
 });
 "#;
-const SQUID_ALLOWLIST: &str = "/etc/squid/acl_allowed_domains.txt";
+pub(crate) const SQUID_ALLOWLIST: &str = "/etc/squid/acl_allowed_domains.txt";
 
-const GENERATED: &str = "# Written at boot by ck-agent from the admin tool settings\n";
+pub(crate) const GENERATED: &str = "# Written at boot by ck-agent from the admin tool settings\n";
 
 /// Applies the settings that need no restart of anything: the root-only copy of the settings and
 /// its hash, team and site, the recorder settings and the proxy allowlist.
@@ -136,15 +137,7 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         None => remove(root, WIFI_CONNECTION)?,
     }
 
-    // No sites chosen: keep the image's own list rather than block everything.
-    if let Some(list) = allowlist(settings) {
-        keep_image_copy(root, SQUID_ALLOWLIST)?;
-        write(root, SQUID_ALLOWLIST, list.as_bytes(), 0o644)?;
-    } else {
-        // A list written for an earlier boot is replaced by the image's own, not kept.
-        tracing::warn!("no allowed sites in the settings; using the image's list");
-        restore_image_copy(root, SQUID_ALLOWLIST)?;
-    }
+    apply_saved(root, settings)?;
 
     // Last: the copy and its hash say "these settings are applied" (the self-test compares the hash, and a
     // refused file falls back to the copy), so they must not move ahead of the files they describe.
@@ -256,6 +249,27 @@ pub(crate) fn restore_image_copy(root: &Root, absolute: &str) -> Result<(), Erro
     }
 }
 
+/// The image's own version of the proxy's list, or `None` when the image has none.
+pub(crate) fn image_list(root: &Root) -> Result<Option<String>, Error> {
+    let copy = image_copy_path(SQUID_ALLOWLIST);
+    let path = if exists(root, &copy)? {
+        copy.as_str()
+    } else if exists(root, &image_absent_path(SQUID_ALLOWLIST))? {
+        return Ok(None);
+    } else {
+        // Never changed, so the file in place is the image's.
+        SQUID_ALLOWLIST
+    };
+    match fs::read_to_string(root.path(path)) {
+        Ok(list) => Ok(Some(list)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(
+            format!("reading the image's {SQUID_ALLOWLIST}"),
+            e,
+        )),
+    }
+}
+
 /// Removes a file written by an earlier boot. A file that is not there is fine.
 fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
     match fs::remove_file(root.path(absolute)) {
@@ -265,13 +279,17 @@ fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
     }
 }
 
+/// The shortest wait after the desktop appears before the recorder starts.
+const MIN_START_DELAY_S: u64 = 30;
+
 /// Shell variables that `ck-recorder` reads with `.`.
 fn recording_conf(config: &StickConfig) -> String {
     let recording = &config.settings.recording;
     let mut conf = format!(
         "{GENERATED}MODE={}\nSTART_DELAY={}\n",
         recording.mode.as_str(),
-        recording.start_delay_s
+        // The contestant must have the privacy notice on screen before anything is recorded.
+        recording.start_delay_s.max(MIN_START_DELAY_S)
     );
     if let Some(start_at) = recording.start_at {
         let _ = writeln!(conf, "START_AT=\"{start_at}\"");
@@ -288,24 +306,24 @@ fn recording_conf(config: &StickConfig) -> String {
     conf
 }
 
-/// One site per line with a leading dot, so Squid also allows the subdomains. Names are lowercased
-/// and each one is listed once.
-fn allowlist(settings: &Settings) -> Option<String> {
-    let mut sites: Vec<String> = Vec::new();
-    for site in &settings.network.allowed_domains {
-        let site = site.trim_start_matches('.').to_ascii_lowercase();
-        if !sites.contains(&site) {
-            sites.push(site);
-        }
-    }
+/// One site per line with a leading dot, so Squid also allows the subdomains.
+pub(crate) fn allowlist(settings: &Settings) -> Option<String> {
+    let sites: Vec<String> = settings
+        .network
+        .allowed_domains
+        .iter()
+        .map(|site| format!(".{}", site.trim_start_matches('.')))
+        .collect();
     if sites.is_empty() {
         return None;
     }
-    let mut list = GENERATED.to_owned();
-    for site in sites {
-        let _ = writeln!(list, ".{site}");
-    }
-    Some(list)
+    Some(merged(
+        &sites.join(
+            "
+",
+        ),
+        &[],
+    ))
 }
 
 /// Replaces the file in one step, so a crash never leaves a half-written file: the content goes to

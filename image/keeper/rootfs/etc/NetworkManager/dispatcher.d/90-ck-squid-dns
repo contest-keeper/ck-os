@@ -1,0 +1,22 @@
+#!/bin/sh
+# Squid reads the DNS servers once, when it starts. At the first boot it starts before the Wi-Fi has an
+# address, so it has no DNS servers and every allowed site (vjudge.net too) fails until Squid is restarted.
+# This restarts Squid when the DNS servers differ from the ones it started with.
+# Squid's unit calls it with the action "squid-start" to record them. CK_RESOLV and CK_STAMP are for the tests.
+resolv=${CK_RESOLV:-/run/systemd/resolve/resolv.conf}
+stamp=${CK_STAMP:-/run/ck-squid-dns}
+servers() { grep '^nameserver[[:space:]]' "$resolv" 2>/dev/null | sort | cksum; }
+
+case "$2" in
+squid-start) servers >"$stamp" ;;
+up | dhcp4-change | dhcp6-change | dns-change)
+	# NetworkManager hands the servers to systemd-resolved around the time this runs, so wait for them to differ
+	# from Squid's (a non-empty file may still hold the old ones). If they never do, nothing needs restarting.
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		[ "$(servers)" != "$(cat "$stamp" 2>/dev/null)" ] && break
+		sleep 1
+	done
+	[ "$(servers)" = "$(cat "$stamp" 2>/dev/null)" ] || systemctl try-restart --no-block squid.service
+	;;
+esac
+exit 0

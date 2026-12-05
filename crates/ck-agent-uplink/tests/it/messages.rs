@@ -2,7 +2,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use ck_agent_uplink::{Queue, Sender, Uplink, keep_message};
-use ck_protocol::{EventKind, Timestamp};
+use ck_protocol::{EventKind, IdentityRequired, Timestamp};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -64,171 +64,144 @@ fn the_desk_takes_plain_messages_and_refuses_the_rest() {
     assert_eq!(read[6].from, Sender::Team);
 }
 
-/// The name is asked only while the settings carry the protocol's default, and is taken once.
+fn desk_with(root: &std::path::Path, extra: &str) -> ck_agent_uplink::Desk {
+    fs::create_dir_all(root.join("etc/ck")).expect("folder");
+    let file = format!(
+        r#"{{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
+            "team":"Team A","site":"Lab 1",{extra}"api":{{"url":"http://127.0.0.1:9"}}}}"#
+    );
+    fs::write(root.join("etc/ck/config.json"), file).expect("settings");
+    Uplink::load(root)
+        .expect("load")
+        .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"))
+}
+
+fn queued(root: &std::path::Path) -> Vec<(EventKind, serde_json::Value)> {
+    let events = Queue::open(root.join("var/lib/ck/queue"))
+        .expect("queue")
+        .pending()
+        .expect("pending");
+    events
+        .into_iter()
+        .map(|(_, event)| (event.kind, event.payload))
+        .collect()
+}
+
+/// Exactly one name is asked, per the mode; `none` asks nothing and takes nothing.
 #[test]
-fn a_team_is_named_once_until_a_reset() {
+fn only_the_mode_in_force_is_asked_and_it_is_taken_once() {
+    let start = Instant::now();
+    let say = |text: &str| json!({ "identity": text }).to_string().into_bytes();
+
+    let dir = TempDir::new().expect("temp dir");
+    let mut none = desk_with(dir.path(), "");
+    assert_eq!(
+        none.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::None
+    );
+    assert!(none.answer(&say("Ana"), start, at()).error.is_some());
+
     let dir = TempDir::new().expect("temp dir");
     let root = dir.path();
-    fs::create_dir_all(root.join("etc/ck")).expect("folder");
-    let settings = |team: &str| {
-        let file = format!(
-            r#"{{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
-                "team":"{team}","site":"Lab 1","api":{{"url":"http://127.0.0.1:9"}}}}"#
-        );
-        fs::write(root.join("etc/ck/config.json"), file).expect("settings");
-        Uplink::load(root)
-            .expect("load")
-            .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"))
-    };
-    let start = Instant::now();
-    let name = |team: &str| {
-        json!({ "team": team, "person": "Ana Pop" })
-            .to_string()
-            .into_bytes()
-    };
-
-    let named = settings("Team A").answer(&name("Other"), start, at());
-    assert!(!named.ask_team && named.error.is_some());
-
-    let mut desk = settings("default team");
-    assert!(desk.answer(b"{}", start, at()).ask_team);
-    for bad in ["  ", "default team", "a\nb", &"x".repeat(65)] {
+    let mut desk = desk_with(root, r#""identity_required":"name","#);
+    assert_eq!(
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Name
+    );
+    // Hostile or empty answers are refused and nothing is queued.
+    for bad in ["  ", "a\nb", &"x".repeat(65)] {
         assert!(
-            desk.answer(&name(bad), start, at()).error.is_some(),
+            desk.answer(&say(bad), start, at()).error.is_some(),
             "{bad:?}"
         );
     }
-    // Both names are required: a team without a person, or a person that is blank or hostile, is refused.
     for bad in [
-        json!({"team": "The Segfaults"}),
-        json!({"team": "The Segfaults", "person": "  "}),
-        json!({"team": "The Segfaults", "person": "a
-b"}),
-        json!({"team": "The Segfaults", "person": "x".repeat(65)}),
-        json!({"team": "The Segfaults", "person": 7}),
+        json!({"identity": 7}),
+        json!({"name": "Ana"}),
+        json!({"team": "T"}),
     ] {
         assert!(
             desk.answer(bad.to_string().as_bytes(), start, at())
                 .error
-                .is_some(),
-            "{bad}"
+                .is_some()
         );
     }
-    let taken = desk.answer(&name(" The Segfaults "), start, at());
-    assert_eq!((taken.error, taken.ask_team), (None, false));
-    // The reply may have been lost: the same name asked again still succeeds, without a second event.
-    let repeated = desk.answer(&name("The Segfaults"), start, at());
-    assert_eq!(repeated.error, None);
-    // Other names are refused once they are saved.
-    let other = json!({"team": "The Segfaults", "person": "Someone Else"}).to_string();
-    assert!(desk.answer(other.as_bytes(), start, at()).error.is_some());
-    // After a restart of the agent too.
-    let again = settings("default team").answer(&name("Other"), start, at());
-    assert!(!again.ask_team && again.error.is_some());
-
-    let events = Queue::open(root.join("var/lib/ck/queue"))
-        .expect("queue")
-        .pending()
-        .expect("pending");
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].1.kind, EventKind::Team);
+    let taken = desk.answer(&say(" Ana Pop "), start, at());
     assert_eq!(
-        events[0].1.payload,
-        json!({"team": "The Segfaults", "person": "Ana Pop"})
+        (taken.error, taken.ask_identity),
+        (None, IdentityRequired::None)
+    );
+    // A lost reply: the same answer again succeeds without a second event; another one is refused.
+    assert_eq!(desk.answer(&say("Ana Pop"), start, at()).error, None);
+    assert!(desk.answer(&say("Someone"), start, at()).error.is_some());
+    assert_eq!(
+        queued(root),
+        [(EventKind::Name, json!({"name": "Ana Pop"}))]
+    );
+    // After an agent restart it is not asked again.
+    let mut again = desk_with(root, r#""identity_required":"name","#);
+    assert_eq!(
+        again.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::None
     );
 }
 
-/// The name is queued before it is saved: when saving fails, the retry saves the queued name, not a new one.
 #[test]
-fn a_queued_team_name_is_saved_on_retry_and_queued_once() {
+fn a_team_name_is_asked_alone_and_the_default_name_is_refused() {
+    let start = Instant::now();
     let dir = TempDir::new().expect("temp dir");
     let root = dir.path();
-    fs::create_dir_all(root.join("etc/ck")).expect("folder");
-    fs::write(
-        root.join("etc/ck/config.json"),
-        r#"{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
-            "team":"default team","site":"Lab 1","api":{"url":"http://127.0.0.1:9"}}"#,
-    )
-    .expect("settings");
-    let mut desk = Uplink::load(root)
-        .expect("load")
-        .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"));
-    let start = Instant::now();
-    let name = |team: &str, person: &str| {
-        json!({ "team": team, "person": person })
-            .to_string()
-            .into_bytes()
-    };
-
-    // A folder where the file belongs makes the save fail after the event was queued.
-    let file = root.join("var/lib/ck/messages/team");
-    fs::create_dir_all(&file).expect("blocker");
-    let first = desk.answer(&name("First", "Ana Pop"), start, at());
-    assert!(first.error.is_some() && first.ask_team);
-    fs::remove_dir(&file).expect("unblock");
-
-    let retry = desk.answer(&name("Second", "Someone Else"), start, at());
-    assert_eq!((retry.error, retry.ask_team), (None, false));
-    assert_eq!(fs::read_to_string(&file).expect("saved"), "First");
-    let person = root.join("var/lib/ck/messages/person");
-    assert_eq!(fs::read_to_string(person).expect("saved"), "Ana Pop");
-    let events = Queue::open(root.join("var/lib/ck/queue"))
-        .expect("queue")
-        .pending()
-        .expect("pending");
-    assert_eq!(events.len(), 1);
+    let mut desk = desk_with(root, r#""identity_required":"team","#);
+    let say = |text: &str| json!({ "identity": text }).to_string().into_bytes();
     assert_eq!(
-        events[0].1.payload,
-        json!({"team": "First", "person": "Ana Pop"})
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Team
     );
-}
-
-/// The agent restarts after a failed save: the new desk finishes the pair that was chosen first.
-#[test]
-fn a_restart_after_a_failed_save_keeps_the_first_pair_and_queues_it_once() {
-    let dir = TempDir::new().expect("temp dir");
-    let root = dir.path();
-    fs::create_dir_all(root.join("etc/ck")).expect("folder");
-    fs::write(
-        root.join("etc/ck/config.json"),
-        r#"{"schema":2,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"s",
-            "team":"default team","site":"Lab 1","api":{"url":"http://127.0.0.1:9"}}"#,
-    )
-    .expect("settings");
-    let desk = || {
-        Uplink::load(root)
-            .expect("load")
-            .desk(Queue::open(root.join("var/lib/ck/queue")).expect("queue"))
-    };
-    let names = |team: &str, person: &str| {
-        json!({ "team": team, "person": person })
-            .to_string()
-            .into_bytes()
-    };
-    let start = Instant::now();
-
-    let file = root.join("var/lib/ck/messages/team");
-    fs::create_dir_all(&file).expect("blocker");
     assert!(
-        desk()
-            .answer(&names("First", "Ana Pop"), start, at())
+        desk.answer(&say("default team"), start, at())
             .error
             .is_some()
     );
-    fs::remove_dir(&file).expect("unblock");
-
-    let retry = desk().answer(&names("Second", "Someone Else"), start, at());
-    assert_eq!((retry.error, retry.ask_team), (None, false));
-    assert_eq!(fs::read_to_string(&file).expect("saved"), "First");
-    let person = root.join("var/lib/ck/messages/person");
-    assert_eq!(fs::read_to_string(person).expect("saved"), "Ana Pop");
-    let events = Queue::open(root.join("var/lib/ck/queue"))
-        .expect("queue")
-        .pending()
-        .expect("pending");
-    assert_eq!(events.len(), 1);
+    assert_eq!(desk.answer(&say("The Segfaults"), start, at()).error, None);
     assert_eq!(
-        events[0].1.payload,
-        json!({"team": "First", "person": "Ana Pop"})
+        queued(root),
+        [(EventKind::Team, json!({"team": "The Segfaults"}))]
     );
+}
+
+/// The Hub changes the mode: it is asked again at the next boot, as the new kind, and a failed save is retried
+/// without a second event.
+#[test]
+fn a_new_mode_from_the_hub_asks_again_and_a_failed_save_queues_once() {
+    let start = Instant::now();
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    let say = |text: &str| json!({ "identity": text }).to_string().into_bytes();
+    let mut desk = desk_with(root, r#""identity_required":"name","#);
+    assert_eq!(desk.answer(&say("Ana"), start, at()).error, None);
+
+    ck_agent_uplink::keep_identity_required(root, IdentityRequired::Team).expect("kept");
+    let mut desk = desk_with(root, r#""identity_required":"name","#);
+    assert_eq!(
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Team
+    );
+    // A folder where the marker belongs makes the save fail after the event was queued.
+    let marker = root.join("var/lib/ck/messages/identity");
+    fs::remove_file(&marker).expect("old marker");
+    fs::create_dir_all(&marker).expect("blocker");
+    assert!(desk.answer(&say("Team B"), start, at()).error.is_some());
+    fs::remove_dir(&marker).expect("unblock");
+    // The flush may have sent the event and moved it out of the queue by now: the retry must not queue it again.
+    let queue = root.join("var/lib/ck/queue");
+    let mut events: Vec<_> = fs::read_dir(&queue)
+        .expect("queue")
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("event-"))
+        .collect();
+    events.sort_by_key(fs::DirEntry::file_name);
+    fs::remove_file(events.last().expect("the team event").path()).expect("archived");
+    assert_eq!(desk.answer(&say("Team B"), start, at()).error, None);
+    let kinds: Vec<_> = queued(root).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, [EventKind::Name]);
 }

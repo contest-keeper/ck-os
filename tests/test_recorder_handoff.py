@@ -49,6 +49,7 @@ class RecorderHandoffTests(unittest.TestCase):
             .replace("/etc/ck/recording.conf", str(self.config))
             .replace("/var/lib/ck/recordings", str(self.folder))
             .replace("/run/ck-recorder/state", str(self.work / "state"))
+            .replace("PROVE_S=5", "PROVE_S=1")
         )
         self.tool("xdpyinfo", "#!/bin/sh\nprintf 'dimensions: 800x600\\n'\n")
         self.tool("ffmpeg", ENCODER)
@@ -86,6 +87,7 @@ class RecorderHandoffTests(unittest.TestCase):
             process.wait(timeout=5)
 
         self.addCleanup(stop)
+        self.process = process
         args_file = self.work / "args.json"
         self.wait_for(lambda: args_file.exists() and args_file.stat().st_size > 0)
         return json.loads(args_file.read_text())
@@ -95,6 +97,9 @@ class RecorderHandoffTests(unittest.TestCase):
         active = Path(args[-1])
         self.assertTrue(active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
+        state = self.work / "state"
+        self.assertNotEqual(state.read_text().strip(), "recording", "claimed before the encoder proved itself")
+        self.wait_for(lambda: state.read_text().strip() == "recording")
         (self.work / "finished").touch()
         self.wait_for(lambda: any(self.pending.glob("*.mkv")))
         [closed] = self.pending.glob("*.mkv")
@@ -108,6 +113,63 @@ class RecorderHandoffTests(unittest.TestCase):
         (self.work / "finished").touch()
         self.wait_for(lambda: not active.exists())
         self.assertEqual(list(self.pending.glob("*.mkv")), [])
+        self.assertEqual((self.work / "state").read_text().strip(), "failed")
+
+    def test_a_stop_during_capture_publishes_the_partial_segment(self):
+        args = self.start("low", upload=True)
+        active = Path(args[-1])
+        self.assertTrue(active.exists())
+        process = self.process
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 0)
+        [kept] = self.pending.glob("screen-*.mkv")
+        self.assertEqual(kept.read_bytes(), b"recording")
+        self.assertFalse(active.exists())
+
+    def test_a_stop_during_the_start_delay_does_not_wait_for_the_scheduled_start(self):
+        self.config.write_text("MODE=low\nSTART_DELAY=30\nSTART_AT=2999-01-01\nMIN_FREE_MB=0\n")
+        log = self.work / "log"
+        with log.open("w") as out:
+            process = subprocess.Popen(
+                ["bash", self.recorder], start_new_session=True, stdout=out, stderr=subprocess.STDOUT,
+                env=dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}"),
+            )
+
+        def stop():
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=5)
+
+        self.addCleanup(stop)
+        self.wait_for(lambda: "desktop is up" in log.read_text())
+        time.sleep(.5)  # now in the delay
+        os.killpg(process.pid, signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=5), 0)
+
+    def test_a_segment_left_by_a_kill_is_published_at_the_next_start(self):
+        self.folder.mkdir(parents=True)
+        (self.folder / ".capturing.mkv").write_bytes(b"left over")
+        self.start("low", upload=True)
+        [kept] = self.pending.glob("screen-recovered-*.mkv")
+        self.assertEqual(kept.read_bytes(), b"left over")
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    def test_a_segment_that_cannot_be_recovered_is_kept_and_nothing_new_is_captured(self):
+        self.pending.mkdir(parents=True)
+        self.pending.chmod(0o555)
+        self.addCleanup(self.pending.chmod, 0o755)
+        (self.folder / ".capturing.mkv").write_bytes(b"left over")
+        self.config.write_text("MODE=low\nSTART_DELAY=0\nMIN_FREE_MB=0\nUPLOAD_STICK=test-stick\n")
+        done = subprocess.run(
+            ["bash", self.recorder], timeout=5, capture_output=True,
+            env=dict(os.environ, PATH=f"{self.work}:{os.environ['PATH']}",
+                     CK_TEST_ENCODER_STATUS="0", CK_TEST_CAPTURE=str(self.work)),
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual((self.folder / ".capturing.mkv").read_bytes(), b"left over")
+        self.assertFalse((self.work / "args.json").exists())
 
     def test_local_snapshots_use_atomic_writing_outside_the_upload_queue(self):
         args = self.start("snapshots")

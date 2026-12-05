@@ -6,8 +6,10 @@ mod apply;
 mod branding;
 mod enrolment;
 mod error;
+mod files;
 mod load;
 mod root;
+mod sites;
 mod trust;
 mod usb_storage;
 
@@ -18,7 +20,9 @@ pub use apply::{
 pub use branding::apply_branding;
 pub use enrolment::{PendingEnrolment, read_applied_config};
 pub use error::Error;
+pub use files::apply_files;
 pub use load::{Loaded, blocking_problems, load};
 pub use root::Root;
+pub use sites::{applied_sites_sha256, apply_allowed_sites};
 pub use trust::{Booted, TRUST_MARKER, Trust, load_for_boot, load_last_good, write_trust};
 pub use usb_storage::{BLOCK_USB_STORAGE, boot_usb_devices, usb_storage_blocked};

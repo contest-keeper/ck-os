@@ -9,11 +9,14 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
-use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
+use ck_agent_config::Root;
+use ck_protocol::{
+    AckResult, Action, CommandAck, EventKind, NetworkAlert, Refusal, SignedCommand, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
-use crate::{Error, Queue, Uplink};
+use crate::{Error, Queue, Uplink, keep_identity_required};
 
 /// Where the ids of the commands already run are kept, next to the event queue.
 const SEEN_FILE: &str = "var/lib/ck/queue/commands-seen.json";
@@ -37,6 +40,15 @@ pub trait Executor {
     /// A short reason, shown in the log only.
     fn picture(&self) -> Result<Vec<u8>, String> {
         Err("this machine cannot take a picture of its screen".to_owned())
+    }
+
+    /// Checks the proxy's configuration and makes the proxy read it, for
+    /// [`Action::SetAllowedSites`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only. The proxy still has its old list then.
+    fn reload_proxy(&self) -> Result<(), String> {
+        Err("this machine cannot reload its proxy".to_owned())
     }
 }
 
@@ -63,14 +75,11 @@ impl Uplink {
         let mut pictured = false;
         let started = Instant::now();
         for signed in commands.iter().take(MAX_PER_REPLY) {
-            // One picture a reply: each upload holds up the next heartbeat. Left unanswered, the rest come again.
-            if signed.command.action == Action::Screenshot && std::mem::replace(&mut pictured, true)
-            {
-                continue;
-            }
             // An upload before this command may have taken long: it is checked against the time it runs.
             let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
-            let ack = self.run_command(signed, at, executor);
+            let Some(ack) = self.run_command(signed, at, executor, &mut pictured) else {
+                continue;
+            };
             if ack.result == AckResult::Ok {
                 ran += 1;
             }
@@ -88,7 +97,8 @@ impl Uplink {
         signed: &SignedCommand,
         now: Timestamp,
         executor: &dyn Executor,
-    ) -> CommandAck {
+        pictured: &mut bool,
+    ) -> Option<CommandAck> {
         let command = &signed.command;
         let refuse = |reason: Refusal| {
             tracing::warn!(command = %command.id, %reason, "a command was refused");
@@ -105,22 +115,27 @@ impl Uplink {
         };
 
         if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {
-            return refuse(reason);
+            return Some(refuse(reason));
         }
 
         let mut seen = load_seen(&self.root, now);
         if seen.iter().any(|entry| entry.id == command.id) {
-            return refuse(Refusal::Replayed);
+            return Some(refuse(Refusal::Replayed));
         }
         if seen.len() >= MAX_SEEN {
             tracing::warn!(
                 "too many commands in the last hour, not running {}",
                 command.id
             );
-            return failed();
+            return Some(failed());
+        }
+        // One picture a reply: each upload holds up the next heartbeat. Left unanswered, and not yet marked as
+        // run, the rest come again. Only a command that would really take a picture uses up the allowance.
+        if command.action == Action::Screenshot && std::mem::replace(pictured, true) {
+            return None;
         }
         // The id is kept before the command runs. A shutdown never returns, and a crash after the
         // run must not let the same command run again after the reboot.
@@ -133,7 +148,7 @@ impl Uplink {
                 "the list of run commands cannot be kept, so {} is not run: {error}",
                 command.id
             );
-            return failed();
+            return Some(failed());
         }
 
         // The kind is logged, never the text of a message.
@@ -144,9 +159,18 @@ impl Uplink {
                 self.upload_screenshot(&command.id, &jpeg)
                     .map_err(|error| error.to_string())
             }),
+            Action::SetAllowedSites { sites } => ck_agent_config::apply_allowed_sites(
+                &Root::new(&self.root),
+                &self.config.settings,
+                sites,
+                &|| executor.reload_proxy(),
+            ),
+            Action::SetIdentityRequired { mode } => {
+                keep_identity_required(&self.root, *mode).map_err(|error| error.to_string())
+            }
             action => executor.run(action),
         };
-        match outcome {
+        Some(match outcome {
             Ok(()) => CommandAck {
                 command_id: command.id.clone(),
                 result: AckResult::Ok,
@@ -156,7 +180,45 @@ impl Uplink {
                 tracing::warn!(command = %command.id, "the command failed: {error}");
                 failed()
             }
-        }
+        })
+    }
+}
+
+impl Uplink {
+    /// Reports that the firewall blocked `what`: takes a picture of the screen at once, uploads it and queues a
+    /// `network_alert` event that names the picture. The event is queued even when the picture could not be taken
+    /// or sent (no screen, the Hub is away), without the picture, so the alert itself is never lost.
+    ///
+    /// # Errors
+    /// [`Error::Queue`] when the event cannot be queued.
+    pub fn network_alert(
+        &self,
+        queue: &Queue,
+        executor: &dyn Executor,
+        what: &str,
+        at: Timestamp,
+    ) -> Result<(), Error> {
+        // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
+        let id = format!("alert-{}", at.as_offset_date_time().unix_timestamp());
+        let screenshot = match executor.picture().and_then(|jpeg| {
+            self.upload_screenshot(&id, &jpeg)
+                .map_err(|e| e.to_string())
+        }) {
+            Ok(()) => Some(ck_protocol::screenshot_file(&id)),
+            Err(error) => {
+                tracing::warn!("the alert has no picture: {error}");
+                None
+            }
+        };
+        let alert = NetworkAlert {
+            what: what.to_owned(),
+            screenshot,
+        };
+        let payload = serde_json::to_value(&alert).expect("an alert always serializes");
+        let (stick, boot) = self.identity();
+        queue
+            .push(stick, boot, EventKind::NetworkAlert, payload, at)
+            .map(|_| ())
     }
 }
 
@@ -167,6 +229,10 @@ fn kind_of(action: &Action) -> &'static str {
         Action::UnlockScreen => "unlock_screen",
         Action::Shutdown => "shutdown",
         Action::Screenshot => "screenshot",
+        Action::StartRecording => "start_recording",
+        Action::StopRecording => "stop_recording",
+        Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::SetIdentityRequired { .. } => "set_identity_required",
         _ => "unknown",
     }
 }

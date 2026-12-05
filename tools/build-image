@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -37,6 +37,7 @@ UKI_KEY=
 UKI_CERT=
 COMPRESS=1
 CONFIG_PUBLIC_KEYS=""
+AGENT_NOTICES=""
 APPS=
 LOCAL_DEBS=()
 
@@ -66,6 +67,10 @@ while [[ $# -gt 0 ]]; do
       CONFIG_PUBLIC_KEYS=${2:?--config-public-keys requires a file of public keys}
       shift 2
       ;; # the image then only accepts stick settings the Hub signed with one of these keys
+    --agent-notices)
+      AGENT_NOTICES=${2:?--agent-notices requires the third-party licence file of the agent}
+      shift 2
+      ;; # what cargo-about wrote for the crates inside ck-agent; tools/publish-image requires it
     --profile)
       PROFILE=${2:?--profile requires ubuntu, debian or mint}
       case $PROFILE in
@@ -121,7 +126,9 @@ done
 SUITE=noble
 SNAPSHOT=${CK_SNAPSHOT:-20261117T000000Z}
 MIRROR=${CK_MIRROR:-https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT}
-KERNEL_PACKAGES=linux-image-generic
+# linux-image-generic does not pull in linux-firmware, and the build installs no Recommends: without it most Wi-Fi
+# chips (Intel, Realtek, Broadcom, Mediatek) have no driver blob and no network card shows up.
+KERNEL_PACKAGES=linux-image-generic,linux-firmware
 DESKTOP_PACKAGES=xubuntu-core
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
@@ -223,6 +230,24 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
   done
 fi
 
+if [[ -n $AGENT_NOTICES && ! -s $AGENT_NOTICES ]]; then
+  echo "ERROR: --agent-notices file is missing or empty: $AGENT_NOTICES" >&2
+  exit 1
+fi
+
+# A mistyped key would build an image that refuses every settings file, and only the stick would say so.
+if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
+  key_lines=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^#/d' -e '/^$/d' "$CONFIG_PUBLIC_KEYS")
+  if [[ -z $key_lines ]]; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
+    exit 1
+  fi
+  if grep -qvE '^[A-Za-z0-9+/]{43}=$' <<<"$key_lines"; then
+    echo "ERROR: $CONFIG_PUBLIC_KEYS has a line that is not a public key (44 characters of base64)" >&2
+    exit 1
+  fi
+fi
+
 if [[ $EUID -ne 0 ]]; then
   echo "run as root" >&2
   exit 1
@@ -281,7 +306,7 @@ echo "== partition $IMG ($SIZE)"
 # Everything an earlier build of this version left behind goes first: the build record is written before the archive, so
 # an interrupted rebuild must not leave a new record next to an old archive that tools/publish-image would then accept.
 rm -f "$IMG" "$IMG.zst" "$IMG.zst.sha256" "$OUT/keeper-os-$VERSION.build.txt" "$OUT/keeper-os-$VERSION.packages.txt" \
-  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/SOURCE-OFFER.txt"
+  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt"
 truncate -s "$SIZE" "$IMG"
 # Keep the 128 MiB ESP directly before the 16 MiB CKCONFIG partition for Forge's thin image.
 # A --read-only-root image has a fixed-size root (never written after the build, so it can be checked and mounted
@@ -358,6 +383,9 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
   LOCAL_HOOKS=(--customize-hook="copy-in $WORK/local-debs /tmp"
     --customize-hook='chroot "$1" sh -c "apt-get -y install /tmp/local-debs/*.deb && rm -rf /tmp/local-debs"')
 fi
+# NetworkManager only recommends wpasupplicant (it joins the Wi-Fi) and wireless-regdb (the 5 GHz channels),
+# and on Debian polkitd (it reads our rules in /etc/polkit-1), and no recommended package is installed, so all are
+# named below.
 # The fresh ext4 holds lost+found, so mmdebstrap's empty-target check is skipped.
 # Three suites: release, updates and security, all from the same snapshot time. The snapshot server sometimes
 # answers 503 for a while, so apt retries each download. The 60 second timeouts matter as much: a download that
@@ -366,7 +394,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
@@ -395,6 +423,7 @@ install_payload() {
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
   for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  if [[ -d $payload/etc/NetworkManager/dispatcher.d ]]; then chmod 0755 "$payload"/etc/NetworkManager/dispatcher.d/*; fi
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
   cp -R --no-preserve=ownership "$payload/." "$MNT/"
@@ -402,6 +431,23 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
+# deny rules would not be there to deny.
+# dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
+# shellcheck disable=SC2016 # ${db:Status-Status} is for dpkg-query to expand
+[[ $(chroot "$MNT" dpkg-query -W -f='${db:Status-Status}' polkitd) == installed ]] || {
+  echo "ERROR: polkitd is not installed, so the rules in /etc/polkit-1 do nothing" >&2
+  exit 1
+}
+# The icon cache was written by the package install, before our icons were copied, and GTK does not look past it.
+chroot "$MNT" gtk-update-icon-cache -f /usr/share/icons/hicolor
+# Without the cache entry or the SVG loader (librsvg2-common, only recommended) the Messages launcher is blank.
+chroot "$MNT" python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk
+theme = Gtk.IconTheme(); theme.set_search_path(["/usr/share/icons"]); theme.set_custom_theme("hicolor")
+theme.lookup_icon("ck-messages", 48, 0).load_icon()' || {
+  echo "ERROR: GTK cannot load the ck-messages icon in the image" >&2
+  exit 1
+}
 # Our refused-site page goes where Squid reads its templates. That folder is a link in the base image, so it
 # cannot come from the payload.
 squid_templates=$(chroot "$MNT" readlink -f /usr/share/squid/errors)/templates
@@ -431,10 +477,6 @@ fi
 # settings signed. An agent that does not make the check must not be given keys, or the file would
 # promise a check nobody makes.
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
-  if ! grep -qvE '^[[:space:]]*(#|$)' "$CONFIG_PUBLIC_KEYS"; then
-    echo "ERROR: $CONFIG_PUBLIC_KEYS has no public key" >&2
-    exit 1
-  fi
   if ! grep -aFq 'Checks settings signatures (signed settings 1).' "$AGENT"; then
     echo "ERROR: the agent does not check settings signatures, so the image must not carry keys" >&2
     exit 1
@@ -666,6 +708,11 @@ sed -e "s|@VERSION@|$VERSION|g" -e "s|@SNAPSHOT@|$SNAPSHOT|g" -e "s|@CODIUM_VERS
   -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g" -e "s|@GDB_EXT_VERSION@|$GDB_EXT_VERSION|g" -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
 install -m 0644 "$OUT/SOURCE-OFFER.txt" "$MNT/usr/share/doc/keeper-os/SOURCE-OFFER.txt"
 install -m 0644 "$REPO/LICENSE" "$MNT/usr/share/doc/keeper-os/copyright"
+# The licences of what is linked into ck-agent ask to travel with the program: in the image and next to it.
+if [[ -n $AGENT_NOTICES ]]; then
+  install -m 0644 "$AGENT_NOTICES" "$MNT/usr/share/doc/keeper-os/THIRD-PARTY-LICENSES-ck-agent.txt"
+  install -m 0644 "$AGENT_NOTICES" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt"
+fi
 # The two pinned downloads ship no copyright file in the Debian places, so give them one. VSCodium's own licence
 # (MIT) and its third-party notices are inside the program; Firefox is under the MPL 2.0 (its notices are in
 # about:license, and base-files has the MPL text).
@@ -713,13 +760,17 @@ chmod 0600 "$MNT/boot/grub/grub.cfg"
 chroot "$MNT" dpkg-query -W -f='${Package} ${Version}\n' >"$OUT/keeper-os-$VERSION.packages.txt"
 # What kind of build this is, for tools/publish-image: it refuses to publish a test build (empty root password,
 # serial console, CI test key) and reads the family from here. The settings key list is "test" when it holds the
-# CI test key, "supplied" when it holds other keys (the build cannot know the Hub's keys; the release workflow checks that the list is set and is not the test key) and "none" when the image has no list.
+# CI test key, "develop" when it holds the develop Hub's key (never in a release), "supplied" when it holds only
+# other keys and "none" when the image has no list.
+# Whole key lines only: a comment that quotes a key does not put it in the image's list.
+holds_a_key_of() {
+  grep -qxF -f <(grep -vE '^[[:space:]]*(#|$)' "$1") <<<"$key_lines"
+}
 config_keys="none"
 if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   config_keys="supplied"
-  if grep -qF -f <(grep -vE '^[[:space:]]*(#|$)' "$REPO/tools/ci-test-config-keys") "$CONFIG_PUBLIC_KEYS"; then
-    config_keys="test"
-  fi
+  if holds_a_key_of "$REPO/tools/develop-config-keys"; then config_keys="develop"; fi
+  if holds_a_key_of "$REPO/tools/ci-test-config-keys"; then config_keys="test"; fi
 fi
 printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\nsigned_uki=%s\n' \
   "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"

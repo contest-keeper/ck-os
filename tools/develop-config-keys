@@ -1,0 +1,4 @@
+# The develop Hub's public settings key (key id 77b42f8ccc2d5444). Public, not a secret. A release image
+# that carried it would accept settings signed by the develop Hub, so builds and publishing refuse it.
+# Add the new key here when the develop Hub's key is changed.
+M3LaJ74+WpLv4I4k3vN1OP0nTL9UsTyhf7fFk88zs4g=

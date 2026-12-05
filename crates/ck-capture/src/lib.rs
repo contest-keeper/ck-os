@@ -19,6 +19,7 @@ mod vjudge;
 pub use codeforces::Codeforces;
 pub use http::{Head, parse_request_head, parse_response_head};
 pub use network::follow as follow_network;
+pub use network::parse_line as parse_network_line;
 pub use observe::Observer;
 pub use server::serve;
 pub use vjudge::Vjudge;
