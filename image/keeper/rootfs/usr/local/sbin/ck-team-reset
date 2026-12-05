@@ -84,8 +84,12 @@ done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
 rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/identity" "$root/var/lib/ck/messages/team" \
   "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
-# The VJudge runs this team submitted: for the next team they are somebody else's.
-rm -f "$root/var/lib/ck/netlog/vjudge-runs"
+# The VJudge runs this team submitted: for the next team they are somebody else's. ck-capture keeps running (the
+# allowed sites need it), so the file goes under its lock: a write under way would otherwise bring the runs back.
+runs=$root/var/lib/ck/netlog/vjudge-runs
+if [[ -d ${runs%/*} ]]; then
+  flock "$runs.lock" rm -f "$runs"
+fi
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"

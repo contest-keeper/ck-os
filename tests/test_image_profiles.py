@@ -31,6 +31,7 @@ class DebianImageProfileTests(unittest.TestCase):
             self.assertIn("firmware-" + firmware, kernel.split(","))
         self.assertIn("lightdm", desktop.split(","))
         self.assertIn("xfce4-whiskermenu-plugin", desktop.split(","))
+        self.assertIn("xfce4-notifyd", desktop.split(","))
         self.assertNotIn("xubuntu-core", desktop.split(","))
         self.assertEqual(len(sources), 3)
         self.assertIn("/archive/debian/", sources[0])
