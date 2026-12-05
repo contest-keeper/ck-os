@@ -27,7 +27,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  build-agent:
+    if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        with:
+          tool: cargo-zigbuild,cargo-about
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ck-os-agent
+      - name: Build the static agent
+        run: |
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
+          file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
+      - name: Write the agent's third-party licences
+        run: |
+          mkdir -p agent-bundle
+          cp target/x86_64-unknown-linux-musl/release/ck-agent agent-bundle/ck-agent
+          cargo about generate --locked --manifest-path crates/ck-agent/Cargo.toml about.hbs \
+            -o agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+          grep -q "Permission is hereby granted" agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+          grep -q "Apache License" agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ck-agent-bundle-${{ inputs.tag != '' && 'production' || 'develop' }}
+          path: agent-bundle/*
+          if-no-files-found: error
+
   image:
+    needs: build-agent
     name: image (${{ matrix.profile }})
     # A release calls this from the develop push that merged the release PR, with the tag set.
     if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -59,26 +96,11 @@ jobs:
           # build-image names the files and the image after the profile, except for the default (ubuntu).
           [[ "${{ matrix.profile }}" == ubuntu ]] || version="$version-${{ matrix.profile }}"
           echo "KEEPER_IMAGE_VERSION=$version" >> "$GITHUB_ENV"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          version: 0.17.0
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
-        with:
-          tool: cargo-zigbuild,cargo-about
-      - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ck-os-agent
-      - name: Build the static agent
-        run: |
-          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
-          file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
-      - name: Write the agent's third-party licences
-        run: |
-          notices="$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt"
-          cargo about generate --locked --manifest-path crates/ck-agent/Cargo.toml about.hbs -o "$notices"
-          grep -q "Permission is hereby granted" "$notices"
-          grep -q "Apache License" "$notices"
+          name: ck-agent-bundle-${{ inputs.tag != '' && 'production' || 'develop' }}
+          path: ${{ runner.temp }}/agent
+      - run: chmod +x "$RUNNER_TEMP/agent/ck-agent"
       - name: Install Linux image and VM tools
         run: |
           sudo apt-get update
@@ -102,8 +124,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keeper-image"
           # shellcheck disable=SC2086 # SMOKE_COMPRESS is empty or one flag
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
-            --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys tools/ci-test-config-keys --serial-console $SMOKE_COMPRESS --profile "${{ matrix.profile }}"
       - name: Boot UEFI, Secure Boot and BIOS in QEMU
         run: sudo tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" all 360
@@ -115,6 +137,7 @@ jobs:
           CK_CONFIG_PUBLIC_KEYS: ${{ vars.CK_CONFIG_PUBLIC_KEYS }}
           PUBLISH_ENABLED: ${{ vars.CK_IMAGE_PUBLISH_ENABLED }}
         run: |
+          rm -f "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img"
           # A release that built but did not publish would look done while organizers get nothing.
           if [[ -n "$RELEASE_TAG" && "$PUBLISH_ENABLED" != true ]]; then
             echo "::error::CK_IMAGE_PUBLISH_ENABLED is not true in the production environment"
@@ -137,8 +160,8 @@ jobs:
             exit 1
           fi
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
-            --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}"
       # The cache is saved by the runner user, which cannot read apt's root-only download folders.
       - name: Make the download cache readable for saving
