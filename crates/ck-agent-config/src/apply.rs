@@ -3,7 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use ck_protocol::{Settings, StickConfig, UploadMode, Wifi};
+use ck_protocol::{Settings, StickConfig, UploadMode, Wifi, WifiSecurity};
 
 use crate::error::Error;
 use crate::load::Loaded;
@@ -164,11 +164,21 @@ fn wifi_connection(wifi: &Wifi) -> String {
         "[wifi]".to_owned(),
         "mode=infrastructure".to_owned(),
         format!("ssid={}", keyfile_value(&wifi.ssid)),
-        String::new(),
     ];
-    if let Some(password) = &wifi.password {
+    if wifi.hidden {
+        lines.push("hidden=true".to_owned());
+    }
+    lines.push(String::new());
+    // No `security` is an old file: WPA2 personal when there is a password, open when there is none.
+    let key_mgmt = match wifi.security {
+        Some(WifiSecurity::Open) => None,
+        Some(WifiSecurity::Wpa3Sae) => Some("sae"),
+        // Enterprise is refused by validation; it never reaches here with a usable profile.
+        Some(WifiSecurity::WpaPsk | WifiSecurity::WpaEnterprise) | None => Some("wpa-psk"),
+    };
+    if let (Some(key_mgmt), Some(password)) = (key_mgmt, &wifi.password) {
         lines.push("[wifi-security]".to_owned());
-        lines.push("key-mgmt=wpa-psk".to_owned());
+        lines.push(format!("key-mgmt={key_mgmt}"));
         lines.push(format!("psk={}", keyfile_value(password.expose())));
         lines.push(String::new());
     }

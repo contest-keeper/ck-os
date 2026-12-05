@@ -498,3 +498,56 @@ fn recording_never_starts_before_the_privacy_notice_can_be_on_screen() {
         "{recording}"
     );
 }
+
+fn wifi_file(wifi_json: &str) -> String {
+    let settings = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        &format!(r#""wifi": {wifi_json}, "team": " Team A ","#),
+    );
+    let (dir, root) = stick(&settings);
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    read(
+        &dir,
+        "etc/NetworkManager/system-connections/ck-wifi.nmconnection",
+    )
+}
+
+#[test]
+fn wifi_security_and_hidden_choose_the_keyfile_lines() {
+    let sae = wifi_file(
+        r#"{"ssid": "A", "password": "password1", "security": "wpa3_sae", "hidden": true}"#,
+    );
+    assert!(
+        sae.contains(
+            "key-mgmt=sae
+"
+        ) && sae.contains(
+            "
+hidden=true
+"
+        )
+    );
+    let open = wifi_file(r#"{"ssid": "B", "security": "open"}"#);
+    assert!(!open.contains("wifi-security") && !open.contains("hidden"));
+    // An old file without the new fields keeps the old profile.
+    let old = wifi_file(r#"{"ssid": "C", "password": "password1"}"#);
+    assert!(
+        old.contains(
+            "key-mgmt=wpa-psk
+"
+        ) && !old.contains("hidden")
+    );
+}
+
+#[test]
+fn a_secured_wifi_without_a_password_is_refused() {
+    let settings = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        r#""wifi": {"ssid": "A", "security": "wpa_psk"}, "team": " Team A ","#,
+    );
+    let (_dir, root) = stick(&settings);
+    assert!(matches!(
+        load(&root),
+        Err(Error::SettingsInvalid(p)) if p.contains(&Problem::WifiPasswordMissing)
+    ));
+}
