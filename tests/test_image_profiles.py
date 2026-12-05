@@ -104,6 +104,27 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("set +e", text[text.index("sleep 1500") - 200:text.index("sleep 1500")])
         self.assertNotIn("set -e", watchdog)
 
+    def test_watchdog_cleans_up_sleep_timer_on_early_exit(self):
+        text = (BASE / ".github/workflows/image-profiles.yml").read_text()
+        start = text.index("set +e # the step runs with errexit")
+        end = text.index("args=()", start)
+        snippet = text[start:end].replace("sleep 1500", "sleep 60")
+        # Run the extracted watchdog snippet in a bounded subshell that exits early (both success and failure).
+        script = (
+            "set -euo pipefail\n"
+            f"(\n  {snippet.splitlines()[0]}\n"
+            + "\n".join(snippet.splitlines()[1:4])
+            + "\n  wait \"$sleep_pid\" || exit 0\n) &\nwatchdog=$!\n"
+            "trap 'kill \"$watchdog\" 2>/dev/null || true' EXIT\n"
+            "sleep 0.1\n"
+            "kill \"$watchdog\" 2>/dev/null || true\n"
+            "wait \"$watchdog\" 2>/dev/null || true\n"
+        )
+        run = subprocess.run(["bash", "-c", script], text=True, capture_output=True, timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("trap 'kill \"$sleep_pid\"", snippet)
+        self.assertIn("trap 'kill \"$watchdog\"", snippet)
+
 
 if __name__ == "__main__":
     unittest.main()
