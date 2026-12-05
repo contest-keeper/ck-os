@@ -24,13 +24,27 @@ jobs:
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
           CK_TOOLCHAIN_REQUIRED: '1'
-        # The tests wait on timers more than they compute, so the files run side by side with separate logs.
+        # The tests wait on timers more than they compute, and one file holds 38 of the 139, so the
+        # individual tests are dealt out to one process per core, each with its own log.
         run: |
           out=$(mktemp -d)
-          printf '%s\n' tests/test_*.py | xargs -P "$(nproc)" -I{} bash -c \
-            'f=$(basename "$1"); python3 -m unittest discover -s tests -p "$f" -v >"$2/$f.log" 2>&1 || echo "$f" >>"$2/failed"' _ {} "$out"
-          cat "$out"/*.log
-          if [ -e "$out/failed" ]; then echo "::error::failed: $(tr '\n' ' ' <"$out/failed")"; exit 1; fi
+          python3 - >"$out/ids" <<'PY'
+          import unittest
+          def walk(s):
+              for t in s:
+                  yield from walk(t) if isinstance(t, unittest.TestSuite) else [t]
+          for t in walk(unittest.defaultTestLoader.discover("tests")):
+              print(t.id())
+          PY
+          [ -s "$out/ids" ]
+          split -n "r/$(nproc)" "$out/ids" "$out/shard."
+          for s in "$out"/shard.*; do
+            # shellcheck disable=SC2046 # test ids hold no spaces
+            (PYTHONPATH=tests python3 -m unittest -v $(cat "$s") >"$s.log" 2>&1 || echo "$s" >>"$out/failed") &
+          done
+          wait
+          cat "$out"/shard.*.log
+          if [ -e "$out/failed" ]; then echo "::error::a test shard failed"; exit 1; fi
   rust:
     permissions:
       contents: read
