@@ -422,7 +422,7 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks ck-warm-up; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   if [[ -d $payload/etc/NetworkManager/dispatcher.d ]]; then chmod 0755 "$payload"/etc/NetworkManager/dispatcher.d/*; fi
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
@@ -431,6 +431,13 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# A program update that moves one of the files ck-warm-up reads would leave it silently reading less.
+while read -r file; do
+  [[ -f $MNT$file ]] || {
+    echo "ERROR: ck-warm-up reads $file, which the image does not have" >&2
+    exit 1
+  }
+done < <(grep -o ' /usr/[^ ]*' "$MNT/usr/local/bin/ck-warm-up")
 # The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
 # deny rules would not be there to deny.
 # dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
