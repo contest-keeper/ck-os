@@ -161,6 +161,19 @@ mod tests {
     }
 
     #[test]
+    fn runs_that_cannot_be_read_flag_no_run_but_other_pages() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let runs = dir.path().join("runs");
+        // Not text, so reading it fails whoever runs the test.
+        std::fs::write(&runs, [0xff]).expect("write");
+        let line = |path: &str| {
+            format!("1.0 1 c TCP_MISS/200 1 GET https://vjudge.net{path} - HIER_DIRECT/1 text/html")
+        };
+        assert_eq!(outside_page(&line("/solution/111"), "1", &runs), None);
+        assert!(outside_page(&line("/status"), "1", &runs).is_some());
+    }
+
+    #[test]
     fn a_host_is_reported_once_and_alerts_keep_apart() {
         let mut limiter = Limiter::new();
         let start = Instant::now();

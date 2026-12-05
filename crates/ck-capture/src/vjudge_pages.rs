@@ -44,7 +44,9 @@ pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: Option<&str>) -> O
         ["problem", "submit", ..] if method == "POST" => true,
         _ => {
             // A redirect is not a page: where it leads has a line of its own.
-            let redirect = (300..400).contains(&entry["status"].as_u64()?);
+            let status = entry["status"].as_u64()?;
+            // 304 is no redirect: the browser shows the page it kept.
+            let redirect = (300..400).contains(&status) && status != 304;
             let page =
                 method == "GET" && !redirect && entry["type"].as_str()?.starts_with("text/html");
             page && !allowed_page(&parts, contest_id, own)
@@ -247,6 +249,8 @@ mod tests {
         assert_eq!(at(&refused, "1"), None);
         let redirected = line("GET", url, HTML).replace("/200", "/302");
         assert_eq!(at(&redirected, "1"), None);
+        let kept = line("GET", url, HTML).replace("/200", "/304");
+        assert!(at(&kept, "1").is_some());
         // Runs that cannot be read tell no run, and still tell other pages.
         let run = line("GET", "https://vjudge.net/solution/5", HTML);
         assert_eq!(vjudge_outside(&run, "1", None), None);

@@ -108,7 +108,10 @@ fn add_line(file: &Path, run_id: u64) -> std::io::Result<()> {
     lines.truncate(lines.rfind('\n').map_or(0, |end| end + 1));
     lines.push_str(&run_id.to_string());
     lines.push('\n');
-    let new = file.with_extension("new");
+    // Added to the whole name, so it is never `file` itself.
+    let mut new = file.as_os_str().to_owned();
+    new.push(".new");
+    let new = PathBuf::from(new);
     std::fs::write(&new, lines)?;
     std::fs::rename(new, file)
 }
@@ -594,7 +597,7 @@ mod tests {
     #[test]
     fn the_run_ids_of_taken_submits_are_kept_across_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("runs");
+        let file = dir.path().join("runs.new");
         for run in [7, 8] {
             let mut rule = Vjudge::new().keeping_runs_in(file.clone());
             let (post, head) = submit("/contest/submit/871412/C", "x");
