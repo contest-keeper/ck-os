@@ -273,9 +273,11 @@ fn change_proxy(
     let before = live_list(root).map_err(|e| e.to_string())?;
     // Reloaded also when the file holds this list already: an earlier run may have stopped between
     // writing it and the reload.
+    let proxy_has_new = std::cell::Cell::new(false);
     let result = change()
         .map_err(|e| e.to_string())
         .and_then(|()| reload())
+        .inspect(|()| proxy_has_new.set(true))
         // Saved only once the proxy has it: the heartbeat reports the saved list.
         .and_then(|()| save().map_err(|e| e.to_string()));
     if result.is_err() {
@@ -286,6 +288,15 @@ fn change_proxy(
         };
         if let Err(error) = restored.map_err(|e| e.to_string()).and_then(|()| reload()) {
             tracing::error!("the proxy did not take the old list of sites back: {error}");
+            // The proxy runs the new list from memory and a file put back does not change that: the
+            // list a failed command was meant to remove must not stay allowed. Without a list the
+            // next reload blocks everything.
+            if proxy_has_new.get() {
+                block_every_site(root);
+                if let Err(error) = reload() {
+                    tracing::error!("the proxy still allows the refused list of sites: {error}");
+                }
+            }
         }
     }
     result

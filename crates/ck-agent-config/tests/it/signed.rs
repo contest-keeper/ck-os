@@ -452,6 +452,25 @@ fn a_replacing_list_wins_over_everything_until_it_is_reset() {
     assert_eq!(stick.allowlist(), before);
     assert_eq!(report().replaced_sha256, Some(allowed_sites_sha256(&only)));
 
+    // The proxy took the new list, the save failed and the proxy then cannot take the old list
+    // back: it is left without a list, not with the refused one.
+    let saved = stick.path("var/lib/ck/sites/replaced.json");
+    fs::remove_file(&saved).expect("saved list");
+    fs::create_dir(&saved).expect("a folder where the file goes");
+    let reloads = std::cell::Cell::new(0);
+    let flaky = || {
+        reloads.set(reloads.get() + 1);
+        if reloads.get() == 1 {
+            Ok(())
+        } else {
+            Err("bad".to_owned())
+        }
+    };
+    apply_replacement(&stick.root, &settings, Some(&added), &flaky).expect_err("save");
+    assert_eq!(reloads.get(), 3);
+    assert!(!stick.path("etc/squid/acl_allowed_domains.txt").exists());
+    fs::remove_dir(&saved).expect("folder");
+
     // An empty list blocks everything; it is not "no list".
     apply_replacement(&stick.root, &settings, Some(&[]), &|| Ok(())).expect("blocked");
     assert_eq!(report().allowed, Some(Vec::new()));
