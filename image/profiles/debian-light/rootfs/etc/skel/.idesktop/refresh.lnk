@@ -1,7 +1,7 @@
 table Icon
   Caption: Refresh Connection
   Command: /usr/local/bin/ck-refresh-connection
-  Icon: /usr/share/icons/hicolor/scalable/apps/ck-refresh.svg
+  Icon: /usr/share/pixmaps/ck-refresh.png
   Width: 48
   Height: 48
   X: 40

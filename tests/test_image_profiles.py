@@ -1,7 +1,10 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
+import types
 import unittest
+from unittest import mock
 
 
 BASE = Path(__file__).resolve().parents[1]
@@ -65,6 +68,35 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertGreater(options.index("--dpkgopt=path-include=/usr/share/doc/*/copyright"), exclude)
         offer = (BASE / "image/profiles/debian-light/SOURCE-OFFER.txt.in").read_text()
         self.assertNotIn("Kotlin", offer)
+
+    def test_light_menu_entry_gives_an_added_app_its_name_and_drops_file_codes(self):
+        output = self.shell(
+            "source image/profiles/debian-light/profile.sh; root=$(mktemp -d); "
+            'mkdir -p "$root/usr/share/applications"; '
+            "printf 'Name=A & B\nExec=/usr/bin/demo --title %%c %%U\n' >\"$root/usr/share/applications/d.desktop\"; "
+            'add_light_menu_item "$root" d.desktop "$root/menu"; cat "$root/menu"; rm -rf "$root"'
+        )
+        self.assertEqual(output.strip(), 'prog "A & B" - /usr/bin/demo --title "A & B"')
+
+    def test_light_recording_notice_never_goes_blank_when_the_indicator_fails(self):
+        gi = types.ModuleType("gi")
+        gi.require_version = lambda *_: None
+        gi.repository = types.ModuleType("gi.repository")
+        gi.repository.Gdk = gi.repository.GLib = gi.repository.Gtk = None
+        script = BASE / "image/profiles/debian-light/rootfs/usr/local/bin/ck-recording-badge"
+        with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": gi.repository}):
+            badge = {"__name__": "badge"}
+            exec(compile(script.read_text(), str(script), "exec"), badge)
+
+        def run(result):
+            with mock.patch.object(subprocess, "run", side_effect=[result]):
+                return badge["markup"]()
+
+        done = lambda out: subprocess.CompletedProcess([], 0, out)
+        self.assertEqual(run(done("<txt>Recording</txt>")), "Recording")
+        self.assertEqual(run(done("<txt> </txt>")), "")  # recording is off
+        for failure in (done("broken"), subprocess.CalledProcessError(1, "x"), subprocess.TimeoutExpired("x", 4)):
+            self.assertEqual(run(failure), "Recording: unknown")
 
     def test_light_desktop_offers_no_terminal_run_box_or_home_overrides(self):
         icewm = BASE / "image/profiles/debian-light/rootfs/etc/X11/icewm"

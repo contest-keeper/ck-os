@@ -33,13 +33,18 @@ finish_debian_light() {
   local root=$1 lnk icon
   chmod 0755 "$root/etc/X11/icewm/startup" "$root/usr/local/bin/ck-recording-badge" "$root/usr/local/bin/ck-power"
   ln -sfn /usr/lib/firefox/browser/chrome/icons/default/default48.png "$root/usr/share/pixmaps/ck-firefox.png"
-  # A guard: idesk shows nothing for a missing picture, so the contestant would not find the program.
+  # idesk cannot draw SVG, so our two pictures are turned into PNG.
+  chroot "$root" python3 -c 'import gi; gi.require_version("GdkPixbuf", "2.0"); from gi.repository import GdkPixbuf
+for name in ("ck-messages", "ck-refresh"):
+    svg = "/usr/share/icons/hicolor/scalable/apps/%s.svg" % name
+    GdkPixbuf.Pixbuf.new_from_file_at_size(svg, 48, 48).savev("/usr/share/pixmaps/%s.png" % name, "png", [], [])'
+  # A guard: idesk shows nothing for a missing or SVG picture, so the contestant would not find the program.
   for lnk in "$root"/etc/skel/.idesktop/*.lnk; do
     icon=$(sed -n 's/^ *Icon: //p' "$lnk")
-    chroot "$root" test -s "$icon" || {
-      echo "ERROR: the desktop icon $icon of ${lnk##*/} is missing" >&2
+    if [[ $icon == *.svg ]] || ! chroot "$root" test -s "$icon"; then
+      echo "ERROR: the desktop icon $icon of ${lnk##*/} is missing or is an SVG" >&2
       return 1
-    }
+    fi
   done
 }
 
@@ -49,7 +54,7 @@ add_light_unlock_icon() {
 table Icon
   Caption: Unlock contestant screen
   Command: xterm -T "Unlock Contestant Screen" -hold -e sudo systemctl start ck-screen@unlock.service
-  Icon: /usr/share/icons/hicolor/scalable/apps/ck-messages.svg
+  Icon: /usr/share/pixmaps/ck-messages.png
   Width: 48
   Height: 48
   X: 160
@@ -64,6 +69,9 @@ add_light_menu_item() {
   local file=$1/usr/share/applications/$2 name command
   if grep -qE '^(NoDisplay|Terminal)=true' "$file"; then return 0; fi
   name=$(sed -n 's/^Name=//p' "$file" | head -1 | tr -d '"')
-  command=$(sed -n 's/^Exec=//p' "$file" | head -1 | sed 's/ *%[a-zA-Z]//g')
+  command=$(sed -n 's/^Exec=//p' "$file" | head -1)
+  command=${command//'%c'/"\"$name\""} # %c stands for the program's name; the other codes have no value here
+  # shellcheck disable=SC2001 # a pattern per field code, which ${var//} cannot express without extglob
+  command=$(sed 's/ *%[a-zA-Z]//g' <<<"$command")
   printf 'prog "%s" - %s\n' "$name" "$command" >>"$3"
 }

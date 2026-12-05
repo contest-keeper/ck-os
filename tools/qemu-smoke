@@ -378,7 +378,7 @@ run_checks() {
   if [[ $icewm -eq 1 ]]; then
     expect 'CK28_shortcuts_terminal_0_privcfg_1' 'IceWM reads only the system configuration, which has no terminal or address shortcut'
     expect 'CK29_lock_5_vt_1' 'the IceWM run box, address bar, settings and program menus and the text consoles are off'
-    expect 'CK31_menu_7_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu lists the seven Keeper entries and the desktop shows five icons'
+    expect 'CK31_menu_8_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu lists the eight Keeper entries and the desktop shows five icons'
     expect 'CK96_notice_1_badge_1_network_1' 'the privacy notice is on screen, the recording notice runs and the network menu is in the tray'
     expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
     expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
@@ -387,7 +387,7 @@ run_checks() {
     # No ^: the first line a command prints carries the guest shell's escape sequence in front.
     grep -o 'CKSIZE2 .*' "$log" | tr -d '\r'
     if [[ -n ${CK_SCREENSHOT:-} ]]; then
-      sed -n '/CKSHOT2_BEGIN/,/CKSHOT2_END/p'"$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$CK_SCREENSHOT" ||
+      sed -n '/CKSHOT2_BEGIN/,/CKSHOT2_END/p' "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$CK_SCREENSHOT" ||
         echo 'WARNING: the screenshot could not be taken from the serial log' >&2
     fi
   else
