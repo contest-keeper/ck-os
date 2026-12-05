@@ -2,8 +2,9 @@
 # Asks the contestant for the one name the stick needs (their own or the team's, as the Hub chose with
 # identity_required) before the desktop appears: it runs at the start of the session (Xsession.d/30ck-identity)
 # and the session does not go on until the name is saved. ck-agent checks and sends the name; this only asks.
-# Nothing is asked when no name is required, when the account is not the contestant's, or when the agent
-# has no socket after a minute (a stick with no Hub address never makes one). CK_ROOT and CK_USER are for the tests.
+# Nothing is asked when no name is required, when the account is not the contestant's, when the agent ended by
+# itself (no settings or no Hub address, so it never makes a socket) or when there is no socket after a minute.
+# CK_ROOT and CK_USER are for the tests.
 set -u
 
 root=${CK_ROOT:-}
@@ -32,12 +33,21 @@ except (OSError, ValueError, KeyError, TypeError):
 PY
 }
 
+# Only an agent that exited by itself with success: one that a team reset stopped was killed (ExecMainCode=2), and
+# that one is about to start again.
+agent_ended() {
+  local state
+  state=$(systemctl show ck-uplink.service -p ActiveState -p ExecMainCode -p ExecMainStatus 2>/dev/null) || return 1
+  [[ $state == *ActiveState=inactive* && $state == *ExecMainCode=1* && $state == *ExecMainStatus=0* ]]
+}
+
 mode=none
 for _ in $(seq 1 "${CK_TRIES:-30}"); do
   if reply=$(exchange ""); then
     mode=${reply%%|*}
     break
   fi
+  agent_ended && break
   sleep 2
 done
 [[ $mode == name || $mode == team ]] || exit 0
