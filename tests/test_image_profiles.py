@@ -47,6 +47,19 @@ class DebianImageProfileTests(unittest.TestCase):
         for package in ("network-manager", "wpasupplicant", "wireless-regdb", "polkitd"):
             self.assertIn(package, include.split("--include=")[1].split(","))
 
+    def test_the_build_wants_polkitd_installed_not_only_known(self):
+        build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
+        start = build.index('[[ $(chroot "$MNT" dpkg-query')
+        guard = build[start:build.index("
+}
+", start) + 3]
+        # A removed package that left its settings answers "config-files" with success; a missing one fails.
+        for answer, accepted in (("printf installed", True), ("printf config-files", False), ("return 1", False)):
+            script = "chroot() { %s; }
+%secho passed" % (answer, guard)
+            run = subprocess.run(["bash", "-c", script], text=True, capture_output=True)
+            self.assertEqual(run.stdout.strip() == "passed", accepted, answer)
+
     def test_debian_source_overrides_keep_security_separate(self):
         output = self.shell(
             'source image/profiles/debian/profile.sh; configure_debian_profile; '
