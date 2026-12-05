@@ -289,9 +289,9 @@ fn change_proxy(
         if let Err(error) = restored.map_err(|e| e.to_string()).and_then(|()| reload()) {
             tracing::error!("the proxy did not take the old list of sites back: {error}");
             // The proxy runs the new list from memory and a file put back does not change that: the
-            // list a failed command was meant to remove must not stay allowed. Without a list the
-            // next reload blocks everything.
-            if proxy_has_new.get() {
+            // list a failed command was meant to remove must not stay allowed. One more try with the
+            // old list; if it fails too, without a list the next reload blocks everything.
+            if proxy_has_new.get() && reload().is_err() {
                 block_every_site(root);
                 if let Err(error) = reload() {
                     tracing::error!("the proxy still allows the refused list of sites: {error}");
