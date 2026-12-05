@@ -17,8 +17,8 @@ use ck_protocol::{
 };
 
 use crate::apply::{
-    GENERATED, SQUID_ALLOWLIST, allowlist, image_absent_path, image_copy_path, image_list, keep_image_copy,
-    restore_image_copy, write,
+    GENERATED, SQUID_ALLOWLIST, allowlist, image_absent_path, image_copy_path, image_list,
+    keep_image_copy, restore_image_copy, write,
 };
 use crate::error::Error;
 use crate::root::Root;
