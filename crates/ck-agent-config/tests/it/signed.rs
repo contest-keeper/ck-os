@@ -508,3 +508,17 @@ fn a_list_too_long_for_a_heartbeat_is_left_out_whole() {
         None
     );
 }
+
+#[test]
+fn a_replacing_list_that_cannot_be_written_leaves_no_longer_one_behind() {
+    let stick = Stick::new(&[]);
+    fs::create_dir_all(stick.path("etc/squid")).expect("squid folder");
+    fs::create_dir_all(stick.path("var/lib/ck/sites")).expect("sites folder");
+    let live = stick.path("etc/squid/acl_allowed_domains.txt");
+    fs::write(&live, ".image.example.org").expect("the image's list");
+    fs::write(stick.path("var/lib/ck/sites/replaced.json"), "[]").expect("saved");
+    // A folder where the new file is first written.
+    fs::create_dir(stick.path("etc/squid/acl_allowed_domains.txt.ck-tmp")).expect("blocker");
+    assert!(apply_saved_replacement(&stick.root).is_err());
+    assert!(!live.exists());
+}

@@ -170,7 +170,7 @@ pub(crate) fn apply_saved(root: &Root, settings: &Settings) -> Result<(), Error>
 /// start with the image's longer list.
 ///
 /// # Errors
-/// [`Error::Io`] when the proxy's list cannot be written.
+/// [`Error::Io`] when the proxy's list cannot be written. It is then removed, if it can be.
 pub fn apply_saved_replacement(root: &Root) -> Result<(), Error> {
     let Some(list) = saved_replacement(root)
         .list()
@@ -178,8 +178,14 @@ pub fn apply_saved_replacement(root: &Root) -> Result<(), Error> {
     else {
         return Ok(());
     };
-    keep_image_copy(root, SQUID_ALLOWLIST)?;
-    write(root, SQUID_ALLOWLIST, list.as_bytes(), 0o644)
+    let written = keep_image_copy(root, SQUID_ALLOWLIST)
+        .and_then(|()| write(root, SQUID_ALLOWLIST, list.as_bytes(), 0o644));
+    if written.is_err() {
+        // Squid reads a missing list as an empty one: everything is blocked, not the longer list.
+        // Removing needs no free space, which is the likeliest reason for the write to fail.
+        let _ = fs::remove_file(root.path(SQUID_ALLOWLIST));
+    }
+    written
 }
 
 /// Replaces the organiser's added sites (`set_allowed_sites`) while the machine runs. `reload`
