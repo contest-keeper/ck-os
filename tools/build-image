@@ -433,7 +433,9 @@ install_payload "$REPO/image/patch/rootfs" patch
 install_payload "$REPO/image/keeper/rootfs" keeper
 # The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
 # deny rules would not be there to deny.
-chroot "$MNT" dpkg -s polkitd >/dev/null || {
+# dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
+# shellcheck disable=SC2016 # ${db:Status-Status} is for dpkg-query to expand
+[[ $(chroot "$MNT" dpkg-query -W -f='${db:Status-Status}' polkitd) == installed ]] || {
   echo "ERROR: polkitd is not installed, so the rules in /etc/polkit-1 do nothing" >&2
   exit 1
 }
