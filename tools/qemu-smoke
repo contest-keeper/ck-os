@@ -212,6 +212,9 @@ run_checks() {
     'systemctl start ck-capture; sleep 2'
     "echo CK7_\$(seq 40 | xargs -P 20 -I{} curl $proxy -w '%{http_code}\n' https://example.com/ | sort | uniq -c | tr -s ' \n' '_')"
     "curl $proxy -w 'CK6_%{http_code}\n' https://example.com/"
+    # A numeric address and a port other than 80/443 are refused even for an allowed name (Squid answers 403).
+    "curl $proxy -w 'CK110_ip_%{http_code}\n' http://93.184.216.34/"
+    "curl $proxy -w 'CK111_port_%{http_code}\n' http://example.com:8080/"
     'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
     'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
     'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
@@ -335,6 +338,8 @@ run_checks() {
     failed=1
   else echo "ok   the allowed site is refused while ck-capture is stopped"; fi
   expect 'CK6_200' 'the allowed site works again once ck-capture is back'
+  expect 'CK110_ip_403' 'a request to a bare IP address is refused, whatever the reverse DNS name of that address is'
+  expect 'CK111_port_403' 'an allowed site on a port other than 80 or 443 is refused'
   expect 'CK7__40_200_' '40 parallel requests (20 at a time) to the allowed site all succeed'
   expect 'CK8_1_session' 'the contestant is logged in on the desktop by itself (autologin)'
   # Contestants need Wi-Fi (decision of 2026-11-20): the standard network menu is in the panel and
