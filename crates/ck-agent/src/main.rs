@@ -246,66 +246,39 @@ fn set_admin_password(hash: Option<&str>) {
 
 /// Makes udev read the rules `apply-config` wrote and run them on the devices that are already there.
 fn apply_usb_storage_rules() {
-    let mut activated = true;
     for arguments in [
         &["control", "--reload"][..],
         &["trigger", "--subsystem-match=usb", "--action=add"][..],
         &["settle", "--timeout=20"][..],
     ] {
-        match std::process::Command::new("udevadm")
-            .args(arguments)
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                activated = false;
-                tracing::warn!("udevadm {} failed ({status})", arguments[0]);
-            }
-            Err(error) => {
-                activated = false;
-                tracing::warn!("cannot run udevadm, USB storage is not blocked: {error}");
-            }
-        }
-        // Without a running udev the later steps would only wait for events that never come.
-        if !activated {
-            break;
+        if let Err(error) = hub_commands::run("udevadm", arguments) {
+            // Without a running udev the later steps would only wait for events that never come.
+            tracing::warn!("USB storage is not blocked: {error}");
+            return;
         }
     }
-    if activated {
-        tracing::info!("USB storage blocked, except the stick itself");
-    }
+    tracing::info!("USB storage blocked, except the stick itself");
 }
 
 /// Switches Bluetooth off for this boot. It runs at every boot, because the radio's state is not
 /// kept across reboots on every machine. A machine without the tool or a radio is not an error.
 fn block_bluetooth() {
-    match std::process::Command::new("rfkill")
-        .args(["block", "bluetooth"])
-        .status()
-    {
-        Ok(status) if status.success() => tracing::info!("Bluetooth blocked"),
-        Ok(status) => tracing::warn!("rfkill could not block Bluetooth ({status})"),
-        Err(error) => tracing::warn!("cannot run rfkill, Bluetooth is not blocked: {error}"),
+    match hub_commands::run("rfkill", &["block", "bluetooth"]) {
+        Ok(()) => tracing::info!("Bluetooth blocked"),
+        Err(error) => tracing::warn!("Bluetooth is not blocked: {error}"),
     }
 }
 
 /// Switches Bluetooth on again when an earlier boot blocked it and the settings no longer ask for it.
 /// `true` when the radio is on again (or there is none to switch).
 fn unblock_bluetooth() -> bool {
-    match std::process::Command::new("rfkill")
-        .args(["unblock", "bluetooth"])
-        .status()
-    {
-        Ok(status) if status.success() => {
+    match hub_commands::run("rfkill", &["unblock", "bluetooth"]) {
+        Ok(()) => {
             tracing::info!("Bluetooth unblocked");
             true
         }
-        Ok(status) => {
-            tracing::warn!("rfkill could not unblock Bluetooth ({status})");
-            false
-        }
         Err(error) => {
-            tracing::warn!("cannot run rfkill, Bluetooth stays as it is: {error}");
+            tracing::warn!("Bluetooth stays as it is: {error}");
             false
         }
     }
@@ -314,13 +287,9 @@ fn unblock_bluetooth() -> bool {
 /// Makes `NetworkManager` read the connection files again, so the venue network is known even when
 /// `NetworkManager` started before the agent. No password is on the command line.
 fn reload_network_connections() {
-    match std::process::Command::new("nmcli")
-        .args(["connection", "reload"])
-        .status()
-    {
-        Ok(status) if status.success() => tracing::info!("network connections reloaded"),
-        Ok(status) => tracing::warn!("nmcli could not reload the connections ({status})"),
-        Err(error) => tracing::warn!("cannot run nmcli: {error}"),
+    match hub_commands::run("nmcli", &["connection", "reload"]) {
+        Ok(()) => tracing::info!("network connections reloaded"),
+        Err(error) => tracing::warn!("the connections were not reloaded: {error}"),
     }
 }
 
