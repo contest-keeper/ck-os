@@ -15,7 +15,7 @@ pub const MAX_KEPT_BODY: usize = 256 * 1024;
 /// well under that.
 const PREVIEW_BYTES: usize = 48 * 1024;
 /// A message bigger than this is refused: it is not a form.
-const MAX_BODY_READ: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BODY_READ: usize = 16 * 1024 * 1024;
 const MAX_LINE: u64 = 16 * 1024;
 const MAX_HEAD_SECTION: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
