@@ -85,7 +85,7 @@ for kind in m s q; do
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
 rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/identity" "$root/var/lib/ck/messages/team" \
-  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
+  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/identity.pending" "$root/var/lib/ck/messages/names.pending"
 # The VJudge runs this team submitted: for the next team they are somebody else's. ck-capture keeps running (the
 # allowed sites need it), so the file goes under its lock: a write under way would otherwise bring the runs back.
 runs=$root/var/lib/ck/netlog/vjudge-runs

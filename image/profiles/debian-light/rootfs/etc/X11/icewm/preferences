@@ -37,6 +37,7 @@ DesktopWinListButton=0
 DesktopWinMenuButton=0
 KeySysAddressBar=""
 KeySysDialog=""
+KeySysRun=""
 KeySysWindowList=""
 KeySysWinListMenu=""
 KeySysShowDesktop="Super+d"

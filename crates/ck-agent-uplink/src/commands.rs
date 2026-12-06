@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ck_agent_config::Root;
@@ -23,6 +24,36 @@ const SEEN_FILE: &str = "var/lib/ck/queue/commands-seen.json";
 
 /// More ids than this means something is flooding the stick with commands: it runs no more.
 const MAX_SEEN: usize = 1000;
+
+static NEXT_ALERT_SHOT: AtomicU64 = AtomicU64::new(1);
+
+/// Which alert rule triggered a screenshot, used to disambiguate screenshot IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Blocked,
+    Outside,
+}
+
+impl AlertKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Outside => "outside",
+        }
+    }
+}
+
+/// Builds a unique screenshot ID for an alert so concurrent alerts within the same second do not
+/// overwrite each other.
+#[must_use]
+pub fn alert_screenshot_id(kind: AlertKind, at: Timestamp) -> String {
+    let seq = NEXT_ALERT_SHOT.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "alert-{}-{}-{seq}",
+        kind.as_str(),
+        at.as_offset_date_time().unix_timestamp()
+    )
+}
 
 /// The reply to a heartbeat is not signed as a whole, so a man in the middle could pad it. A real
 /// reply carries a few commands; the rest wait for the next heartbeat (the Hub sends them again).
@@ -207,19 +238,24 @@ impl Uplink {
         &self,
         queue: &Queue,
         executor: &dyn Executor,
+        kind: AlertKind,
         what: &str,
         at: Timestamp,
     ) -> Result<(), Error> {
-        // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
-        let id = format!("alert-{}", at.as_offset_date_time().unix_timestamp());
-        let screenshot = match executor.picture().and_then(|jpeg| {
-            self.upload_screenshot(&id, &jpeg)
-                .map_err(|e| e.to_string())
-        }) {
-            Ok(()) => Some(ck_protocol::screenshot_file(&id)),
-            Err(error) => {
-                tracing::warn!("the alert has no picture: {error}");
-                None
+        let screenshot = if self.enrolment_pending().unwrap_or(true) {
+            None
+        } else {
+            // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
+            let id = alert_screenshot_id(kind, at);
+            match executor.picture().and_then(|jpeg| {
+                self.upload_screenshot(&id, &jpeg)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(()) => Some(ck_protocol::screenshot_file(&id)),
+                Err(error) => {
+                    tracing::warn!("the alert has no picture: {error}");
+                    None
+                }
             }
         };
         let alert = NetworkAlert {

@@ -102,7 +102,7 @@ find_xauth() {
   local a c
   # Extract the auth path from the full Xorg command line, not just a process ID.
   # shellcheck disable=SC2009
-  a=$(ps -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2)
+  a=$(ps -U root -u root -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2)
   for c in "$a" /var/run/lightdm/root/$DISPLAY_NAME /run/lightdm/root/$DISPLAY_NAME; do
     if [ -n "$c" ] && [ -r "$c" ]; then
       export XAUTHORITY=$c

@@ -181,6 +181,12 @@ fn a_new_mode_from_the_hub_asks_again_and_a_failed_save_queues_once() {
     assert_eq!(desk.answer(&say("Ana"), start, at()).error, None);
 
     ck_agent_uplink::keep_identity_required(root, IdentityRequired::Team).expect("kept");
+    assert!(root.join("var/lib/ck/messages/identity-required").exists());
+    // Existing Desk picks up the mode change dynamically without a restart.
+    assert_eq!(
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Team
+    );
     let mut desk = desk_with(root, r#""identity_required":"name","#);
     assert_eq!(
         desk.answer(b"{}", start, at()).ask_identity,

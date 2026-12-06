@@ -5,7 +5,7 @@ set -euo pipefail
 export DISPLAY=:0
 # The X server's auth file: whatever Xorg was started with (-auth), else LightDM's usual place (as in ck-recorder).
 # shellcheck disable=SC2009
-auth=$(ps -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2) || auth=
+auth=$(ps -U root -u root -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2) || auth=
 for file in "$auth" /var/run/lightdm/root/$DISPLAY /run/lightdm/root/$DISPLAY; do
   if [[ -n $file && -r $file ]]; then
     export XAUTHORITY=$file

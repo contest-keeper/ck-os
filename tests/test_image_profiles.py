@@ -102,8 +102,11 @@ class DebianImageProfileTests(unittest.TestCase):
         output = self.shell(
             "source image/profiles/debian-light/profile.sh; root=$(mktemp -d); "
             'mkdir -p "$root/usr/share/applications"; '
-            "printf 'Name=A & B\nExec=/usr/bin/demo --title %%c %%U\n' >\"$root/usr/share/applications/d.desktop\"; "
-            'add_light_menu_item "$root" d.desktop "$root/menu"; cat "$root/menu"; rm -rf "$root"'
+            "printf '[Desktop Entry]\\nName=A & B\\nExec=/usr/bin/demo --title %%c %%U\\n[Desktop Action Extra]\\nName=Extra\\nExec=/usr/bin/xterm\\nNoDisplay=true\\n' >\"$root/usr/share/applications/d.desktop\"; "
+            "printf '[Desktop Entry]\\nName=Hidden\\nExec=/usr/bin/xterm\\nTerminal=true\\n' >\"$root/usr/share/applications/h.desktop\"; "
+            'add_light_menu_item "$root" d.desktop "$root/menu"; '
+            'add_light_menu_item "$root" h.desktop "$root/menu"; '
+            'cat "$root/menu"; rm -rf "$root"'
         )
         self.assertEqual(output.strip(), 'prog "A & B" - /usr/bin/demo --title "A & B"')
 
@@ -131,16 +134,23 @@ class DebianImageProfileTests(unittest.TestCase):
         icewm = BASE / "image/profiles/debian-light/rootfs/etc/X11/icewm"
         preferences = (icewm / "preferences").read_text().splitlines()
         for off in ("ShowRun=0", "ShowAddressBar=0", "EnableAddressBar=0", "ShowSettingsMenu=0",
-                    "ShowProgramsMenu=0", 'KeySysAddressBar=""', 'KeySysDialog=""'):
+                    "ShowProgramsMenu=0", 'KeySysAddressBar=""', 'KeySysDialog=""', 'KeySysRun=""'):
             self.assertIn(off, preferences)
         for name in ("keys", "menu", "toolbar"):
             for line in (icewm / name).read_text().splitlines():
                 if not line.startswith("#"):
                     self.assertNotRegex(line.lower(), "term")
         session = (icewm.parent / "Xsession.d/95ck-icewm").read_text()
+        self.assertIn("unset ICEWM_PRIVCFG", session)
         self.assertIn("export ICEWM_PRIVCFG=/etc/X11/icewm", session)
+        self.assertLess(session.index("unset ICEWM_PRIVCFG"), session.index("export ICEWM_PRIVCFG=/etc/X11/icewm"))
         # The privacy notice is an autostart entry: only the system folder, which the contestant cannot hide it from.
         self.assertIn("--search-paths /etc/xdg/autostart", (icewm / "startup").read_text())
+
+    def test_xauth_lookup_filters_to_root_x_servers(self):
+        for name in ("ck-screenshot", "ck-recorder"):
+            text = (BASE / "image/patch/rootfs/usr/local/bin" / name).read_text(encoding="utf-8")
+            self.assertIn("ps -U root -u root -C Xorg,X -o args=", text, name)
 
     def test_every_image_gets_what_wifi_needs(self):
         # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.

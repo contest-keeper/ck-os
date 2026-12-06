@@ -122,6 +122,8 @@ class TeamResetTests(unittest.TestCase):
         person.write_text("Old person")
         identity = history.with_name("identity")
         identity.write_text("name" + chr(10) + "Old person")
+        identity_pending = history.with_name("identity.pending")
+        identity_pending.write_text("name" + chr(10) + "Old person")
         runs = self.root / "var/lib/ck/netlog/vjudge-runs"
         runs.parent.mkdir(parents=True)
         runs.write_text("111" + chr(10))
@@ -136,6 +138,7 @@ class TeamResetTests(unittest.TestCase):
         self.assertFalse(team.exists(), "the next team would not be asked for its name")
         self.assertFalse(person.exists(), "the next team would see the old contestant's name")
         self.assertFalse(identity.exists(), "the next contestant would not be asked for a name")
+        self.assertFalse(identity_pending.exists(), "pending identity marker stayed behind")
         self.assertTrue((self.root / "n").exists())
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("userdel"),

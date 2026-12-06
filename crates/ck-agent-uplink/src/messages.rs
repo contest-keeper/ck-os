@@ -25,7 +25,7 @@ const IDENTITY_FILE: &str = "var/lib/ck/messages/identity";
 /// The answer already queued while its marker is not saved yet (the same text as the marker).
 const IDENTITY_PENDING_FILE: &str = "var/lib/ck/messages/identity.pending";
 /// A mode set by the Hub (`set_identity_required`); it wins over the settings until the next one.
-const IDENTITY_MODE_FILE: &str = "var/lib/ck/identity-required";
+const IDENTITY_MODE_FILE: &str = "var/lib/ck/messages/identity-required";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -110,21 +110,26 @@ pub struct Desk {
     queue: Queue,
     stick: StickId,
     boot: String,
-    /// What this boot asks the contestant (see [`identity_required`]).
-    identity: IdentityRequired,
+    /// What the settings ask at boot; [`Desk::effective_identity`] reloads Hub overrides dynamically.
+    default_identity: IdentityRequired,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
 
 impl Desk {
+    fn effective_identity(&self) -> IdentityRequired {
+        identity_required_with_default(&self.root, self.default_identity)
+    }
+
     /// `request` is what came over the socket; `now` times the limit, `at` stamps the message.
     pub fn answer(&mut self, request: &[u8], now: Instant, at: Timestamp) -> Answer {
         let error = self.take(request, now, at).err();
+        let identity = self.effective_identity();
         let _guard = HISTORY.lock().unwrap_or_else(PoisonError::into_inner);
         Answer {
             error,
-            ask_identity: if self.asks() {
-                self.identity
+            ask_identity: if self.asks(identity) {
+                identity
             } else {
                 IdentityRequired::None
             },
@@ -180,19 +185,20 @@ impl Desk {
     }
 
     /// Whether the question is still open: a mode is set and it was not answered for that mode.
-    fn asks(&self) -> bool {
-        if self.identity.is_none() {
+    fn asks(&self, identity: IdentityRequired) -> bool {
+        if identity.is_none() {
             return false;
         }
         let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
-        saved.lines().next() != Some(Self::mode_name(self.identity))
+        saved.lines().next() != Some(Self::mode_name(identity))
     }
 
     fn give_identity(&mut self, text: &str, at: Timestamp) -> Result<(), &'static str> {
+        let identity = self.effective_identity();
         let text = text.trim().to_owned();
         // The protocol's rule for a name: 1 to 64 characters, no control characters. Only the mode in force is taken,
         // so the window cannot choose to send the other kind.
-        let (kind, payload, valid) = match self.identity {
+        let (kind, payload, valid) = match identity {
             IdentityRequired::Team => (
                 EventKind::Team,
                 serde_json::json!({ "team": text }),
@@ -208,8 +214,8 @@ impl Desk {
         if !valid {
             return Err("Write 1 to 64 characters.");
         }
-        let marker = format!("{}\n{text}", Self::mode_name(self.identity));
-        if !self.asks() {
+        let marker = format!("{}\n{text}", Self::mode_name(identity));
+        if !self.asks(identity) {
             // The reply may have been lost: the same answer again is a success, another one is refused.
             let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
             return if saved == marker {
@@ -250,6 +256,10 @@ impl Desk {
 /// What the stick asks the contestant at startup: the Hub's last `set_identity_required`, else the settings.
 #[must_use]
 pub fn identity_required(root: &Path, settings: &Settings) -> IdentityRequired {
+    identity_required_with_default(root, settings.identity_required)
+}
+
+fn identity_required_with_default(root: &Path, default: IdentityRequired) -> IdentityRequired {
     match fs::read_to_string(root.join(IDENTITY_MODE_FILE))
         .unwrap_or_default()
         .trim()
@@ -257,7 +267,7 @@ pub fn identity_required(root: &Path, settings: &Settings) -> IdentityRequired {
         "name" => IdentityRequired::Name,
         "team" => IdentityRequired::Team,
         "none" => IdentityRequired::None,
-        _ => settings.identity_required,
+        _ => default,
     }
 }
 
@@ -283,7 +293,7 @@ impl Uplink {
             queue,
             stick: stick.clone(),
             boot: boot.to_owned(),
-            identity: identity_required(&self.root, &self.config.settings),
+            default_identity: self.config.settings.identity_required,
             taken: VecDeque::new(),
         }
     }
