@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::apply::{keep_image_copy, restore_image_copy, write};
 use crate::error::Error;
 use crate::load::Loaded;
-use crate::root::Root;
+use crate::root::{Root, remove};
 
 const HOSTNAME: &str = "/etc/hostname";
 const HOSTS: &str = "/etc/hosts";
@@ -218,14 +218,6 @@ fn apply_welcome(root: &Root, config: &StickConfig) -> Result<(), Error> {
     let title = if title.is_empty() { "Welcome" } else { title };
     write(root, WELCOME_TEXT, format!("{text}\n").as_bytes(), 0o644)?;
     write(root, WELCOME_TITLE, format!("{title}\n").as_bytes(), 0o644)
-}
-
-fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
-    match fs::remove_file(root.path(absolute)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io(format!("removing {absolute}"), e)),
-    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use ck_agent_config::{
     PendingEnrolment, Root, applied_sites_sha256, blocking_problems, firewall, read_applied_config,
+    read_trimmed,
 };
 use ck_protocol::{
     ConfigTrust, Contest, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
@@ -475,12 +476,9 @@ fn config_trust(root: &Path) -> Option<ConfigTrust> {
     }
 }
 
-fn read_trimmed(root: &Path, relative: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(relative)).ok()?;
-    Some(text.trim().to_owned())
-}
-
-fn uptime_seconds(root: &Path) -> u64 {
+/// Whole seconds elapsed since boot, parsed from `/proc/uptime` under `root`.
+#[must_use]
+pub fn uptime_seconds(root: &Path) -> u64 {
     read_trimmed(root, "proc/uptime")
         .and_then(|text| {
             text.split_whitespace()
@@ -525,7 +523,11 @@ fn save_sequence(root: &Path, boot_id: &str, seq: u64) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_skip;
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::{first_skip, uptime_seconds};
 
     #[test]
     fn a_skipped_command_is_reported_once_and_the_list_stays_small() {
@@ -537,5 +539,14 @@ mod tests {
         // The oldest id was forgotten, so it is reported again; the newest is still remembered.
         assert!(first_skip("skip-a"));
         assert!(!first_skip("flood-199"));
+    }
+
+    #[test]
+    fn uptime_seconds_parses_whole_seconds_and_defaults_to_zero() {
+        let dir = TempDir::new().expect("temp dir");
+        assert_eq!(uptime_seconds(dir.path()), 0);
+        fs::create_dir_all(dir.path().join("proc")).expect("proc");
+        fs::write(dir.path().join("proc/uptime"), "12345.67 54321.00\n").expect("uptime");
+        assert_eq!(uptime_seconds(dir.path()), 12345);
     }
 }

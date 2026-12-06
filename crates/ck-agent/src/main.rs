@@ -353,7 +353,10 @@ fn follow_proxy_log(root: &std::path::Path, events: &std::sync::Arc<dyn ck_captu
     let log = root.join(PROXY_LOG);
     let state = root.join(NETWORK_STATE);
     let events = std::sync::Arc::clone(events);
-    let since = time::OffsetDateTime::now_utc().unix_timestamp() - uptime_seconds(root);
+    let uptime = i64::try_from(ck_agent_uplink::uptime_seconds(root)).unwrap_or(i64::MAX);
+    let since = time::OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .saturating_sub(uptime);
     std::thread::spawn(move || {
         ck_capture::follow_network(&log, &state, since, &events, NETWORK_INTERVAL);
     });
@@ -362,17 +365,6 @@ fn follow_proxy_log(root: &std::path::Path, events: &std::sync::Arc<dyn ck_captu
 /// The stick's clock, in UTC.
 fn now() -> ck_protocol::Timestamp {
     ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc())
-}
-
-/// Seconds since the machine started, so lines of an earlier boot in the log are not reported.
-fn uptime_seconds(root: &std::path::Path) -> i64 {
-    let text = std::fs::read_to_string(root.join("proc/uptime")).unwrap_or_default();
-    // "12345.67 54321.00": the first number is the uptime.
-    let seconds = text
-        .split_whitespace()
-        .next()
-        .and_then(|n| n.split('.').next());
-    seconds.and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// Lets two threads use the one queue.
@@ -390,8 +382,6 @@ struct QueuedEvents {
     queue: Queue,
     stick: ck_protocol::StickId,
     boot: String,
-    /// The queue's chain state is read and written again for each event: one at a time.
-    one_at_a_time: std::sync::Mutex<()>,
 }
 
 impl ck_capture::EventSink for QueuedEvents {
@@ -401,7 +391,7 @@ impl ck_capture::EventSink for QueuedEvents {
             ck_capture::EventKind::Submission => ck_protocol::EventKind::Submission,
             ck_capture::EventKind::Network => ck_protocol::EventKind::Network,
         };
-        let _guard = self.one_at_a_time.lock().map_err(|e| e.to_string())?;
+        // Serialized by `LazyEvents::ready`'s mutex so the queue's hash chain stays ordered.
         self.queue
             .push(&self.stick, &self.boot, kind, payload, now())
             .map(|_| ())
@@ -426,7 +416,6 @@ impl LazyEvents {
             queue,
             stick: stick.clone(),
             boot: boot.to_owned(),
-            one_at_a_time: std::sync::Mutex::new(()),
         })
     }
 }

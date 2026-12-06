@@ -7,7 +7,7 @@ use ck_protocol::{Settings, StickConfig, UploadMode, Wifi, WifiSecurity};
 
 use crate::error::Error;
 use crate::load::Loaded;
-use crate::root::Root;
+use crate::root::{Root, remove};
 use crate::sites::{apply_saved, merged};
 use crate::trust::{APPLIED_COPY, encode_applied_copy};
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
@@ -280,15 +280,6 @@ pub(crate) fn image_list(root: &Root) -> Result<Option<String>, Error> {
             format!("reading the image's {SQUID_ALLOWLIST}"),
             e,
         )),
-    }
-}
-
-/// Removes a file written by an earlier boot. A file that is not there is fine.
-fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
-    match fs::remove_file(root.path(absolute)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io(format!("removing {absolute}"), e)),
     }
 }
 

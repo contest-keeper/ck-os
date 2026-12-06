@@ -254,12 +254,7 @@ pub fn apply_replacement(
                 let saved = serde_json::to_vec(sites).expect("a list of names serializes");
                 write(root, REPLACED, &saved, 0o644)
             }
-            None => match fs::remove_file(root.path(REPLACED)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    Err(Error::io("removing the saved list of sites", e))
-                }
-                _ => Ok(()),
-            },
+            None => crate::root::remove(root, REPLACED),
         },
     )
 }
