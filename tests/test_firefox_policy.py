@@ -17,6 +17,11 @@ class FirefoxPolicyTests(unittest.TestCase):
         for name in ("BlockAboutAddons", "DisableSafeMode", "BlockAboutConfig", "DisableDeveloperTools"):
             self.assertIs(POLICIES[name], True, name)
 
+    def test_the_patch_drops_the_old_saved_policies(self):
+        # ck-config rebuilds the policies from this copy, so a stick configured before the patch would lose the new ones.
+        manifest = (Path(__file__).resolve().parents[1] / "image/patch/remove-files.txt").read_text(encoding="utf-8")
+        self.assertIn("/usr/lib/firefox/distribution/policies.json.ck-image", manifest.splitlines())
+
 
 if __name__ == "__main__":
     unittest.main()

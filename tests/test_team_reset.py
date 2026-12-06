@@ -24,6 +24,7 @@ for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "
     STUBS[name] = LOG
 # Nothing is active unless a test says so (3 is systemctl's "inactive").
 STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || { echo inactive; exit 3; }\n'
+STUBS["userdel"] = LOG + '[ -z "$CK_USERDEL_FAIL" ] || exit 4\n'  # exits 4 when a test asks
 # mv is logged and then really done, so the order of the rename and the syncs can be checked.
 STUBS["mv"] = LOG + 'exec /bin/mv "$@"\n'
 
@@ -45,8 +46,8 @@ class TeamResetTests(unittest.TestCase):
         self.calls = base / "calls.log"
         self.calls.write_text("")
 
-    def run_reset(self, account=True):
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
+    def run_reset(self, account=True, **extra):
+        env = dict(os.environ, **extra, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
                    CK_CALLS=str(self.calls), CK_ACCOUNT="yes" if account else "")
         return subprocess.run(["bash", str(SCRIPT)], env=env, cwd=self.root, capture_output=True, text=True)
 
@@ -97,6 +98,15 @@ class TeamResetTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertNotIn("userdel", self.calls_text())
         self.assertNotIn("gpasswd", self.calls_text())
+
+    def test_a_failed_userdel_is_said_and_the_cleanup_still_runs(self):
+        leftover = self.root / "home/contestant/file"
+        leftover.write_text("x")
+        result = self.run_reset(CK_USERDEL_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("userdel contestant ended with status 4", result.stderr)
+        self.assertFalse(leftover.exists())
+        self.assertNotIn("userdel", self.run_reset().stderr)
 
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"

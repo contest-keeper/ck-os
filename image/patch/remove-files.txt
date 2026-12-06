@@ -2,3 +2,7 @@
 
 # D-Bus alias of the masked ModemManager service
 /etc/systemd/system/dbus-org.freedesktop.ModemManager1.service
+
+# The saved copy of the Firefox policies from before this patch: ck-config would rebuild the policies from it and drop
+# the new ones. Without it the next boot starts again from the patched policies.json.
+/usr/lib/firefox/distribution/policies.json.ck-image
