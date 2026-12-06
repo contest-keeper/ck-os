@@ -181,6 +181,12 @@ fn a_new_mode_from_the_hub_asks_again_and_a_failed_save_queues_once() {
     assert_eq!(desk.answer(&say("Ana"), start, at()).error, None);
 
     ck_agent_uplink::keep_identity_required(root, IdentityRequired::Team).expect("kept");
+    assert!(root.join("var/lib/ck/messages/identity-required").exists());
+    // Existing Desk picks up the mode change dynamically without a restart.
+    assert_eq!(
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Team
+    );
     let mut desk = desk_with(root, r#""identity_required":"name","#);
     assert_eq!(
         desk.answer(b"{}", start, at()).ask_identity,
@@ -204,4 +210,74 @@ fn a_new_mode_from_the_hub_asks_again_and_a_failed_save_queues_once() {
     assert_eq!(desk.answer(&say("Team B"), start, at()).error, None);
     let kinds: Vec<_> = queued(root).into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(kinds, [EventKind::Name]);
+}
+
+#[test]
+fn identity_mode_reads_legacy_file_until_new_location_is_written() {
+    let start = Instant::now();
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+
+    // Absent marker falls back to config default (`none`).
+    let mut absent = desk_with(root, "");
+    assert_eq!(
+        absent.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::None
+    );
+
+    // Pre-migration marker at `var/lib/ck/identity-required` is honored.
+    fs::create_dir_all(root.join("var/lib/ck")).expect("var/lib/ck");
+    fs::write(root.join("var/lib/ck/identity-required"), "team\n").expect("legacy marker");
+    let mut from_legacy = desk_with(root, "");
+    assert_eq!(
+        from_legacy.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Team
+    );
+
+    // New location overrides the legacy marker once written.
+    ck_agent_uplink::keep_identity_required(root, IdentityRequired::Name).expect("kept");
+    assert_eq!(
+        from_legacy.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Name
+    );
+}
+
+#[test]
+fn identity_reply_bound_to_displayed_mode_rejects_stale_prompt_and_allows_retry() {
+    let start = Instant::now();
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    let mut desk = desk_with(root, r#""identity_required":"name","#);
+    assert_eq!(
+        desk.answer(b"{}", start, at()).ask_identity,
+        IdentityRequired::Name
+    );
+
+    // Hub switches to Team while the Name dialog is open.
+    ck_agent_uplink::keep_identity_required(root, IdentityRequired::Team).expect("kept");
+    let stale_reply = json!({ "identity": "Ana", "identity_mode": "name" })
+        .to_string()
+        .into_bytes();
+    let ans = desk.answer(&stale_reply, start, at());
+    assert!(ans.error.is_some());
+    assert_eq!(ans.ask_identity, IdentityRequired::Team);
+    assert_eq!(queued(root), []);
+
+    // Submitting with the updated prompt mode succeeds.
+    let team_reply = json!({ "identity": "The Segfaults", "identity_mode": "team" })
+        .to_string()
+        .into_bytes();
+    let ok = desk.answer(&team_reply, start, at());
+    assert_eq!(ok.error, None);
+    assert_eq!(ok.ask_identity, IdentityRequired::None);
+
+    // Lost-reply retry still succeeds even if the Hub later turns the prompt off.
+    ck_agent_uplink::keep_identity_required(root, IdentityRequired::None).expect("kept");
+    let retry = desk.answer(&team_reply, start, at());
+    assert_eq!(retry.error, None);
+    assert_eq!(retry.ask_identity, IdentityRequired::None);
+    assert_eq!(
+        queued(root),
+        [(EventKind::Team, json!({"team": "The Segfaults"}))]
+    );
 }

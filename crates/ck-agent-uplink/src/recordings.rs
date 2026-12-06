@@ -46,6 +46,8 @@ pub enum RecordingError {
     TooLarge,
     #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
+    #[error("The stick has not completed enrolment yet.")]
+    EnrolmentPending,
 }
 
 #[derive(Serialize)]
@@ -80,6 +82,12 @@ impl Uplink {
     /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
     /// so the recording upload setting does not apply.
     pub fn upload_screenshot(&self, command_id: &str, jpeg: &[u8]) -> Result<(), RecordingError> {
+        if self
+            .enrolment_pending()
+            .map_err(RecordingError::Enrolment)?
+        {
+            return Err(RecordingError::EnrolmentPending);
+        }
         let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let sha256 = ck_crypto::sha256_hex(jpeg);
         let name = screenshot_file(command_id);

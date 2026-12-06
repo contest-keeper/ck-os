@@ -66,10 +66,12 @@ EOF
 
 # add_light_menu_item ROOT DESKTOP_FILE MENU: a start menu entry for an app the admin added to the image.
 add_light_menu_item() {
-  local file=$1/usr/share/applications/$2 name command
-  if grep -qE '^(NoDisplay|Terminal)=true' "$file"; then return 0; fi
-  name=$(sed -n 's/^Name=//p' "$file" | head -1 | tr -d '"')
-  command=$(sed -n 's/^Exec=//p' "$file" | head -1)
+  local file=$1/usr/share/applications/$2 entry name command
+  entry=$(awk '/^\[Desktop Entry\]/{in_entry=1; next} /^\[/{in_entry=0} in_entry' "$file")
+  if grep -qE '^(NoDisplay|Terminal)=true$' <<<"$entry"; then return 0; fi
+  name=$(sed -n 's/^Name=//p' <<<"$entry" | head -1 | tr -d '"')
+  command=$(sed -n 's/^Exec=//p' <<<"$entry" | head -1)
+  if [[ -z $name || -z $command ]]; then return 0; fi
   command=${command//'%c'/"\"$name\""} # %c stands for the program's name; the other codes have no value here
   # shellcheck disable=SC2001 # a pattern per field code, which ${var//} cannot express without extglob
   command=$(sed 's/ *%[a-zA-Z]//g' <<<"$command")

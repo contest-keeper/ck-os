@@ -73,13 +73,13 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(log.count("--entry"), 2)
         self.assertEqual(log.count("--error"), 1, "the contestant is told why the first name was refused")
         self.assertIn("Type your name", log)
-        self.assertIn({"identity": "Ana Pop"}, received)
+        self.assertIn({"identity": "Ana Pop", "identity_mode": "name"}, received)
 
     def test_an_empty_entry_does_not_end_the_question(self):
         result, log, received = self.run_identity("name", ["", "Ana Pop"])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(log.count("--entry"), 2, "the empty entry must ask again")
-        self.assertEqual(received[-1], {"identity": "Ana Pop"})
+        self.assertEqual(received[-1], {"identity": "Ana Pop", "identity_mode": "name"})
 
     def test_the_team_question_names_the_team(self):
         _, log, _ = self.run_identity("team", ["The Segfaults"])
@@ -103,6 +103,94 @@ class IdentityTests(unittest.TestCase):
                                            uplink="ActiveState=inactive ExecMainCode=1 ExecMainStatus=0")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(log, "")
+
+    def test_mode_change_mid_prompt_updates_dialog_and_mode_field(self):
+        with tempfile.TemporaryDirectory(prefix="ck-id-switch-") as temp:
+            base = Path(temp)
+            (base / "run/ck-messages").mkdir(parents=True)
+            (base / "zenity").write_text(ZENITY)
+            (base / "zenity").chmod(0o755)
+            (base / "systemctl").write_text("#!/bin/sh\necho ActiveState=active\n")
+            (base / "systemctl").chmod(0o755)
+            (base / "answers").write_text("Ana Pop\nThe Segfaults\n")
+            received = []
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(base / "run/ck-messages/socket"))
+            listener.listen(5)
+
+            def desk():
+                current_mode = "name"
+                while True:
+                    try:
+                        link, _ = listener.accept()
+                    except OSError:
+                        return
+                    with link:
+                        request = json.loads(link.makefile("rb").read())
+                        received.append(request)
+                        error = None
+                        if "identity" not in request:
+                            # Flip mode while the personal-name prompt is open.
+                            asked = current_mode
+                            current_mode = "team"
+                        elif request.get("identity_mode") != current_mode:
+                            error = "The question changed. Check the prompt and try again."
+                            asked = current_mode
+                        else:
+                            asked = "none"
+                        link.sendall(json.dumps({"ask_identity": asked, "error": error, "messages": []}).encode())
+
+            threading.Thread(target=desk, daemon=True).start()
+            env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_USER="contestant",
+                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES="1")
+            result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            listener.close()
+            log = (base / "log").read_text() if (base / "log").exists() else ""
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(received[1], {"identity": "Ana Pop", "identity_mode": "name"})
+            self.assertEqual(received[2], {"identity": "The Segfaults", "identity_mode": "team"})
+            self.assertIn("Type your team name", log)
+            self.assertIn("The question changed.", log)
+
+    def test_mode_turned_off_mid_prompt_exits_after_nonempty_submit(self):
+        with tempfile.TemporaryDirectory(prefix="ck-id-off-") as temp:
+            base = Path(temp)
+            (base / "run/ck-messages").mkdir(parents=True)
+            (base / "zenity").write_text(ZENITY)
+            (base / "zenity").chmod(0o755)
+            (base / "systemctl").write_text("#!/bin/sh\necho ActiveState=active\n")
+            (base / "systemctl").chmod(0o755)
+            (base / "answers").write_text("Ana Pop\n")
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(base / "run/ck-messages/socket"))
+            listener.listen(5)
+
+            def desk():
+                while True:
+                    try:
+                        link, _ = listener.accept()
+                    except OSError:
+                        return
+                    with link:
+                        request = json.loads(link.makefile("rb").read())
+                        if "identity" not in request:
+                            reply = {"ask_identity": "name", "error": None, "messages": []}
+                        else:
+                            reply = {
+                                "ask_identity": "none",
+                                "error": "This computer is not asking for a name.",
+                                "messages": [],
+                            }
+                        link.sendall(json.dumps(reply).encode())
+
+            threading.Thread(target=desk, daemon=True).start()
+            env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_USER="contestant",
+                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES="1")
+            result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            listener.close()
+            log = (base / "log").read_text() if (base / "log").exists() else ""
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.count("--entry"), 1)
 
     def test_an_agent_a_team_reset_stopped_is_still_waited_for(self):
         started = time.monotonic()

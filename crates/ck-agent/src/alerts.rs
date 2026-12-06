@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ck_agent_uplink::{Queue, Uplink};
+use ck_agent_uplink::{AlertKind, Queue, Uplink};
 use ck_protocol::Platform;
 
 use crate::hub_commands::SystemExecutor;
@@ -128,12 +128,12 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
             Ok(mut child) => {
                 if let Some(out) = child.stdout.take() {
                     for line in BufReader::new(out).lines().map_while(Result::ok) {
-                        let (page, what, limiter) = if let Some(host) = blocked_host(&line) {
-                            (host.clone(), host, &mut blocked)
+                        let (kind, page, what, limiter) = if let Some(host) = blocked_host(&line) {
+                            (AlertKind::Blocked, host.clone(), host, &mut blocked)
                         } else if let Some((page, what)) =
                             vjudge.and_then(|id| outside_page(&line, id, runs))
                         {
-                            (page, what, &mut outside)
+                            (AlertKind::Outside, page, what, &mut outside)
                         } else {
                             continue;
                         };
@@ -141,7 +141,8 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
                             continue;
                         }
                         let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
-                        if let Err(error) = uplink.network_alert(queue, &SystemExecutor, &what, at)
+                        if let Err(error) =
+                            uplink.network_alert(queue, &SystemExecutor, kind, &what, at)
                         {
                             tracing::warn!("an alert could not be reported: {error}");
                         }

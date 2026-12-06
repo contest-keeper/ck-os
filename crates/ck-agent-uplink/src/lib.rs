@@ -10,7 +10,7 @@ mod messages;
 mod queue;
 mod recordings;
 
-pub use commands::Executor;
+pub use commands::{AlertKind, Executor, alert_screenshot_id};
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
 pub use messages::{

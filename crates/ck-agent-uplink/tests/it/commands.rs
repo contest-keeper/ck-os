@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
 
-use ck_agent_uplink::{Executor, Queue, Uplink};
+use ck_agent_uplink::{AlertKind, Executor, Queue, RecordingError, Uplink, alert_screenshot_id};
 use ck_protocol::{
     AckResult, Action, Command, CommandAck, EventKind, HeartbeatReply, IdentityRequired,
     RecorderState, Refusal, SignedCommand, StickId, Timestamp, Token,
@@ -550,6 +550,7 @@ fn a_network_alert_is_queued_even_without_a_picture() {
         .network_alert(
             &stick.queue,
             &FakeExecutor::default(),
+            AlertKind::Blocked,
             "chat.example.org:443",
             now(),
         )
@@ -561,4 +562,60 @@ fn a_network_alert_is_queued_even_without_a_picture() {
         events[0].1.payload,
         serde_json::json!({"what": "chat.example.org:443"})
     );
+}
+
+#[test]
+fn alert_screenshot_ids_distinguish_kind_and_never_collide_in_same_second() {
+    let blocked_a = alert_screenshot_id(AlertKind::Blocked, now());
+    let blocked_b = alert_screenshot_id(AlertKind::Blocked, now());
+    let outside = alert_screenshot_id(AlertKind::Outside, now());
+    assert!(blocked_a.starts_with("alert-blocked-"));
+    assert!(outside.starts_with("alert-outside-"));
+    assert_ne!(blocked_a, blocked_b);
+    assert_ne!(blocked_a, outside);
+}
+
+#[test]
+fn enrolment_pending_skips_screenshot_upload_and_alert_picture() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    let key = ck_crypto::ConfigSigningKey::generate();
+    fs::create_dir_all(root.join("etc/ck")).expect("etc/ck");
+    fs::write(
+        root.join("etc/ck/config-public-keys"),
+        format!("{}\n", key.verifying_key().to_base64()),
+    )
+    .expect("keys");
+    let config_raw = r#"{"schema":3,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","enrolment_code":"ABCD-EFGH-JKLM-NPQR-STUV","team":"Team A","site":"Lab 1","recording":{"mode":"low"},"api":{"url":"http://127.0.0.1:9","heartbeat_s":15}}"#;
+    fs::create_dir_all(root.join("ck-config")).expect("ckconfig");
+    fs::write(root.join("ck-config/config.json"), config_raw).expect("enrolment config");
+    fs::write(
+        root.join("ck-config/config.json.sig"),
+        key.sign(config_raw.as_bytes()).to_file_text(),
+    )
+    .expect("enrolment sig");
+    let cfg_root = ck_agent_config::Root::new(root);
+    let loaded = ck_agent_config::load(&cfg_root).expect("load enrolment config");
+    ck_agent_config::apply_basics(&cfg_root, &loaded).expect("apply enrolment config");
+
+    let queue = Queue::open(root.join("var/lib/ck/queue")).expect("queue");
+    let uplink = Uplink::load(root).expect("load");
+    assert!(uplink.enrolment_pending().expect("pending"));
+    assert!(matches!(
+        uplink.upload_screenshot("shot-1", b"jpeg"),
+        Err(RecordingError::EnrolmentPending)
+    ));
+
+    let camera = Camera::default();
+    uplink
+        .network_alert(&queue, &camera, AlertKind::Outside, "outside", now())
+        .expect("queued");
+    assert_eq!(
+        *camera.0.lock().expect("lock"),
+        0,
+        "must not capture picture while enrolment is pending"
+    );
+    let events = queue.pending().expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.payload, serde_json::json!({"what": "outside"}));
 }
