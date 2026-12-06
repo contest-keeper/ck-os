@@ -38,6 +38,21 @@ class SquidConfTests(unittest.TestCase):
     def test_only_the_cloudflare_challenge_skips_capture(self):
         self.assertIn("acl ck_cloudflare dstdomain challenges.cloudflare.com\n", CAPTURE)
         self.assertIn("acl ck_cdn_cgi urlpath_regex ^/cdn-cgi/challenge-platform/\n", CAPTURE)
+        match = re.search(r"^acl ck_dotdot urlpath_regex -i (\S+)$", CAPTURE, re.M)
+        assert match, "ck_dotdot acl is missing"
+        rx = re.compile(match.group(1), re.I)
+        for path in [
+            "/cdn-cgi/challenge-platform/../../contest/submit/871412/C",
+            "/cdn-cgi/challenge-platform/%2e%2e/solution/data/333",
+            "/cdn-cgi/challenge-platform/%2E%2E/contest/871412",
+        ]:
+            self.assertTrue(rx.search(path), path)
+        lines = [line for line in CAPTURE.splitlines() if line.startswith("adaptation_access ")]
+        for svc in ("ck_req", "ck_resp"):
+            self.assertLess(
+                lines.index(f"adaptation_access {svc} allow allowed_domains ck_dotdot"),
+                lines.index(f"adaptation_access {svc} deny ck_cdn_cgi"),
+            )
 
 
 if __name__ == "__main__":

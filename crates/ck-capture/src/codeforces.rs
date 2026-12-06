@@ -169,7 +169,8 @@ fn session_of(head: &Head) -> Option<String> {
 
 /// The pages a submit form is posted to. A POST anywhere else (`/contest/N/my`, `/enter`) is not a submit.
 fn is_submit_route(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
     let digits = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
     match parts.as_slice() {
         ["problemset", "submit"] => true,
@@ -184,7 +185,8 @@ fn is_submit_route(path: &str) -> bool {
 /// to anything else (`https://` for the same address, `/enter`) is not a taken submit. `contest` is the contest
 /// of the form, when it has one.
 fn is_submission_list(path: &str, contest: Option<&str>) -> bool {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
     match parts.as_slice() {
         ["contest" | "gym", id, "my" | "status"] => contest.is_none_or(|wanted| wanted == *id),
         ["problemset", "status"] => true,
@@ -277,14 +279,13 @@ fn submission_from(request: &Request) -> Option<Pending> {
 
 /// 2285 in `/contest/2285/problem/A`, `/contest/2285/submit` and `/problemset/problem/2285/A`.
 fn contest_of_path(path: &str) -> Option<String> {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
     let id = match parts.as_slice() {
         ["contest" | "gym", id, ..] | ["problemset", "problem", id, ..] => *id,
         _ => return None,
     };
-    id.bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| id.to_owned())
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
 }
 
 impl Rule for Codeforces {
@@ -745,6 +746,17 @@ mod tests {
         );
         assert_eq!(contest_of_path("/contest/abc/submit"), None);
         assert_eq!(contest_of_path("/enter"), None);
+        assert_eq!(
+            contest_of_path("/%63ontest/2285;x=1/problem/A").as_deref(),
+            Some("2285")
+        );
+        assert_eq!(
+            contest_of_path("/contest/1/../2285/submit").as_deref(),
+            Some("2285")
+        );
+        assert!(is_submit_route("/contest/2285/%73ubmit"));
+        assert!(is_submit_route("/contest/2285/submit;x=1"));
+        assert!(is_submit_route("/contest/1/../2285/submit"));
     }
 
     /// A POST the way `curl` sends it: same form fields, the cookie is the caller's choice.

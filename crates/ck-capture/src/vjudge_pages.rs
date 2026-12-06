@@ -1,11 +1,12 @@
 //! Which `VJudge` pages are outside the contest. An old solved problem, somebody else's run or another
 //! contest is where a solution can be copied from, so opening one is flagged. Nothing is blocked.
 //!
-//! Read from Squid's access log. Only pages are judged (a `GET` answered with HTML), so scripts,
-//! pictures and the data a contest page fetches never flag. The two exceptions are the data of one
-//! run and a submit, which are flagged whatever they answer with. Only the path is read: no query,
-//! cookie or body.
+//! Read from Squid's access log. Only pages are judged (non-redirect HTML answers), so scripts,
+//! pictures and the data a contest page fetches never flag. The exceptions are the data of one
+//! run, the public global status data, and a submit, which are flagged whatever they answer with.
+//! Only the path is read: no query, cookie or body.
 
+use crate::http::{normalize_path_segments, path_segments_uncollapsed};
 use crate::network::{parse_line, site_and_path};
 
 /// The start of what the Hub shows.
@@ -36,10 +37,16 @@ pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: Option<&str>) -> O
     // mixed-case page names.
     let url = line.split_whitespace().nth(6)?;
     let (_, asked) = site_and_path(method, url);
-    let parts: Vec<&str> = asked.split('/').filter(|part| !part.is_empty()).collect();
+    let raw_parts: Vec<&str> = asked.split('/').filter(|part| !part.is_empty()).collect();
+    let norm_owned = normalize_path_segments(asked);
+    let norm_parts: Vec<&str> = norm_owned.iter().map(String::as_str).collect();
+    let has_dot = path_segments_uncollapsed(asked)
+        .iter()
+        .any(|part| matches!(part.as_str(), "." | ".."));
     let own = |run: &str| own_runs.is_none_or(|runs| runs.lines().any(|line| line == run));
-    let outside = match parts.as_slice() {
+    let outside = match norm_parts.as_slice() {
         ["solution", "data", run, ..] => !own(run),
+        ["status", "data", ..] => true,
         ["contest", "submit", contest, ..] if method == "POST" => *contest != contest_id,
         ["problem", "submit", ..] if method == "POST" => true,
         _ => {
@@ -47,15 +54,16 @@ pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: Option<&str>) -> O
             let status = entry["status"].as_u64()?;
             // 304 is no redirect: the browser shows the page it kept.
             let redirect = (300..400).contains(&status) && status != 304;
-            let page =
-                method == "GET" && !redirect && entry["type"].as_str()?.starts_with("text/html");
-            page && !allowed_page(&parts, contest_id, own)
+            let page = !redirect && entry["type"].as_str()?.starts_with("text/html");
+            page && !(allowed_page(&raw_parts, contest_id, own)
+                && allowed_page(&norm_parts, contest_id, own)
+                && !has_dot)
         }
     };
     if !outside {
         return None;
     }
-    let mut what = format!("{SAID}{}", shown(entry["path"].as_str()?, &parts));
+    let mut what = format!("{SAID}{}", shown(entry["path"].as_str()?, &norm_parts));
     // Everything in it is ASCII: other path segments were starred out.
     what.truncate(MAX_WHAT);
     Some(what)
@@ -170,6 +178,10 @@ mod tests {
             "/Contest/872949",
             "/CONTEST/871412",
             "/contest/872949/../871412",
+            "/contest/871412/../872949",
+            "/contest/872949/%2e%2e/871412",
+            "/static/%2e%2e/problem/CodeForces-4A",
+            "/static/..;x=1/login",
             "/contest/submit/871412/A",
             "/problem",
             "/problem/CodeForces-4A",
@@ -217,12 +229,16 @@ mod tests {
             "VJudge page outside the contest: /solution/data/333"
         );
         assert!(told("GET", "//solution/data/333/").is_some());
+        assert!(told("POST", "/%73olution/data/333").is_some());
+        assert!(told("POST", "/solution;x=1/data/333").is_some());
         assert_eq!(told("POST", "/solution/data/111"), None);
         assert!(told("POST", "/contest/submit/871412/A").is_some());
+        assert!(told("POST", "/contest/%73ubmit/871412/C").is_some());
         assert!(told("POST", "/problem/submit/HDU-1000").is_some());
+        assert!(told("POST", "/status/data").is_some());
+        assert!(told("GET", "/status/data").is_some());
         assert_eq!(told("POST", "/contest/submit/872949/A"), None);
         for path in [
-            "/status/data",
             "/contest/rank/single/871412",
             "/user/checkLogInStatus",
             "/util/serverTime",
@@ -230,6 +246,15 @@ mod tests {
         ] {
             assert_eq!(told("GET", path), None, "{path}");
         }
+        // A POST answered with HTML for an outside page is flagged too.
+        assert!(
+            vjudge_outside(
+                &line("POST", "https://vjudge.net/problem/CodeForces-4A", HTML),
+                "872949",
+                Some("111\n")
+            )
+            .is_some()
+        );
     }
 
     #[test]
