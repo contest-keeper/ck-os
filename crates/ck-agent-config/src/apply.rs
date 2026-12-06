@@ -45,12 +45,11 @@ pub fn finish_bluetooth_unblock(root: &Root) -> Result<(), Error> {
 /// Exists while the settings let the contestant add networks. polkit takes the first answer in file
 /// name order, so the `50-` name puts it ahead of the image's deny rule `54-ck-network.rules`.
 const ALLOW_WIFI_RULE: &str = "/etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
-/// Only adding and editing connections. Sharing a hotspot and changing DNS for all stay denied.
+/// Only adding and editing the contestant's own connections. Modifying system connections, sharing a hotspot, and changing global DNS stay denied.
 const ALLOW_WIFI: &str = r#"// Written at boot by ck-agent: the settings allow other Wi-Fi networks.
 polkit.addRule(function (action, subject) {
   if (subject.user === "contestant" &&
-      (action.id === "org.freedesktop.NetworkManager.settings.modify.own" ||
-       action.id === "org.freedesktop.NetworkManager.settings.modify.system")) {
+      action.id === "org.freedesktop.NetworkManager.settings.modify.own") {
     return polkit.Result.YES;
   }
 });
