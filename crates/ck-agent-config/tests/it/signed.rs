@@ -607,3 +607,23 @@ fn a_replacing_list_that_cannot_be_written_leaves_no_longer_one_behind() {
     assert!(apply_saved_replacement(&stick.root).is_err());
     assert!(!live.exists() && !copy.exists());
 }
+
+#[test]
+fn a_deleted_settings_file_and_a_damaged_applied_copy_leave_nothing_to_boot_from() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, SETTINGS);
+    stick.boot().expect("the first boot");
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete the settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete the signature");
+    fs::write(stick.path("etc/ck/config.json"), "not settings").expect("damage the applied copy");
+
+    assert!(matches!(
+        load_for_boot(&stick.root),
+        Err(Error::SettingsMissing(_))
+    ));
+    // The caller then records "missing", so the marker cannot keep saying "verified".
+    assert_eq!(stick.marker(), "verified\n");
+    ck_agent_config::mark_missing_if_recorded(&stick.root).expect("mark");
+    assert_eq!(stick.marker(), "missing\n");
+}

@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use ck_agent_config::{
     Error, Root, Trust, apply_basics, apply_branding, apply_files, apply_saved_replacement,
-    bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot, write_trust,
+    bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
+    write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -150,6 +151,10 @@ fn apply_config(root: &Root) -> ExitCode {
         Ok(booted) => booted,
         Err(Error::SettingsMissing(path)) => {
             tracing::error!("no settings at {path}; keeping the image defaults");
+            // Whatever was recorded before must not keep saying the settings are verified.
+            if let Err(error) = mark_missing_if_recorded(root) {
+                tracing::error!("cannot keep what the settings check found: {error}");
+            }
             return ExitCode::from(EXIT_NO_SETTINGS);
         }
         Err(Error::SettingsRejected { sha256, reason }) => {

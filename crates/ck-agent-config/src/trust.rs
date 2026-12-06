@@ -63,6 +63,18 @@ impl Trust {
     }
 }
 
+/// Marks the settings as missing when an earlier boot had recorded a trust, so the marker cannot keep saying
+/// "verified" after the settings are gone. A stick that never had settings gets no marker.
+///
+/// # Errors
+/// The errors of [`write_trust`].
+pub fn mark_missing_if_recorded(root: &Root) -> Result<(), Error> {
+    if root.path(TRUST_MARKER).exists() {
+        write_trust(root, &Trust::Missing)?;
+    }
+    Ok(())
+}
+
 /// Keeps what the stick made of its settings, for the heartbeat.
 ///
 /// # Errors
@@ -242,15 +254,23 @@ pub fn load_for_boot(root: &Root) -> Result<Booted, Error> {
         },
         // Without the file the boot-time steps (USB block, Bluetooth, allowed sites) still run from what was verified
         // before, so deleting the file or the partition cannot be used to skip them.
-        Err(Error::SettingsMissing(path)) => match load_last_good(root)? {
-            Some(loaded) => {
+        // An applied copy that is damaged is no better than none: the boot reports the settings as missing, and the
+        // caller records that, so the trust marker never keeps an earlier "verified".
+        Err(Error::SettingsMissing(path)) => match load_last_good(root) {
+            Ok(Some(loaded)) => {
                 tracing::error!("no settings at {path}; keeping the last verified settings");
                 Ok(Booted {
                     loaded,
                     trust: Trust::Missing,
                 })
             }
-            None => Err(Error::SettingsMissing(path)),
+            Ok(None) => Err(Error::SettingsMissing(path)),
+            Err(error) => {
+                tracing::error!(
+                    "no settings at {path} and the last verified settings cannot be used: {error}"
+                );
+                Err(Error::SettingsMissing(path))
+            }
         },
         Err(error) => Err(error),
     }
