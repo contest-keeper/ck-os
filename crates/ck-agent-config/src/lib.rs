@@ -21,8 +21,8 @@ pub use branding::apply_branding;
 pub use enrolment::{PendingEnrolment, read_applied_config};
 pub use error::Error;
 pub use files::apply_files;
-pub use load::{Loaded, blocking_problems, load};
-pub use root::Root;
+pub use load::{Loaded, blocking_problems, load, sha256_hex_reader};
+pub use root::{Root, read_trimmed};
 pub use sites::{
     applied_sites_sha256, apply_allowed_sites, apply_replacement, apply_saved_replacement, firewall,
 };

@@ -7,7 +7,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode, screenshot_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use ureq::http::{Method, Request};
 
@@ -348,22 +347,11 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
 }
 
 fn file_hash(file: &mut File, size: u64) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    let mut bytes = file.take(size + 1);
-    let mut buffer = [0; 16 * 1024];
-    let mut read = 0;
-    loop {
-        let count = bytes.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-        read += count as u64;
-    }
+    let (digest, read) = ck_agent_config::sha256_hex_reader(&[], &mut file.take(size + 1))?;
     if read != size {
         return Err(io::Error::other("the closed recording changed size"));
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(digest)
 }
 
 struct RecordingHub<'a> {

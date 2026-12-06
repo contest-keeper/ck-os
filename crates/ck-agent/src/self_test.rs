@@ -7,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use ck_agent_config::read_trimmed;
 use ck_selftest::{Applied, Report, UnitState};
 
 /// The services the VM test cares about.
@@ -87,8 +88,7 @@ fn systemctl(question: &str, unit: &str) -> String {
 }
 
 fn uptime(root: &Path) -> f64 {
-    fs::read_to_string(root.join("proc/uptime"))
-        .ok()
+    read_trimmed(root, "proc/uptime")
         .and_then(|text| text.split_whitespace().next()?.parse().ok())
         .unwrap_or(0.0)
 }
@@ -227,11 +227,6 @@ fn wifi_profile_private(root: &Path) -> Option<bool> {
 #[cfg(not(unix))]
 fn wifi_profile_private(_root: &Path) -> Option<bool> {
     None
-}
-
-fn read_trimmed(root: &Path, relative: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(relative)).ok()?;
-    Some(text.trim().to_owned())
 }
 
 fn recording_mode(root: &Path) -> Option<String> {
