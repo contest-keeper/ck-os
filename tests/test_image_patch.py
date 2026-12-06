@@ -216,13 +216,26 @@ class ImagePatchTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
-    def run_patch(self, agent=None, **environment):
+    def run_patch(self, agent=None, keys=None, **environment):
         before = self.image.read_bytes()
+        extra = ["--config-public-keys", str(keys)] if keys else []
         result = subprocess.run(["bash", str(self.patch / "apply-to-image.sh"), "--in-place", str(self.image),
-                                 "--agent", str(agent or self.agent)],
+                                 "--agent", str(agent or self.agent), *extra],
                                 env=dict(self.environment, **environment), capture_output=True, text=True)
         self.assertEqual(self.image.read_bytes(), before, "Test attempted to modify an image")
         return result
+
+    def test_config_public_keys_are_installed_only_when_given_and_not_empty(self):
+        keys = self.directory / "keys"
+        keys.write_text("fixture-public-key" + chr(10))
+        self.assertEqual(self.run_patch(keys=keys).returncode, 0)
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(state["files"]["/etc/ck/config-public-keys"], "fixture-public-key" + chr(10))
+        self.assertEqual(state["modes"]["/etc/ck/config-public-keys"], "0100644")
+        keys.write_text("")
+        result = self.run_patch(keys=keys)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no public keys", result.stderr)
 
     def test_installs_files_with_expected_permissions_and_normalizes_text(self):
         result = self.run_patch()

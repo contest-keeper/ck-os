@@ -50,6 +50,18 @@ add_agent_binary() {
   cp "$agent_file" "$payload_directory/usr/local/bin/ck-agent"
 }
 
+add_config_public_keys() {
+  local keys_file=$1
+  local payload_directory=$2
+  # An empty or missing list would leave a stick that trusts no settings and looks configured.
+  if [[ ! -s "$keys_file" ]]; then
+    echo "$keys_file is empty or missing: no public keys to install." >&2
+    return 1
+  fi
+  mkdir -p "$payload_directory/etc/ck"
+  cp "$keys_file" "$payload_directory/etc/ck/config-public-keys"
+}
+
 list_payload_paths() {
   local payload_directory=$1
   local file_type=$2
