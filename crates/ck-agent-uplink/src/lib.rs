@@ -468,6 +468,9 @@ fn config_trust(root: &Path) -> Option<ConfigTrust> {
         "verified" => Some(ConfigTrust::Verified),
         "rejected" => Some(ConfigTrust::Rejected),
         "unchecked" => Some(ConfigTrust::Unchecked),
+        "missing" => Some(ConfigTrust::Missing),
+        // A word this agent does not know is left out, as before: only the protocol's own Unknown is for a Hub
+        // reading a newer stick.
         _ => None,
     }
 }

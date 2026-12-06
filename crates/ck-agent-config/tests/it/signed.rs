@@ -191,6 +191,23 @@ fn deleting_the_file_does_not_let_the_unsigned_legacy_copy_take_over() {
 }
 
 #[test]
+fn a_deleted_settings_file_keeps_the_last_verified_settings_and_is_reported_missing() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, SETTINGS);
+    stick.boot().expect("the first boot");
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete the settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete the signature");
+
+    // The boot-time steps still run from what was verified, and the Hub is told the file was not there.
+    let booted = stick.boot().expect("the stick keeps its settings");
+    assert_eq!(booted.trust, Trust::Missing);
+    assert_eq!(booted.loaded.raw, SETTINGS.as_bytes());
+    assert!(stick.allowlist().contains("example.org"));
+    assert_eq!(stick.marker(), "missing\n");
+}
+
+#[test]
 fn an_image_without_keys_takes_unsigned_settings_as_before() {
     let stick = Stick::new(&[]);
     stick.put(SETTINGS);

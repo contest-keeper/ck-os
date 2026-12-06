@@ -479,6 +479,11 @@ fn the_heartbeat_says_what_the_stick_made_of_its_settings_file() {
             Some(ConfigTrust::Unchecked),
         ),
         (
+            "missing
+",
+            Some(ConfigTrust::Missing),
+        ),
+        (
             "something else
 ",
             None,

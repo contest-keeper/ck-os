@@ -47,6 +47,9 @@ pub enum Trust {
     Rejected(String),
     /// The image carries no key, so the file was applied as it was.
     Unchecked,
+    /// The settings file (or its partition) was not there. Nothing was applied from it; the stick goes on with the
+    /// settings it applied before, if any. A deleted file must not read as `verified`.
+    Missing,
 }
 
 impl Trust {
@@ -55,6 +58,7 @@ impl Trust {
             Self::Verified => "verified\n".to_owned(),
             Self::Rejected(sha256) => format!("rejected {sha256}\n"),
             Self::Unchecked => "unchecked\n".to_owned(),
+            Self::Missing => "missing\n".to_owned(),
         }
     }
 }
@@ -235,6 +239,18 @@ pub fn load_for_boot(root: &Root) -> Result<Booted, Error> {
                 })
             }
             None => Err(Error::SettingsRejected { sha256, reason }),
+        },
+        // Without the file the boot-time steps (USB block, Bluetooth, allowed sites) still run from what was verified
+        // before, so deleting the file or the partition cannot be used to skip them.
+        Err(Error::SettingsMissing(path)) => match load_last_good(root)? {
+            Some(loaded) => {
+                tracing::error!("no settings at {path}; keeping the last verified settings");
+                Ok(Booted {
+                    loaded,
+                    trust: Trust::Missing,
+                })
+            }
+            None => Err(Error::SettingsMissing(path)),
         },
         Err(error) => Err(error),
     }
