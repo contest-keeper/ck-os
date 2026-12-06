@@ -162,7 +162,7 @@ Each release on the [releases page](https://github.com/contest-keeper/ck-os/rele
 
 | File | What it is |
 |---|---|
-| `ck-os-patch.tar.gz` | The image patch with the agent inside (`ck-agent`) and the version label of that release in `rootfs/etc/ck/image-version`. Unpack it and run `bash apply-to-image.sh --in-place <copy of the base image> --agent ck-agent`. |
+| `ck-os-patch.tar.gz` | The image patch with the agent inside (`ck-agent`) and the version label of that release in `rootfs/etc/ck/image-version`. Unpack it and run `bash apply-to-image.sh --in-place <copy of the base image> --agent ck-agent --config-public-keys <the Hub's public keys>`. Without the keys the stick applies no settings. |
 | `ck-agent-linux-x64` | The static agent alone. |
 | `THIRD-PARTY-LICENSES-ck-agent.txt` | The licences of the libraries in the agent. |
 | `SHA256SUMS.txt` | The checksum of every file. |
