@@ -130,7 +130,8 @@ fn screen_command(unlock: bool) -> Result<(), String> {
     run("loginctl", &["lock-sessions"])
 }
 
-fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
+/// Runs a program to its end; the error says which program and why it failed.
+pub(crate) fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     let status = Command::new(program)
         .args(arguments)
         .status()
