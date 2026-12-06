@@ -390,7 +390,7 @@ fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
     let active = pending.join("capture.jpg.tmp");
     let recent = pending.join("recent.mkv");
     let local_only = root.join(RECORDINGS).join("without-upload.mkv");
-    let old_time = SystemTime::now() - Duration::from_secs(3 * 86_400);
+    let old_time = SystemTime::now() - Duration::from_hours(72);
     for path in [&old_file, &active, &local_only] {
         let file = File::create(path).expect("file");
         file.set_times(FileTimes::new().set_modified(old_time))
