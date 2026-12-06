@@ -1,11 +1,20 @@
 #!/bin/sh
-# Reads the largest files of Firefox and VSCodium into memory once the desktop is up. From a stick their first start
-# is mostly reading these in small pieces; read in one go beforehand, it is far shorter. The copy is only cache: the
-# kernel drops it when a program needs the memory.
-sleep 5
-# On a machine short of memory the copy would push out what is already in use.
+# Reads the contest programs into memory before the login screen (ck-warm-up.service). From a stick a program's first
+# start is mostly many small reads; read in one go at boot, the boot is longer but the programs then start from memory.
+# The copy is only cache: the kernel drops it when a program needs the memory.
+required="/usr/lib/firefox /usr/share/codium /usr/lib/gcc /usr/include/c++ /usr/share/codeblocks"
+# Not in every image: newer gcc keeps cc1plus under libexec, and some images have no Java.
+optional="/usr/libexec/gcc /usr/lib/jvm"
+set --
+for dir in $required $optional; do
+  if [ -e "$dir" ]; then set -- "$@" "$dir"; fi
+done
+# A slow or worn stick must not hold the login screen back for long: measuring and reading together stay under 110 s,
+# and what was read by then stays in memory. A measurement cut short is not a size, so then nothing is read.
+sizes=$(timeout 10 du -skc "$@") || exit 0
+need=$(printf '%s\n' "$sizes" | tail -n 1 | cut -f1)
+# On a machine short of memory the copy would push out what is already in use, so it boots as before.
 available=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
-[ "${available:-0}" -ge 1500000 ] || exit 0
-# Idle disk priority: what the contestant opens meanwhile is read first.
-exec ionice -c3 nice -n19 cat /usr/lib/firefox/libxul.so /usr/lib/firefox/omni.ja /usr/lib/firefox/browser/omni.ja \
-  /usr/share/codium/codium /usr/share/codium/resources/app/out/vs/workbench/workbench.desktop.main.js >/dev/null 2>&1
+[ "${available:-0}" -ge $((${need:-0} + 1048576)) ] || exit 0
+timeout 100 find "$@" -type f -exec cat {} + >/dev/null 2>&1
+exit 0

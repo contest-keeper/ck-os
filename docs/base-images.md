@@ -139,7 +139,7 @@ set only. **Open:** repeat the comparison with the default snapshot once it answ
 
 ### Checks in the guest
 
-`tools/qemu-smoke IMAGE perf` (same build) prints boot times, memory, stick traffic and program start times with the disk slowed to stick speed; CI runs it for ubuntu, debian and mint.
+`tools/qemu-smoke IMAGE perf` (same build) prints boot times, memory, stick traffic and program start times with the disk slowed to stick speed; CI runs it for ubuntu, debian and mint. Program start times come twice: `launch-warm`/`timed-warm` with what `ck-warm-up.service` read into memory before the login screen (the first start a contestant sees on a machine with enough memory), then `launch`/`timed` with empty caches.
 
 `tools/qemu-smoke IMAGE checks` logs in on the serial console of a `--debug-login` image and checks: network lock,
 Squid, capture (fail closed and 40 parallel requests), the contestant's autologin session, the polkit rule (with a
