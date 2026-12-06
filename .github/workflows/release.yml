@@ -10,7 +10,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: contest-keeper/.github/.github/workflows/release-please.yml@main
+    uses: contest-keeper/.github/.github/workflows/release-please.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       target-branch: develop
     secrets:
@@ -81,7 +81,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: contest-keeper/.github/.github/workflows/release-assets.yml@main
+    uses: contest-keeper/.github/.github/workflows/release-assets.yml@91a3c18f38f2253a76bd9d892b30edefa5cbb4df # main
     with:
       tag_name: ${{ needs.release-please.outputs.tag_name }}
       artifact_name: os-files
