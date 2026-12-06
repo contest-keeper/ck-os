@@ -7,14 +7,15 @@ use std::io::{BufRead, Read, Write};
 
 use crate::Error;
 
-/// The most of a body that is kept. A login form or a code submission is far smaller.
-pub const MAX_KEPT_BODY: usize = 64 * 1024;
+/// The most of a body that is kept. Padded forms can exceed the 48 KiB preview, so this fits
+/// full forms after `100 Continue` while bounding memory.
+pub const MAX_KEPT_BODY: usize = 256 * 1024;
 /// The preview asked of Squid. Squid cannot hold a whole 64 KiB in the buffer it previews from: it
 /// stopped at 65535 bytes of a 65536-byte preview and then waited, so the page hung. This stays
 /// well under that.
 const PREVIEW_BYTES: usize = 48 * 1024;
 /// A message bigger than this is refused: it is not a form.
-const MAX_BODY_READ: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_BODY_READ: usize = 16 * 1024 * 1024;
 const MAX_LINE: u64 = 16 * 1024;
 const MAX_HEAD_SECTION: usize = 64 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -165,12 +166,12 @@ fn read_parts(
 
 /// Reads a chunked body to its end, keeping the first part. An `ieof` mark means the preview holds
 /// the whole body; a preview that ends without it means the rest was not sent.
-fn read_chunked(
+pub(crate) fn read_chunked(
     reader: &mut impl BufRead,
     request: &mut IcapRequest,
     trace: &mut dyn FnMut(&str),
 ) -> Result<(), Error> {
-    let mut total = 0usize;
+    let mut total = request.body.len();
     let mut chunks = 0usize;
     loop {
         let line = read_line(reader)?.ok_or_else(|| icap("cut off in a body"))?;
@@ -239,6 +240,10 @@ pub fn write_unchanged(writer: &mut impl Write, request: &IcapRequest) -> Result
     } else {
         send(writer, &echo(request))
     }
+}
+
+pub fn write_continue(writer: &mut impl Write) -> Result<(), Error> {
+    send(writer, b"ICAP/1.0 100 Continue\r\n\r\n")
 }
 
 pub fn write_error(writer: &mut impl Write) -> Result<(), Error> {
