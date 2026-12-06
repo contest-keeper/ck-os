@@ -45,9 +45,9 @@ pub fn vjudge_outside(line: &str, contest_id: &str, own_runs: Option<&str>) -> O
         .any(|part| matches!(part.as_str(), "." | ".."));
     let own = |run: &str| own_runs.is_none_or(|runs| runs.lines().any(|line| line == run));
     let outside = match norm_parts.as_slice() {
-        ["solution", "data", run, ..] => !own(run),
+        ["solution", "data", run, ..] => has_dot || !own(run),
         ["status", "data", ..] => true,
-        ["contest", "submit", contest, ..] if method == "POST" => *contest != contest_id,
+        ["contest", "submit", contest, ..] if method == "POST" => has_dot || *contest != contest_id,
         ["problem", "submit", ..] if method == "POST" => true,
         _ => {
             // A redirect is not a page: where it leads has a line of its own.
@@ -231,9 +231,11 @@ mod tests {
         assert!(told("GET", "//solution/data/333/").is_some());
         assert!(told("POST", "/%73olution/data/333").is_some());
         assert!(told("POST", "/solution;x=1/data/333").is_some());
+        assert!(told("GET", "/a/../solution/data/111").is_some());
         assert_eq!(told("POST", "/solution/data/111"), None);
         assert!(told("POST", "/contest/submit/871412/A").is_some());
         assert!(told("POST", "/contest/%73ubmit/871412/C").is_some());
+        assert!(told("POST", "/a/../contest/submit/872949/A").is_some());
         assert!(told("POST", "/problem/submit/HDU-1000").is_some());
         assert!(told("POST", "/status/data").is_some());
         assert!(told("GET", "/status/data").is_some());
