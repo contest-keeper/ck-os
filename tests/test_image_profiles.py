@@ -280,5 +280,18 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("trap 'kill \"$watchdog\"", snippet)
 
 
+    def test_usb_tethering_drivers_are_blocked_in_modprobe(self):
+        lines = {
+            line.strip()
+            for line in (BASE / "image/keeper/rootfs/etc/modprobe.d/ck-blocked.conf")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        }
+        for mod in ("thunderbolt", "rndis_host", "cdc_ether", "cdc_ncm", "cdc_eem", "cdc_subset", "ipheth", "zaurus"):
+            self.assertIn(f"install {mod} /bin/false", lines, mod)
+            self.assertIn(f"blacklist {mod}", lines, mod)
+
+
 if __name__ == "__main__":
     unittest.main()

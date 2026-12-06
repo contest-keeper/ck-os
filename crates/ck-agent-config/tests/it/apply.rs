@@ -324,7 +324,9 @@ fn the_contestant_may_add_networks_only_while_the_settings_say_so() {
     let (dir, root) = stick(&allowed);
     apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
     let path = "etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
-    assert!(read(&dir, path).contains("settings.modify.system"));
+    let rule = read(&dir, path);
+    assert!(rule.contains("settings.modify.own"));
+    assert!(!rule.contains("settings.modify.system"));
 
     fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("settings");
     apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
