@@ -50,6 +50,18 @@ add_agent_binary() {
   cp "$agent_file" "$payload_directory/usr/local/bin/ck-agent"
 }
 
+add_config_public_keys() {
+  local keys_file=$1
+  local payload_directory=$2
+  # An empty or missing list would leave a stick that trusts no settings and looks configured.
+  if [[ ! -s "$keys_file" ]]; then
+    echo "$keys_file is empty or missing: no public keys to install." >&2
+    return 1
+  fi
+  mkdir -p "$payload_directory/etc/ck"
+  cp "$keys_file" "$payload_directory/etc/ck/config-public-keys"
+}
+
 list_payload_paths() {
   local payload_directory=$1
   local file_type=$2
@@ -118,7 +130,7 @@ COMMANDS
 payload_file_mode() {
   local image_path=$1
   case "$image_path" in
-    /grub/grub.cfg | /grub/custom.cfg)
+    /grub/grub.cfg | /grub/custom.cfg | /boot/grub/grub.cfg | /boot/grub/custom.cfg)
       printf '0100600\n'
       ;;
     /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-welcome | /usr/local/bin/ck-identity | /usr/local/bin/ck-recording-indicator | /usr/local/bin/ck-screenshot | /usr/local/sbin/ck-squid-ca)
