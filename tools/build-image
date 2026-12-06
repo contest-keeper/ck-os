@@ -457,13 +457,13 @@ if [[ $PROFILE == debian-light ]]; then
   install_payload "$REPO/image/profiles/debian-light/rootfs" light
   finish_debian_light "$MNT"
 fi
-# A program update that moves one of the files ck-warm-up reads would leave it silently reading less.
-while read -r file; do
-  [[ -f $MNT$file ]] || {
-    echo "ERROR: ck-warm-up reads $file, which the image does not have" >&2
+# A program update that moves one of the folders ck-warm-up reads would leave it silently reading less.
+while read -r dir; do
+  [[ -d $MNT$dir ]] || {
+    echo "ERROR: ck-warm-up reads $dir, which the image does not have" >&2
     exit 1
   }
-done < <(grep -o ' /usr/[^ ]*' "$MNT/usr/local/bin/ck-warm-up")
+done < <(grep '^required=' "$MNT/usr/local/bin/ck-warm-up" | grep -o '/usr/[^ "]*')
 # The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
 # deny rules would not be there to deny.
 # dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
@@ -775,7 +775,7 @@ EOF
 chmod 0644 "$MNT/usr/share/doc/codium/copyright" "$MNT/usr/share/doc/firefox/copyright"
 # One network manager (NetworkManager): systemd-networkd would also configure the links, so it is masked.
 chroot "$MNT" systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
-chroot "$MNT" systemctl enable ck-grow-root.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer
+chroot "$MNT" systemctl enable ck-grow-root.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service
 chroot "$MNT" systemctl enable ck-recording-upload.timer
 # UEFI with Secure Boot: Canonical's signed shim and signed GRUB, which trust the Canonical-signed kernel.
 # --removable also writes EFI/BOOT/BOOTX64.EFI so any UEFI machine and OVMF find it without NVRAM entries.

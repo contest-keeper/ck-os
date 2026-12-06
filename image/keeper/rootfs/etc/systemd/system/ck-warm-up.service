@@ -1,0 +1,13 @@
+[Unit]
+Description=Keeper OS: read the contest programs into memory before the login screen
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ck-warm-up
+# ck-warm-up stops itself within 110 s; this only catches a hang, so it never adds more than the 2 minutes allowed.
+TimeoutStartSec=120
+
+[Install]
+WantedBy=graphical.target
