@@ -243,6 +243,13 @@ class ImagePatchTests(unittest.TestCase):
         self.assertIn("symlink /etc/systemd/system/old.service /dev/null\n", commands)
         self.assertIn("rm /old-file\n", commands)
 
+    def test_grub_files_are_root_only_on_the_ordinary_boot_path_too(self):
+        self.write_payload("boot/grub/custom.cfg", b"fixture lock\n")
+        result = self.run_patch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(state["modes"]["/boot/grub/custom.cfg"], "0100600")
+
     def test_cloud_boot_patches_the_effective_filesystem(self):
         self.write_payload("boot/grub/custom.cfg", b"fixture lock\n")
         result = self.run_patch(CLOUD_BOOT="1")
