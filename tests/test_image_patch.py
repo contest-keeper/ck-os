@@ -232,10 +232,15 @@ class ImagePatchTests(unittest.TestCase):
         state = json.loads(self.state_file.read_text())
         self.assertEqual(state["files"]["/etc/ck/config-public-keys"], "fixture-public-key" + chr(10))
         self.assertEqual(state["modes"]["/etc/ck/config-public-keys"], "0100644")
-        keys.write_text("")
-        result = self.run_patch(keys=keys)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("no public keys", result.stderr)
+        for bad in (keys, self.directory / "missing"):
+            keys.write_text("")
+            self.calls_file.write_text("")
+            result = self.run_patch(keys=bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no public keys", result.stderr)
+            # The check runs before any write to the image.
+            calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+            self.assertFalse(any(call[0] == "debugfs" and "-w" in call for call in calls))
 
     def test_installs_files_with_expected_permissions_and_normalizes_text(self):
         result = self.run_patch()

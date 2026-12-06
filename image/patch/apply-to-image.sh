@@ -26,8 +26,9 @@ shift
 }
 agent_file=${2:?$usage}
 shift 2
-# The agent applies only settings the Hub signed with a key on this list. Without the option no list is installed
-# and the stick boots with the image defaults (fail closed), so an organiser who wants settings must pass one.
+# The agent applies only settings the Hub signed with a key on /etc/ck/config-public-keys. Without the option the
+# patch neither installs nor removes that list: an image that has none applies no settings (fail closed), one that
+# already has a list keeps it.
 config_public_keys=
 if [[ "${1:-}" == --config-public-keys ]]; then
   config_public_keys=${2:?--config-public-keys requires a file of public keys}
