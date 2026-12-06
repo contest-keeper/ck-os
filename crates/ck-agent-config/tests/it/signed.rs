@@ -343,6 +343,8 @@ fn a_damaged_copy_of_the_last_settings_is_no_last_good_instead_of_a_failure() {
     let stick = Stick::new(&[&key]);
     stick.put_signed(&key, SETTINGS);
     stick.boot().expect("the first boot");
+    fs::write(stick.path("var/lib/ck/config/applied.json"), b"{ not json")
+        .expect("damage the persistent copy");
     fs::write(stick.path("etc/ck/config.json"), b"{ not json").expect("damage the copy");
     stick.put(OTHER_STICK); // no longer matches its signature: refused, and the copy is no use either
     assert!(rejected(&stick.boot()));
@@ -616,6 +618,8 @@ fn a_deleted_settings_file_and_a_damaged_applied_copy_leave_nothing_to_boot_from
     stick.boot().expect("the first boot");
     fs::remove_file(stick.path("ck-config/config.json")).expect("delete the settings");
     fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete the signature");
+    fs::write(stick.path("var/lib/ck/config/applied.json"), "not settings")
+        .expect("damage the persistent applied copy");
     fs::write(stick.path("etc/ck/config.json"), "not settings").expect("damage the applied copy");
 
     assert!(matches!(
@@ -626,4 +630,120 @@ fn a_deleted_settings_file_and_a_damaged_applied_copy_leave_nothing_to_boot_from
     assert_eq!(stick.marker(), "verified\n");
     ck_agent_config::mark_missing_if_recorded(&stick.root).expect("mark");
     assert_eq!(stick.marker(), "missing\n");
+}
+
+#[test]
+fn persistent_applied_copy_survives_etc_wipe_and_legacy_etc_copy_still_works() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, SETTINGS);
+    stick.boot().expect("the first boot");
+
+    // Simulate a read-only / dm-verity reboot where `/etc/ck` tmpfs is gone while `/var` persists.
+    fs::remove_file(stick.path("etc/ck/config.json")).expect("wipe ephemeral etc copy");
+    stick.put_signed(&key, OTHER_STICK);
+    let booted = stick
+        .boot()
+        .expect("fallback to persistent copy on rejection");
+    assert!(matches!(booted.trust, Trust::Rejected(_)));
+    assert_eq!(booted.loaded.config.stick_id.as_str(), "03c9f556");
+
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete sig");
+    let booted = stick.boot().expect("fallback to persistent copy");
+    assert_eq!(booted.trust, Trust::Missing);
+    assert!(booted.loaded.verified);
+    assert_eq!(booted.loaded.config.stick_id.as_str(), "03c9f556");
+
+    // Offline tampering with `applied.json` on CKSTATE (invalid signature or missing signature) is
+    // rejected for fallback AND prevents another stick's signed settings from initializing as new.
+    let mut envelope: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(stick.path("var/lib/ck/config/applied.json")).expect("applied"),
+    )
+    .expect("json");
+    envelope["raw"] = serde_json::Value::String(SETTINGS.replace(r#""Lab 1""#, r#""Forged Lab""#));
+    fs::write(
+        stick.path("var/lib/ck/config/applied.json"),
+        serde_json::to_vec(&envelope).expect("encode"),
+    )
+    .expect("tamper applied");
+    assert!(matches!(
+        load_for_boot(&stick.root),
+        Err(Error::SettingsMissing(_))
+    ));
+    stick.put_signed(&key, OTHER_STICK);
+    assert!(rejected(&load_for_boot(&stick.root)));
+
+    // Stripping the detached signature from the persistent envelope also invalidates it without
+    // treating the stick as uninitialized.
+    envelope["raw"] = serde_json::Value::String(SETTINGS.to_owned());
+    envelope["signature"] = serde_json::Value::Null;
+    fs::write(
+        stick.path("var/lib/ck/config/applied.json"),
+        serde_json::to_vec(&envelope).expect("encode"),
+    )
+    .expect("strip signature");
+    assert!(rejected(&load_for_boot(&stick.root)));
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete sig");
+    assert!(matches!(
+        load_for_boot(&stick.root),
+        Err(Error::SettingsMissing(_))
+    ));
+
+    // Legacy fallback: when `/var/lib/ck/config/applied.json` is absent on a trusted image,
+    // `/etc/ck/config.json` still enforces `same_stick` against another stick's signed settings,
+    // while `load_last_good` refuses to apply an unsigned legacy copy without a Hub signature.
+    let legacy = Stick::new(&[&key]);
+    legacy.put_signed(&key, SETTINGS);
+    legacy.boot().expect("apply signed settings");
+    fs::remove_file(legacy.path("var/lib/ck/config/applied.json")).expect("remove persistent copy");
+    legacy.put_signed(&key, OTHER_STICK);
+    assert!(matches!(
+        load(&legacy.root),
+        Err(Error::SettingsRejected { .. })
+    ));
+    fs::remove_file(legacy.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(legacy.path("ck-config/config.json.sig")).expect("delete sig");
+    assert!(matches!(
+        load_for_boot(&legacy.root),
+        Err(Error::SettingsMissing(_))
+    ));
+
+    // Legacy fallback works when the image carries no trusted key list (unsigned-dev).
+    let unchecked = Stick::new(&[]);
+    unchecked.put(SETTINGS);
+    unchecked.boot().expect("apply unsigned settings");
+    fs::remove_file(unchecked.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(unchecked.path("var/lib/ck/config/applied.json"))
+        .expect("remove persistent copy");
+    let booted = load_for_boot(&unchecked.root).expect("fallback to legacy etc copy");
+    assert_eq!(booted.trust, Trust::Missing);
+    assert!(!booted.loaded.verified);
+    assert_eq!(booted.loaded.config.stick_id.as_str(), "03c9f556");
+}
+
+#[test]
+fn persisted_envelope_round_trips_at_max_settings_and_signature_limits_with_escaping() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    // Pad settings with `\n` up to the 1 MiB limit, and pad the signature with `\n` up to 4096 bytes.
+    let pad = "\n".repeat(1024 * 1024 - SETTINGS.len());
+    let max_settings = format!("{SETTINGS}{pad}");
+    assert_eq!(max_settings.len(), 1024 * 1024);
+    let sig_base = key.sign(max_settings.as_bytes()).to_file_text();
+    let sig_pad = "\n".repeat(4096 - sig_base.len());
+    let max_sig = format!("{sig_base}{sig_pad}");
+    assert_eq!(max_sig.len(), 4096);
+
+    fs::write(stick.path("ck-config/config.json"), &max_settings).expect("settings");
+    fs::write(stick.path("ck-config/config.json.sig"), &max_sig).expect("sig");
+    stick.boot().expect("boot at input limits");
+
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete sig");
+    let booted = load_for_boot(&stick.root).expect("read max-size persisted envelope");
+    assert_eq!(booted.trust, Trust::Missing);
+    assert!(booted.loaded.verified);
+    assert_eq!(booted.loaded.raw.len(), 1024 * 1024);
 }

@@ -15,7 +15,7 @@ use std::io::{ErrorKind, Read};
 
 use ck_crypto::{CONFIG_SIGNATURE_FILE, ConfigVerifyingKey, parse_verifying_keys, verify_config};
 use ck_protocol::{CONFIG_MOUNT_POINT, CONFIG_PUBLIC_KEYS_PATH, LocalDateTime};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::apply::write;
 use crate::error::Error;
@@ -23,7 +23,13 @@ use crate::load::{Loaded, MAX_SETTINGS_BYTES, blocking_problems};
 use crate::root::Root;
 
 /// What the agent kept of the settings it applied at the last boot that could.
-const APPLIED_COPY: &str = "/etc/ck/config.json";
+/// Persisted under `/var` as one atomic generation (settings + detached Hub signature) so
+/// read-only and dm-verity roots keep it across reboots and offline edits on `CKSTATE` cannot forge it.
+pub(crate) const APPLIED_COPY: &str = "/var/lib/ck/config/applied.json";
+/// Older images only wrote the copy under `/etc/ck`, which is kept as a fallback.
+const FALLBACK_APPLIED_COPY: &str = "/etc/ck/config.json";
+/// Envelope overhead on top of worst-case JSON escaping for [`MAX_SETTINGS_BYTES`] + [`MAX_SIGNATURE_BYTES`].
+const MAX_PERSISTED_BYTES: u64 = (MAX_SETTINGS_BYTES + MAX_SIGNATURE_BYTES) * 6 + 1024;
 
 /// What the stick made of its settings file, for the heartbeat to report.
 pub const TRUST_MARKER: &str = "/etc/ck/config.trust";
@@ -135,14 +141,18 @@ fn rejected(raw: &[u8], reason: impl Into<String>) -> Error {
 
 /// Checks the exact bytes of a settings file against the signature next to it. This runs before
 /// anything is read out of the file, so nothing in a refused file reaches the system.
-pub(crate) fn verify(root: &Root, raw: &[u8], keys: &[ConfigVerifyingKey]) -> Result<(), Error> {
+pub(crate) fn verify(
+    root: &Root,
+    raw: &[u8],
+    keys: &[ConfigVerifyingKey],
+) -> Result<String, Error> {
     let path = format!("{CONFIG_MOUNT_POINT}/{CONFIG_SIGNATURE_FILE}");
-    let Some(text) = read_limited(root, &path, MAX_SIGNATURE_BYTES)? else {
+    let Some(bytes) = read_limited(root, &path, MAX_SIGNATURE_BYTES)? else {
         return Err(rejected(raw, "the settings are not signed"));
     };
-    let text =
-        std::str::from_utf8(&text).map_err(|_| rejected(raw, "the signature is not text"))?;
-    verify_config(keys, raw, text).map_err(|error| rejected(raw, error.to_string()))
+    let sig = String::from_utf8(bytes).map_err(|_| rejected(raw, "the signature is not text"))?;
+    verify_config(keys, raw, &sig).map_err(|error| rejected(raw, error.to_string()))?;
+    Ok(sig)
 }
 
 #[derive(Deserialize)]
@@ -164,19 +174,117 @@ fn is_older(new: &str, old: &str) -> bool {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct PersistedApplied {
+    raw: String,
+    #[serde(default)]
+    signature: Option<String>,
+}
+
+pub(crate) fn encode_applied_copy(loaded: &Loaded) -> Result<Vec<u8>, Error> {
+    let raw = String::from_utf8(loaded.raw.clone()).map_err(|_| Error::SettingsRejected {
+        sha256: loaded.sha256.clone(),
+        reason: "the settings are not UTF-8".to_owned(),
+    })?;
+    serde_json::to_vec(&PersistedApplied {
+        raw,
+        signature: loaded.signature.clone(),
+    })
+    .map_err(|error| {
+        Error::io(
+            "encoding the applied settings copy",
+            std::io::Error::other(error),
+        )
+    })
+}
+
+struct AppliedCopy {
+    raw: Vec<u8>,
+    verified: bool,
+    signature: Option<String>,
+}
+
+enum AppliedState {
+    Absent,
+    Invalid,
+    Valid(AppliedCopy),
+}
+
+fn read_applied_copy(root: &Root, keys: &Keys) -> Result<AppliedState, Error> {
+    match read_limited(root, APPLIED_COPY, MAX_PERSISTED_BYTES) {
+        Ok(Some(bytes)) => {
+            let Ok(envelope) = serde_json::from_slice::<PersistedApplied>(&bytes) else {
+                tracing::error!("the persistent applied settings copy is damaged; ignoring it");
+                return Ok(AppliedState::Invalid);
+            };
+            let raw = envelope.raw.into_bytes();
+            if let Keys::Trusted(list) = keys {
+                let Some(sig) = envelope.signature else {
+                    tracing::error!(
+                        "the persistent applied settings copy has no signature; ignoring it"
+                    );
+                    return Ok(AppliedState::Invalid);
+                };
+                if let Err(error) = verify_config(list, &raw, &sig) {
+                    tracing::error!(
+                        "the persistent applied settings copy failed signature verification ({error}); ignoring it"
+                    );
+                    return Ok(AppliedState::Invalid);
+                }
+                return Ok(AppliedState::Valid(AppliedCopy {
+                    raw,
+                    verified: true,
+                    signature: Some(sig),
+                }));
+            }
+            return Ok(AppliedState::Valid(AppliedCopy {
+                raw,
+                verified: false,
+                signature: None,
+            }));
+        }
+        Ok(None) => {}
+        Err(Error::SettingsTooLarge(_)) => {
+            tracing::error!("the persistent applied settings copy is too large; ignoring it");
+            return Ok(AppliedState::Invalid);
+        }
+        Err(error) => return Err(error),
+    }
+    let Some(raw) = read_limited(root, FALLBACK_APPLIED_COPY, MAX_SETTINGS_BYTES)? else {
+        return Ok(AppliedState::Absent);
+    };
+    Ok(AppliedState::Valid(AppliedCopy {
+        raw,
+        verified: false,
+        signature: None,
+    }))
+}
+
 /// Refuses a settings file made for another stick than the one already set up here. A valid file of
 /// another stick (a practice stick's, say) would otherwise pass the signature. A stick that has no
 /// applied settings yet takes any signed file, and writing a stick again starts from a fresh system.
 /// An older signed file of the same stick is refused too: a contestant could otherwise put back an earlier
 /// (valid, signed) file with fewer restrictions or other sites.
-pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
+pub(crate) fn same_stick(
+    root: &Root,
+    raw: &[u8],
+    keys: &[ConfigVerifyingKey],
+) -> Result<(), Error> {
     let Ok(new) = serde_json::from_slice::<Head>(raw) else {
         return Ok(());
     };
-    let Some(applied) = read_limited(root, APPLIED_COPY, MAX_SETTINGS_BYTES)? else {
-        return Ok(());
+    let keys = Keys::Trusted(keys.to_vec());
+    let applied = match read_applied_copy(root, &keys)? {
+        AppliedState::Absent => return Ok(()),
+        AppliedState::Invalid => {
+            return Err(rejected(
+                raw,
+                "the previous applied settings cannot be verified",
+            ));
+        }
+        AppliedState::Valid(applied) => applied,
     };
-    match serde_json::from_slice::<Head>(&applied) {
+    match serde_json::from_slice::<Head>(&applied.raw) {
         Ok(old) if old.stick_id != new.stick_id => {
             Err(rejected(raw, "the settings are signed for another stick"))
         }
@@ -194,12 +302,17 @@ pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
 /// # Errors
 /// [`Error`] when the copy cannot be read.
 pub fn load_last_good(root: &Root) -> Result<Option<Loaded>, Error> {
-    let Some(raw) = read_limited(root, APPLIED_COPY, MAX_SETTINGS_BYTES)? else {
+    let keys = load_keys(root)?;
+    let AppliedState::Valid(applied) = read_applied_copy(root, &keys)? else {
         return Ok(None);
     };
+    // Trusted images must never apply an unsigned legacy `/etc/ck/config.json` copy as fallback.
+    if matches!(keys, Keys::Trusted(_)) && !applied.verified {
+        return Ok(None);
+    }
     // A damaged copy or enrolment key file is "no last good", not a failure: the boot goes on with the
     // image's defaults and says so, instead of stopping.
-    let config = match crate::enrolment::resolve(root, &raw, false) {
+    let config = match crate::enrolment::resolve(root, &applied.raw, false) {
         Ok((config, _)) => config,
         Err(error) => {
             tracing::error!("the last verified settings cannot be used ({error})");
@@ -209,12 +322,13 @@ pub fn load_last_good(root: &Root) -> Result<Option<Loaded>, Error> {
     if !blocking_problems(&config).is_empty() {
         return Ok(None);
     }
-    let sha256 = ck_crypto::sha256_hex(&raw);
+    let sha256 = ck_crypto::sha256_hex(&applied.raw);
     Ok(Some(Loaded {
         config,
-        raw,
+        raw: applied.raw,
         sha256,
-        verified: true,
+        verified: applied.verified,
+        signature: applied.signature,
     }))
 }
 

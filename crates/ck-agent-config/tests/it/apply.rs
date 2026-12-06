@@ -73,6 +73,9 @@ fn applies_the_settings_to_the_system_files() {
     apply_basics(&root, &loaded).expect("apply");
 
     assert_eq!(read(&dir, "etc/ck/config.json"), SETTINGS);
+    let persisted: serde_json::Value =
+        serde_json::from_str(&read(&dir, "var/lib/ck/config/applied.json")).expect("applied json");
+    assert_eq!(persisted["raw"], SETTINGS);
     assert_eq!(read(&dir, "etc/ck/config.sha256").trim(), loaded.sha256);
     assert_eq!(read(&dir, "etc/ck/team"), "Team A\n");
     assert_eq!(read(&dir, "etc/ck/site"), "Lab 1\n");
@@ -95,11 +98,13 @@ fn applies_the_settings_to_the_system_files() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(dir.path().join("etc/ck/config.json"))
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        for copy in ["etc/ck/config.json", "var/lib/ck/config/applied.json"] {
+            let mode = fs::metadata(dir.path().join(copy))
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{copy}");
+        }
     }
 }
 
@@ -264,6 +269,7 @@ fn writes_the_wifi_connection_for_networkmanager_and_keeps_the_secret_to_two_pri
     let allowed = [
         "etc/NetworkManager/system-connections/ck-wifi.nmconnection",
         "etc/ck/config.json",
+        "var/lib/ck/config/applied.json",
         "ck-config/config.json",
     ];
     let mut found = Vec::new();
