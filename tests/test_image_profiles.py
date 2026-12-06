@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -104,8 +105,10 @@ class DebianImageProfileTests(unittest.TestCase):
             'mkdir -p "$root/usr/share/applications"; '
             "printf '[Desktop Entry]\\nName=A & B\\nExec=/usr/bin/demo --title %%c %%U\\n[Desktop Action Extra]\\nName=Extra\\nExec=/usr/bin/xterm\\nNoDisplay=true\\n' >\"$root/usr/share/applications/d.desktop\"; "
             "printf '[Desktop Entry]\\nName=Hidden\\nExec=/usr/bin/xterm\\nTerminal=true\\n' >\"$root/usr/share/applications/h.desktop\"; "
-            'add_light_menu_item "$root" d.desktop "$root/menu"; '
-            'add_light_menu_item "$root" h.desktop "$root/menu"; '
+            "printf '[Desktop Entry]\\nName=NoDisp\\nExec=/usr/bin/xterm\\nNoDisplay=true\\n' >\"$root/usr/share/applications/n.desktop\"; "
+            "printf '[Desktop Entry]\\nExec=/usr/bin/xterm\\n' >\"$root/usr/share/applications/noname.desktop\"; "
+            "printf '[Desktop Entry]\\nName=NoExec\\n' >\"$root/usr/share/applications/noexec.desktop\"; "
+            'for f in d.desktop h.desktop n.desktop noname.desktop noexec.desktop; do add_light_menu_item "$root" "$f" "$root/menu"; done; '
             'cat "$root/menu"; rm -rf "$root"'
         )
         self.assertEqual(output.strip(), 'prog "A & B" - /usr/bin/demo --title "A & B"')
@@ -148,9 +151,44 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("--search-paths /etc/xdg/autostart", (icewm / "startup").read_text())
 
     def test_xauth_lookup_filters_to_root_x_servers(self):
-        for name in ("ck-screenshot", "ck-recorder"):
-            text = (BASE / "image/patch/rootfs/usr/local/bin" / name).read_text(encoding="utf-8")
-            self.assertIn("ps -U root -u root -C Xorg,X -o args=", text, name)
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root_auth = base / "root-xorg.auth"
+            nonroot_auth = base / "nonroot-xorg.auth"
+            unrelated_auth = base / "unrelated-root.auth"
+            for path in (root_auth, nonroot_auth, unrelated_auth):
+                path.write_text("cookie")
+
+            ps_stub = base / "ps"
+            ps_stub.write_text(
+                "#!/bin/sh\n"
+                "case \" $* \" in\n"
+                f"  *' -U '*|*' -u '*) echo \"0 0 /usr/sbin/unrelated -auth {unrelated_auth}\" ;;\n"
+                "esac\n"
+                f"echo \"1000 1000 /usr/bin/Xorg :1 -auth {nonroot_auth}\"\n"
+                f"echo \"0 0 /usr/lib/xorg/Xorg :0 -auth {root_auth}\"\n",
+                encoding="utf-8",
+            )
+            ps_stub.chmod(0o755)
+            ffmpeg_stub = base / "ffmpeg"
+            ffmpeg_stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$XAUTHORITY\"\n", encoding="utf-8")
+            ffmpeg_stub.chmod(0o755)
+
+            env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}")
+            shot = subprocess.run(
+                ["bash", str(BASE / "image/patch/rootfs/usr/local/bin/ck-screenshot")],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(shot.stdout.strip(), str(root_auth))
+
+            recorder_text = (BASE / "image/patch/rootfs/usr/local/bin/ck-recorder").read_text(encoding="utf-8")
+            start = recorder_text.index("find_xauth()")
+            end = recorder_text.index("\n}\n", start) + 3
+            rec = subprocess.run(
+                ["bash", "-c", f"DISPLAY_NAME=:0\n{recorder_text[start:end]}\nfind_xauth\nprintf '%s\\n' \"$XAUTHORITY\""],
+                env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(rec.stdout.strip(), str(root_auth))
 
     def test_every_image_gets_what_wifi_needs(self):
         # network-manager only recommends these, no image installs recommends, and a VM boot test has no Wi-Fi.

@@ -100,9 +100,8 @@ export DISPLAY=$DISPLAY_NAME
 find_xauth() {
   # The X server's auth file: whatever Xorg was started with (-auth), else LightDM's usual place
   local a c
-  # Extract the auth path from the full Xorg command line, not just a process ID.
-  # shellcheck disable=SC2009
-  a=$(ps -U root -u root -C Xorg,X -o args= 2>/dev/null | grep -o -- '-auth [^ ]*' | head -1 | cut -d' ' -f2)
+  # Extract the auth path from the root-owned Xorg/X command line, not unrelated root or non-root processes.
+  a=$(ps -C Xorg,X -o uid=,ruid=,args= 2>/dev/null | awk '$1 == 0 && $2 == 0 { for (i = 3; i <= NF; i++) if ($i == "-auth" && i < NF) { print $(i + 1); exit } }')
   for c in "$a" /var/run/lightdm/root/$DISPLAY_NAME /run/lightdm/root/$DISPLAY_NAME; do
     if [ -n "$c" ] && [ -r "$c" ]; then
       export XAUTHORITY=$c

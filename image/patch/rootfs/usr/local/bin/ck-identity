@@ -12,13 +12,18 @@ root=${CK_ROOT:-}
 
 # Prints "<ask_identity>|<error>" for a request ("" asks nothing, only reads) and fails when the agent is not there.
 exchange() {
-  CK_ANSWER="$1" CK_SOCKET="$root/run/ck-messages/socket" python3 - <<'PY'
+  CK_ANSWER="$1" CK_MODE="${2:-}" CK_SOCKET="$root/run/ck-messages/socket" python3 - <<'PY'
 import json
 import os
 import socket
 import sys
 
-request = {"identity": os.environ["CK_ANSWER"]} if os.environ["CK_ANSWER"] else {}
+if os.environ["CK_ANSWER"]:
+    request = {"identity": os.environ["CK_ANSWER"]}
+    if os.environ.get("CK_MODE"):
+        request["identity_mode"] = os.environ["CK_MODE"]
+else:
+    request = {}
 try:
     with socket.socket(socket.AF_UNIX) as link:
         link.settimeout(3)
@@ -41,6 +46,16 @@ agent_ended() {
   [[ $state == *ActiveState=inactive* && $state == *ExecMainCode=1* && $state == *ExecMainStatus=0* ]]
 }
 
+set_prompt() {
+  if [[ $1 == team ]]; then
+    title="Team name"
+    question="Type your team name."
+  else
+    title="Your name"
+    question="Type your name."
+  fi
+}
+
 mode=none
 for _ in $(seq 1 "${CK_TRIES:-30}"); do
   if reply=$(exchange ""); then
@@ -52,23 +67,18 @@ for _ in $(seq 1 "${CK_TRIES:-30}"); do
 done
 [[ $mode == name || $mode == team ]] || exit 0
 
-if [[ $mode == team ]]; then
-  title="Team name"
-  question="Type your team name."
-else
-  title="Your name"
-  question="Type your name."
-fi
-
 # A closed window asks again: the session waits for the name.
 while true; do
+  set_prompt "$mode"
   answer=$(zenity --entry --title="$title" --text="$question" --width=420 --ok-label=Continue 2>/dev/null) || continue
-  if ! reply=$(exchange "$answer"); then
+  if ! reply=$(exchange "$answer" "$mode"); then
     zenity --error --no-markup --text="The name could not be saved. Try again." 2>/dev/null
     continue
   fi
+  next_mode=${reply%%|*}
   error=${reply#*|}
   # Done only when the agent no longer asks: an empty entry is a plain read, which still asks.
-  [[ -z $error && ${reply%%|*} == none ]] && exit 0
-  zenity --error --no-markup --text="$error" 2>/dev/null
+  [[ -z $error && $next_mode == none ]] && exit 0
+  [[ -n $error ]] && zenity --error --no-markup --text="$error" 2>/dev/null
+  [[ $next_mode == name || $next_mode == team ]] && mode=$next_mode
 done

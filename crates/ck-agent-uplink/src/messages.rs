@@ -26,6 +26,8 @@ const IDENTITY_FILE: &str = "var/lib/ck/messages/identity";
 const IDENTITY_PENDING_FILE: &str = "var/lib/ck/messages/identity.pending";
 /// A mode set by the Hub (`set_identity_required`); it wins over the settings until the next one.
 const IDENTITY_MODE_FILE: &str = "var/lib/ck/messages/identity-required";
+/// Pre-migration location used before `IDENTITY_MODE_FILE` moved under the writable messages directory.
+const LEGACY_IDENTITY_MODE_FILE: &str = "var/lib/ck/identity-required";
 /// The newest messages kept and shown; older ones are dropped.
 const KEPT: usize = 200;
 /// A message is 500 characters at most; a longer request is not one.
@@ -59,6 +61,8 @@ struct Request {
     message: Option<String>,
     /// The answer to the startup question, taken only while the stick asks it.
     identity: Option<String>,
+    /// Prompt mode shown by `ck-identity` when submitting `identity`.
+    identity_mode: Option<IdentityRequired>,
 }
 
 #[derive(Debug, Serialize)]
@@ -144,7 +148,7 @@ impl Desk {
         let request: Request =
             serde_json::from_slice(request).map_err(|_| "The request was not understood.")?;
         if let Some(text) = request.identity {
-            return self.give_identity(&text, at);
+            return self.give_identity(&text, request.identity_mode, at);
         }
         let Some(text) = request.message else {
             return Ok(());
@@ -193,9 +197,28 @@ impl Desk {
         saved.lines().next() != Some(Self::mode_name(identity))
     }
 
-    fn give_identity(&mut self, text: &str, at: Timestamp) -> Result<(), &'static str> {
+    fn give_identity(
+        &mut self,
+        text: &str,
+        expected_mode: Option<IdentityRequired>,
+        at: Timestamp,
+    ) -> Result<(), &'static str> {
         let identity = self.effective_identity();
         let text = text.trim().to_owned();
+        if let Some(shown) = expected_mode
+            && shown != identity
+        {
+            let saved = fs::read_to_string(self.root.join(IDENTITY_FILE)).unwrap_or_default();
+            let shown_marker = format!("{}\n{text}", Self::mode_name(shown));
+            if identity.is_none() && saved == shown_marker {
+                return Ok(());
+            }
+            return Err(if identity.is_none() {
+                "This computer is not asking for a name."
+            } else {
+                "The question changed. Check the prompt and try again."
+            });
+        }
         // The protocol's rule for a name: 1 to 64 characters, no control characters. Only the mode in force is taken,
         // so the window cannot choose to send the other kind.
         let (kind, payload, valid) = match identity {
@@ -259,16 +282,24 @@ pub fn identity_required(root: &Path, settings: &Settings) -> IdentityRequired {
     identity_required_with_default(root, settings.identity_required)
 }
 
-fn identity_required_with_default(root: &Path, default: IdentityRequired) -> IdentityRequired {
-    match fs::read_to_string(root.join(IDENTITY_MODE_FILE))
-        .unwrap_or_default()
-        .trim()
-    {
-        "name" => IdentityRequired::Name,
-        "team" => IdentityRequired::Team,
-        "none" => IdentityRequired::None,
-        _ => default,
+fn parse_identity_mode(raw: &str) -> Option<IdentityRequired> {
+    match raw.trim() {
+        "name" => Some(IdentityRequired::Name),
+        "team" => Some(IdentityRequired::Team),
+        "none" => Some(IdentityRequired::None),
+        _ => None,
     }
+}
+
+fn identity_required_with_default(root: &Path, default: IdentityRequired) -> IdentityRequired {
+    for rel in [IDENTITY_MODE_FILE, LEGACY_IDENTITY_MODE_FILE] {
+        if let Ok(raw) = fs::read_to_string(root.join(rel))
+            && let Some(mode) = parse_identity_mode(&raw)
+        {
+            return mode;
+        }
+    }
+    default
 }
 
 /// Keeps the mode the Hub chose, for the next boot.
