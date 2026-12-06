@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::load::Loaded;
 use crate::root::Root;
 use crate::sites::{apply_saved, merged};
+use crate::trust::APPLIED_COPY;
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
@@ -141,6 +142,7 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
 
     // Last: the copy and its hash say "these settings are applied" (the self-test compares the hash, and a
     // refused file falls back to the copy), so they must not move ahead of the files they describe.
+    write(root, APPLIED_COPY, &loaded.raw, 0o600)?;
     write(root, CONFIG_COPY, &loaded.raw, 0o600)?;
     write(
         root,

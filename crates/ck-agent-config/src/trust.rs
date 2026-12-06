@@ -23,7 +23,10 @@ use crate::load::{Loaded, MAX_SETTINGS_BYTES, blocking_problems};
 use crate::root::Root;
 
 /// What the agent kept of the settings it applied at the last boot that could.
-const APPLIED_COPY: &str = "/etc/ck/config.json";
+/// Persisted under `/var` so read-only and dm-verity roots keep it across reboots.
+pub(crate) const APPLIED_COPY: &str = "/var/lib/ck/config/applied.json";
+/// Older images only wrote the copy under `/etc/ck`, which is kept as a fallback.
+const FALLBACK_APPLIED_COPY: &str = "/etc/ck/config.json";
 
 /// What the stick made of its settings file, for the heartbeat to report.
 pub const TRUST_MARKER: &str = "/etc/ck/config.trust";
@@ -164,6 +167,13 @@ fn is_older(new: &str, old: &str) -> bool {
     }
 }
 
+fn read_applied_copy(root: &Root) -> Result<Option<Vec<u8>>, Error> {
+    if let Some(bytes) = read_limited(root, APPLIED_COPY, MAX_SETTINGS_BYTES)? {
+        return Ok(Some(bytes));
+    }
+    read_limited(root, FALLBACK_APPLIED_COPY, MAX_SETTINGS_BYTES)
+}
+
 /// Refuses a settings file made for another stick than the one already set up here. A valid file of
 /// another stick (a practice stick's, say) would otherwise pass the signature. A stick that has no
 /// applied settings yet takes any signed file, and writing a stick again starts from a fresh system.
@@ -173,7 +183,7 @@ pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
     let Ok(new) = serde_json::from_slice::<Head>(raw) else {
         return Ok(());
     };
-    let Some(applied) = read_limited(root, APPLIED_COPY, MAX_SETTINGS_BYTES)? else {
+    let Some(applied) = read_applied_copy(root)? else {
         return Ok(());
     };
     match serde_json::from_slice::<Head>(&applied) {
@@ -194,7 +204,7 @@ pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
 /// # Errors
 /// [`Error`] when the copy cannot be read.
 pub fn load_last_good(root: &Root) -> Result<Option<Loaded>, Error> {
-    let Some(raw) = read_limited(root, APPLIED_COPY, MAX_SETTINGS_BYTES)? else {
+    let Some(raw) = read_applied_copy(root)? else {
         return Ok(None);
     };
     // A damaged copy or enrolment key file is "no last good", not a failure: the boot goes on with the

@@ -13,7 +13,7 @@ Before=NetworkManager.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/ck-agent apply-config
-StateDirectory=ck/enrolment
+StateDirectory=ck/enrolment ck/config
 StateDirectoryMode=0700
 # Hardening: what the agent does needs none of these, so a bug in it cannot use them.
 CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_RAWIO CAP_SYS_PTRACE CAP_SYS_TIME CAP_NET_RAW CAP_BPF CAP_PERFMON CAP_SYS_TTY_CONFIG CAP_WAKE_ALARM CAP_LINUX_IMMUTABLE CAP_MKNOD CAP_SYS_CHROOT

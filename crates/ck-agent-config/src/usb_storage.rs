@@ -15,31 +15,71 @@ pub const BLOCK_USB_STORAGE: &str = "/etc/ck/block-usb-storage";
 /// switch off the stick's own disk before the agent has worked out which device that is.
 pub(crate) const RULES: &str = "/run/udev/rules.d/60-ck-block-usb-storage.rules";
 
-/// The USB devices (such as `1-2`) that the root filesystem sits behind, read from the kernel's link
-/// from the root disk to its place in `/sys`. Empty when the root is not on USB (a virtual disk).
+/// Mount points checked when `/` itself sits on an `overlay` (`0:XX`) or virtual device with no
+/// direct USB parent.
+const FALLBACK_MOUNTS: [&str; 4] = ["/ck-config", "/state", "/boot/efi", "/media/ck-ro"];
+
+/// The USB devices (such as `1-2`) that the system's boot partitions sit behind, read from the
+/// kernel's links in `/sys`. Empty when the boot disk is not on USB (a virtual disk).
 pub fn boot_usb_devices(root: &Root) -> Vec<String> {
-    let Some(device) = root_device_number(root) else {
-        return Vec::new();
-    };
-    let Ok(link) = fs::read_link(root.path(&format!("/sys/dev/block/{device}"))) else {
+    let Ok(mounts) = fs::read_to_string(root.path("/proc/self/mountinfo")) else {
         return Vec::new();
     };
     let mut devices = Vec::new();
-    for part in link.to_string_lossy().split('/') {
-        if is_usb_device_name(part) && !devices.iter().any(|seen| seen == part) {
-            devices.push(part.to_owned());
+    collect_usb_for_mount(root, &mounts, "/", &mut devices);
+    if devices.is_empty() {
+        for mount in FALLBACK_MOUNTS {
+            collect_usb_for_mount(root, &mounts, mount, &mut devices);
         }
     }
     devices
 }
 
-fn root_device_number(root: &Root) -> Option<String> {
-    let mounts = fs::read_to_string(root.path("/proc/self/mountinfo")).ok()?;
-    mounts.lines().find_map(|line| {
-        let mut fields = line.split_whitespace();
-        let (device, mount_point) = (fields.nth(2)?, fields.nth(1)?);
-        (mount_point == "/").then(|| device.to_owned())
-    })
+fn collect_usb_for_mount(root: &Root, mounts: &str, wanted: &str, out: &mut Vec<String>) {
+    for device in mount_device_numbers(mounts, wanted) {
+        collect_usb_for_block_device(root, &device, out);
+    }
+}
+
+fn mount_device_numbers(mounts: &str, wanted: &str) -> Vec<String> {
+    mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let (device, mount_point) = (fields.nth(2)?, fields.nth(1)?);
+            (mount_point == wanted).then(|| device.to_owned())
+        })
+        .collect()
+}
+
+fn collect_usb_for_block_device(root: &Root, device: &str, out: &mut Vec<String>) {
+    if let Ok(link) = fs::read_link(root.path(&format!("/sys/dev/block/{device}"))) {
+        push_usb_devices_from_path(&link.to_string_lossy(), out);
+    }
+    // Stacked devices such as `dm-0` (dm-verity) point into `devices/virtual/block/dm-0` and
+    // expose their backing partitions under `slaves/`.
+    if let Ok(slaves) = fs::read_dir(root.path(&format!("/sys/dev/block/{device}/slaves"))) {
+        for entry in slaves.flatten() {
+            if let Ok(link) = fs::read_link(entry.path()) {
+                push_usb_devices_from_path(&link.to_string_lossy(), out);
+            }
+            let slave_name = entry.file_name();
+            if let Ok(link) = fs::read_link(root.path(&format!(
+                "/sys/class/block/{}",
+                slave_name.to_string_lossy()
+            ))) {
+                push_usb_devices_from_path(&link.to_string_lossy(), out);
+            }
+        }
+    }
+}
+
+fn push_usb_devices_from_path(path: &str, out: &mut Vec<String>) {
+    for part in path.split('/') {
+        if is_usb_device_name(part) && !out.iter().any(|seen| seen == part) {
+            out.push(part.to_owned());
+        }
+    }
 }
 
 /// `1-2`, `3-1.4`: a bus number, a dash and a port path. Nothing else is ever put into a rule.
