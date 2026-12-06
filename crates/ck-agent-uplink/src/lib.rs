@@ -213,6 +213,8 @@ impl Uplink {
             firewall: firewall(&Root::new(&self.root), settings),
             identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
+            // Reported once the queue can say where this boot's chain ends.
+            event_head: None,
         }
     }
 
