@@ -28,8 +28,8 @@ use crate::root::Root;
 pub(crate) const APPLIED_COPY: &str = "/var/lib/ck/config/applied.json";
 /// Older images only wrote the copy under `/etc/ck`, which is kept as a fallback.
 const FALLBACK_APPLIED_COPY: &str = "/etc/ck/config.json";
-/// Envelope overhead on top of [`MAX_SETTINGS_BYTES`] + [`MAX_SIGNATURE_BYTES`].
-const MAX_PERSISTED_BYTES: u64 = MAX_SETTINGS_BYTES * 2 + MAX_SIGNATURE_BYTES + 1024;
+/// Envelope overhead on top of worst-case JSON escaping for [`MAX_SETTINGS_BYTES`] + [`MAX_SIGNATURE_BYTES`].
+const MAX_PERSISTED_BYTES: u64 = (MAX_SETTINGS_BYTES + MAX_SIGNATURE_BYTES) * 6 + 1024;
 
 /// What the stick made of its settings file, for the heartbeat to report.
 pub const TRUST_MARKER: &str = "/etc/ck/config.trust";
@@ -306,6 +306,10 @@ pub fn load_last_good(root: &Root) -> Result<Option<Loaded>, Error> {
     let AppliedState::Valid(applied) = read_applied_copy(root, &keys)? else {
         return Ok(None);
     };
+    // Trusted images must never apply an unsigned legacy `/etc/ck/config.json` copy as fallback.
+    if matches!(keys, Keys::Trusted(_)) && !applied.verified {
+        return Ok(None);
+    }
     // A damaged copy or enrolment key file is "no last good", not a failure: the boot goes on with the
     // image's defaults and says so, instead of stopping.
     let config = match crate::enrolment::resolve(root, &applied.raw, false) {
