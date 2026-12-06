@@ -142,7 +142,8 @@ struct Head {
 /// the settings themselves are refused later if it is damaged.
 fn is_older(new: &str, old: &str) -> bool {
     match (new.parse::<LocalDateTime>(), old.parse::<LocalDateTime>()) {
-        (Ok(new), Ok(old)) => new < old,
+        // To the minute: some files carry seconds and some do not, and a file saved again within the minute is not older.
+        (Ok(new), Ok(old)) => new.to_string()[..16] < old.to_string()[..16],
         _ => false,
     }
 }
@@ -270,6 +271,7 @@ mod tests {
             "2026-11-12 09:00:00",
             " 2026-11-12 09:00 ",
             "2026-11-12T09:01",
+            "2026-11-12T09:00:00",
             "2026-11-13T00:00",
             "",
             "yesterday",
@@ -277,6 +279,11 @@ mod tests {
         ] {
             assert!(!is_older(taken, applied), "{taken}");
         }
+        assert!(
+            !is_older("2026-11-12T09:00", "2026-11-12T09:00:30"),
+            "same minute"
+        );
+        assert!(is_older("2026-11-12T08:59:59", "2026-11-12T09:00:30"));
         assert!(!is_older("2026-11-12T08:00", ""), "no applied time");
         assert!(
             !is_older("2026-11-12T08:00", "garbage"),
