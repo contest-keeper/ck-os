@@ -655,33 +655,50 @@ fn persistent_applied_copy_survives_etc_wipe_and_legacy_etc_copy_still_works() {
     assert!(booted.loaded.verified);
     assert_eq!(booted.loaded.config.stick_id.as_str(), "03c9f556");
 
-    // Offline tampering with `applied.json` on CKSTATE (invalid signature) is rejected.
-    let forged = SETTINGS.replace(r#""Lab 1""#, r#""Forged Lab""#);
-    fs::write(stick.path("var/lib/ck/config/applied.json"), &forged).expect("tamper applied");
+    // Offline tampering with `applied.json` on CKSTATE (invalid signature or missing signature) is
+    // rejected for fallback AND prevents another stick's signed settings from initializing as new.
+    let mut envelope: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(stick.path("var/lib/ck/config/applied.json")).expect("applied"),
+    )
+    .expect("json");
+    envelope["raw"] = serde_json::Value::String(SETTINGS.replace(r#""Lab 1""#, r#""Forged Lab""#));
+    fs::write(
+        stick.path("var/lib/ck/config/applied.json"),
+        serde_json::to_vec(&envelope).expect("encode"),
+    )
+    .expect("tamper applied");
     assert!(matches!(
         load_for_boot(&stick.root),
         Err(Error::SettingsMissing(_))
     ));
+    stick.put_signed(&key, OTHER_STICK);
+    assert!(rejected(&load_for_boot(&stick.root)));
 
-    // Removing the detached signature also invalidates the persistent copy.
-    stick.put_signed(&key, SETTINGS);
-    stick.boot().expect("re-apply signed settings");
-    fs::remove_file(stick.path("etc/ck/config.json")).expect("wipe etc copy");
+    // Stripping the detached signature from the persistent envelope also invalidates it without
+    // treating the stick as uninitialized.
+    envelope["raw"] = serde_json::Value::String(SETTINGS.to_owned());
+    envelope["signature"] = serde_json::Value::Null;
+    fs::write(
+        stick.path("var/lib/ck/config/applied.json"),
+        serde_json::to_vec(&envelope).expect("encode"),
+    )
+    .expect("strip signature");
+    assert!(rejected(&load_for_boot(&stick.root)));
     fs::remove_file(stick.path("ck-config/config.json")).expect("delete settings");
     fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete sig");
-    fs::remove_file(stick.path("var/lib/ck/config/applied.json.sig")).expect("delete applied sig");
     assert!(matches!(
         load_for_boot(&stick.root),
         Err(Error::SettingsMissing(_))
     ));
 
     // Legacy fallback: when `/var/lib/ck/config/applied.json` is absent, `/etc/ck/config.json` still works.
-    stick.put_signed(&key, SETTINGS);
-    stick.boot().expect("re-apply signed settings");
-    fs::remove_file(stick.path("ck-config/config.json")).expect("delete settings");
-    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete sig");
-    fs::remove_file(stick.path("var/lib/ck/config/applied.json")).expect("remove persistent copy");
-    let booted = load_for_boot(&stick.root).expect("fallback to legacy etc copy");
+    let legacy = Stick::new(&[&key]);
+    legacy.put_signed(&key, SETTINGS);
+    legacy.boot().expect("apply signed settings");
+    fs::remove_file(legacy.path("ck-config/config.json")).expect("delete settings");
+    fs::remove_file(legacy.path("ck-config/config.json.sig")).expect("delete sig");
+    fs::remove_file(legacy.path("var/lib/ck/config/applied.json")).expect("remove persistent copy");
+    let booted = load_for_boot(&legacy.root).expect("fallback to legacy etc copy");
     assert_eq!(booted.trust, Trust::Missing);
     assert!(!booted.loaded.verified);
     assert_eq!(booted.loaded.config.stick_id.as_str(), "03c9f556");

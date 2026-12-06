@@ -73,7 +73,9 @@ fn applies_the_settings_to_the_system_files() {
     apply_basics(&root, &loaded).expect("apply");
 
     assert_eq!(read(&dir, "etc/ck/config.json"), SETTINGS);
-    assert_eq!(read(&dir, "var/lib/ck/config/applied.json"), SETTINGS);
+    let persisted: serde_json::Value =
+        serde_json::from_str(&read(&dir, "var/lib/ck/config/applied.json")).expect("applied json");
+    assert_eq!(persisted["raw"], SETTINGS);
     assert_eq!(read(&dir, "etc/ck/config.sha256").trim(), loaded.sha256);
     assert_eq!(read(&dir, "etc/ck/team"), "Team A\n");
     assert_eq!(read(&dir, "etc/ck/site"), "Lab 1\n");

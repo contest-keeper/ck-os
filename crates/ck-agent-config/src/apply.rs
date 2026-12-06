@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::load::Loaded;
 use crate::root::Root;
 use crate::sites::{apply_saved, merged};
-use crate::trust::{APPLIED_COPY, APPLIED_SIGNATURE};
+use crate::trust::{APPLIED_COPY, encode_applied_copy};
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
@@ -142,12 +142,9 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
 
     // Last: the copy and its hash say "these settings are applied" (the self-test compares the hash, and a
     // refused file falls back to the copy), so they must not move ahead of the files they describe.
-    // Write the signature before the persistent copy so a crash never leaves an unsigned copy behind.
-    match &loaded.signature {
-        Some(sig) => write(root, APPLIED_SIGNATURE, sig, 0o600)?,
-        None => remove(root, APPLIED_SIGNATURE)?,
-    }
-    write(root, APPLIED_COPY, &loaded.raw, 0o600)?;
+    // Persist settings and their Hub signature together in one atomic file replacement.
+    let persistent = encode_applied_copy(loaded)?;
+    write(root, APPLIED_COPY, &persistent, 0o600)?;
     write(root, CONFIG_COPY, &loaded.raw, 0o600)?;
     write(
         root,

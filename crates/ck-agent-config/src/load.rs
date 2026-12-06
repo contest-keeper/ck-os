@@ -30,7 +30,7 @@ pub struct Loaded {
     /// takes its settings as they are.
     pub verified: bool,
     /// Detached Hub signature when verified, persisted with the applied copy across reboots.
-    pub(crate) signature: Option<Vec<u8>>,
+    pub(crate) signature: Option<String>,
 }
 
 impl std::fmt::Debug for Loaded {
