@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1](https://github.com/contest-keeper/ck-os/compare/v0.3.0...v0.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* keep boot usb storage authorized on read-only and verity roots ([#257](https://github.com/contest-keeper/ck-os/issues/257)) ([1d2aa69](https://github.com/contest-keeper/ck-os/commit/1d2aa691f4f6aa8c6077ac8142f8ebcf2199611a))
+* normalize http paths in ck-capture and tighten squid icap bypass ([#254](https://github.com/contest-keeper/ck-os/issues/254)) ([1f92ce2](https://github.com/contest-keeper/ck-os/commit/1f92ce23df3c726704475ff8deacd14b1ec26de3))
+* request full form body after icap preview truncation ([#256](https://github.com/contest-keeper/ck-os/issues/256)) ([e2c3ce3](https://github.com/contest-keeper/ck-os/commit/e2c3ce3cde9a3cae7fdc6336d5ed95e352df44e1))
+
 ## [0.3.0](https://github.com/contest-keeper/ck-os/compare/v0.2.4...v0.3.0) (2026-12-06)
 
 
