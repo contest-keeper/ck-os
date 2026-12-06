@@ -183,7 +183,8 @@ fn login(name: &str) -> Output {
 /// `("871412", "C")` in `/contest/submit/871412/C`; a practice submit `/problem/submit/{id}` is contest "0",
 /// the number the Hub gives runs that belong to no contest.
 fn submit_path(path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
     match parts.as_slice() {
         ["contest", "submit", contest, problem]
             if contest.bytes().all(|b| b.is_ascii_digit()) && !contest.is_empty() =>
@@ -199,7 +200,18 @@ fn submit_path(path: &str) -> Option<(String, String)> {
 
 /// `74477117` in `/solution/data/74477117`.
 fn solution_run(path: &str) -> Option<u64> {
-    path.strip_prefix("/solution/data/")?.parse().ok()
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["solution", "data", run] => run.parse().ok(),
+        _ => None,
+    }
+}
+
+fn is_login_path(path: &str) -> bool {
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
+    parts.as_slice() == ["user", "login"]
 }
 
 fn submission_from(request: &Request) -> Option<Pending> {
@@ -231,7 +243,7 @@ fn submission_from(request: &Request) -> Option<Pending> {
 impl Rule for Vjudge {
     fn on_request(&mut self, request: &Request) -> Vec<Output> {
         let head = &request.head;
-        if head.method == "POST" && is_vjudge(head) && head.path() == "/user/login" {
+        if head.method == "POST" && is_vjudge(head) && is_login_path(head.path()) {
             let now = Instant::now();
             self.signing_in = Some(match self.signing_in.take() {
                 // One that was never answered stops counting after the hold, but only once no name is tied to it: its
@@ -272,7 +284,7 @@ impl Rule for Vjudge {
         if !is_vjudge(request) || request.method != "POST" {
             return Vec::new();
         }
-        if request.path() == "/user/login" {
+        if is_login_path(request.path()) {
             let Some(mut waiting) = self.signing_in.take() else {
                 return Vec::new();
             };
@@ -656,5 +668,16 @@ mod tests {
         assert_eq!(submit_path("/problem/submit/abc"), None);
         assert_eq!(solution_run("/solution/data/74477117"), Some(74_477_117));
         assert_eq!(solution_run("/solution/data/x"), None);
+        assert_eq!(
+            submit_path("/contest/%73ubmit/871412/C"),
+            Some(("871412".to_owned(), "C".to_owned()))
+        );
+        assert_eq!(
+            submit_path("/contest/submit;x=1/871412/C"),
+            Some(("871412".to_owned(), "C".to_owned()))
+        );
+        assert_eq!(solution_run("/%73olution/data/333"), Some(333));
+        assert_eq!(solution_run("/solution;x=1/data/333"), Some(333));
+        assert_eq!(solution_run("/a/../solution/data/333"), Some(333));
     }
 }
