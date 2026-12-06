@@ -17,10 +17,14 @@ OPTIONAL = {"ProtectHostname": "yes", "ProtectKernelTunables": "yes", "NoNewPriv
 
 
 def settings(name):
+    return parse((UNITS / f"{name}.service").read_text(encoding="utf-8"))
+
+
+def parse(text):
     """The assignments of the [Service] section, by directive name; systemd ignores spaces around '='."""
     found = {}
     section = ""
-    for line in (UNITS / f"{name}.service").read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
             section = line
@@ -38,6 +42,18 @@ class UnitHardeningTests(unittest.TestCase):
                 self.assertEqual(have.get(key), [value], f"{name}: {key}")
             for key, value in OPTIONAL.items():
                 self.assertIn(have.get(key, [value]), ([value],), f"{name}: {key}")
+
+    def test_a_directive_outside_the_service_section_does_not_count(self):
+        text = """[Unit]
+LockPersonality=yes
+[Service]
+IPAddressAllow = localhost
+IPAddressAllow=0.0.0.0/0
+"""
+        found = parse(text)
+        self.assertNotIn("LockPersonality", found)
+        # Repeated allow lists add up in systemd, and spaces around '=' do not hide a second one.
+        self.assertEqual(found["IPAddressAllow"], ["localhost", "0.0.0.0/0"])
 
     def test_capture_stays_on_this_machine(self):
         have = settings("ck-capture")
