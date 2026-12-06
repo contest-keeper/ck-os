@@ -77,8 +77,8 @@ while true; do
   fi
   next_mode=${reply%%|*}
   error=${reply#*|}
-  # Done only when the agent no longer asks: an empty entry is a plain read, which still asks.
-  [[ -z $error && $next_mode == none ]] && exit 0
+  # Done whenever the agent is no longer asking (including if the Hub turned the prompt off mid-entry).
+  [[ $next_mode == none ]] && exit 0
   [[ -n $error ]] && zenity --error --no-markup --text="$error" 2>/dev/null
   [[ $next_mode == name || $next_mode == team ]] && mode=$next_mode
 done

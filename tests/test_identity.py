@@ -152,6 +152,46 @@ class IdentityTests(unittest.TestCase):
             self.assertIn("Type your team name", log)
             self.assertIn("The question changed.", log)
 
+    def test_mode_turned_off_mid_prompt_exits_after_nonempty_submit(self):
+        with tempfile.TemporaryDirectory(prefix="ck-id-off-") as temp:
+            base = Path(temp)
+            (base / "run/ck-messages").mkdir(parents=True)
+            (base / "zenity").write_text(ZENITY)
+            (base / "zenity").chmod(0o755)
+            (base / "systemctl").write_text("#!/bin/sh\necho ActiveState=active\n")
+            (base / "systemctl").chmod(0o755)
+            (base / "answers").write_text("Ana Pop\n")
+            listener = socket.socket(socket.AF_UNIX)
+            listener.bind(str(base / "run/ck-messages/socket"))
+            listener.listen(5)
+
+            def desk():
+                while True:
+                    try:
+                        link, _ = listener.accept()
+                    except OSError:
+                        return
+                    with link:
+                        request = json.loads(link.makefile("rb").read())
+                        if "identity" not in request:
+                            reply = {"ask_identity": "name", "error": None, "messages": []}
+                        else:
+                            reply = {
+                                "ask_identity": "none",
+                                "error": "This computer is not asking for a name.",
+                                "messages": [],
+                            }
+                        link.sendall(json.dumps(reply).encode())
+
+            threading.Thread(target=desk, daemon=True).start()
+            env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_USER="contestant",
+                       CK_LOG=str(base / "log"), CK_ANSWERS=str(base / "answers"), CK_TRIES="1")
+            result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=30)
+            listener.close()
+            log = (base / "log").read_text() if (base / "log").exists() else ""
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(log.count("--entry"), 1)
+
     def test_an_agent_a_team_reset_stopped_is_still_waited_for(self):
         started = time.monotonic()
         result, _, _ = self.run_identity("name", [], serve=False, tries="2",

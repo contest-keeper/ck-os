@@ -164,8 +164,12 @@ class DebianImageProfileTests(unittest.TestCase):
                 "#!/bin/sh\n"
                 "case \" $* \" in\n"
                 f"  *' -U '*|*' -u '*) echo \"0 0 /usr/sbin/unrelated -auth {unrelated_auth}\" ;;\n"
+                f"  *' -C Xorg,X '*) ;;\n"
+                f"  *) echo \"0 0 /usr/sbin/unrelated -auth {unrelated_auth}\" ;;\n"
                 "esac\n"
                 f"echo \"1000 1000 /usr/bin/Xorg :1 -auth {nonroot_auth}\"\n"
+                f"echo \"1000 0 /usr/bin/Xorg :2 -auth {nonroot_auth}\"\n"
+                f"echo \"0 1000 /usr/bin/Xorg :3 -auth {nonroot_auth}\"\n"
                 f"echo \"0 0 /usr/lib/xorg/Xorg :0 -auth {root_auth}\"\n",
                 encoding="utf-8",
             )
