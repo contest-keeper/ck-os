@@ -11,28 +11,31 @@ mb() { awk -v f="$1" '{printf "%.1f", $f / 2048}' "$disk/stat"; }
 cuid=$(id -u contestant)
 as_user() { runuser -u contestant -- env HOME=/home/contestant DISPLAY=:0 XAUTHORITY=/home/contestant/.Xauthority XDG_RUNTIME_DIR="/run/user/$cuid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$cuid/bus" "$@"; }
 windows() { for w in $(as_user xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do as_user xprop -id "$w" WM_CLASS; done 2>/dev/null; }
-# launch NAME COMMAND...: with empty caches, the time until a window of class NAME is on screen.
+# warm=-warm keeps what ck-warm-up read at boot; otherwise the caches are emptied first.
+drop() { [ -n "$warm" ] || { sync; echo 3 >/proc/sys/vm/drop_caches; }; }
+warm=
+# launch NAME COMMAND...: the time until a window of class NAME is on screen.
 launch() {
-  sync; echo 3 >/proc/sys/vm/drop_caches
+  drop
   local start read0 seen=timeout
   start=$(date +%s%N) read0=$(mb 3)
   as_user setsid -f "${@:2}" >/dev/null 2>&1
   for _ in $(seq 600); do if windows | grep -qiE "$1"; then seen=ok; break; fi; sleep 0.2; done
   [ $seen = ok ] || missing+=" $1"
-  echo "launch $1 $seen $(( ($(date +%s%N) - start) / 1000000 ))ms read_MB $(awk -v a="$(mb 3)" -v b="$read0" 'BEGIN{print a - b}')"
+  echo "launch$warm $1 $seen $(( ($(date +%s%N) - start) / 1000000 ))ms read_MB $(awk -v a="$(mb 3)" -v b="$read0" 'BEGIN{print a - b}')"
   sleep 20
   echo "with $1 open: $(free -m | awk '/^Mem:/{print "used_MB " $3 " available_MB " $7}')"
   pkill -u contestant -i "$1"; sleep 5; pkill -9 -u contestant -i "$1"; sleep 2
 }
-# timed NAME COMMAND...: with empty caches, how long the command takes as the contestant.
+# timed NAME COMMAND...: how long the command takes as the contestant.
 timed() {
-  sync; echo 3 >/proc/sys/vm/drop_caches
+  drop
   local start
   start=$(date +%s%N)
   as_user "${@:2}" >/dev/null 2>&1
   local status=$?
   [ $status = 0 ] || missing+=" $1"
-  echo "timed $1 exit $status $(( ($(date +%s%N) - start) / 1000000 ))ms"
+  echo "timed$warm $1 exit $status $(( ($(date +%s%N) - start) / 1000000 ))ms"
 }
 echo PERF_$((1+1))_BEGIN
 # The desktop first, so the disk counters are the ones of the moment it appears.
@@ -60,6 +63,13 @@ echo "rss sum MB $(ps -eo rss= | awk '{s += $1} END {print int(s / 1024)}')"
 sync; w0=$(mb 7)
 top -b -n 2 -d 60 -o %CPU | awk '/^top -/{n++} n==2' | head -n 20
 sync; echo "written to the disk in 60 idle seconds: $(awk -v a="$(mb 7)" -v b="$w0" 'BEGIN{print a - b}') MB"
+# Warm first: the cold launches below empty the caches the boot filled.
+warm=-warm
+launch firefox firefox about:blank
+launch 'codium|codeoss' codium
+d=$(as_user mktemp -d); printf '#include <bits/stdc++.h>\nint main(){std::puts("x");}\n' >"$d/a.cpp"; chmod 0644 "$d/a.cpp"
+timed g++ g++ -O2 -o "$d/a" "$d/a.cpp"
+warm=
 launch firefox firefox about:blank
 launch 'codium|codeoss' codium
 launch codeblocks /usr/local/bin/ck-codeblocks
