@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.3.0](https://github.com/contest-keeper/ck-os/compare/v0.2.4...v0.3.0) (2026-12-06)
+
+
+### Features
+
+* add an experimental light debian image with icewm for c++ and python ([#231](https://github.com/contest-keeper/ck-os/issues/231)) ([69f6499](https://github.com/contest-keeper/ck-os/commit/69f64991e005b420e47d729cc5a75d2b0c78bf74))
+* alert when a contestant opens a vjudge page outside the contest ([#221](https://github.com/contest-keeper/ck-os/issues/221)) ([befe079](https://github.com/contest-keeper/ck-os/commit/befe079a3291120fcc16b57424a25b2040f1bcd7))
+* ask for the name or team name before the desktop ([#215](https://github.com/contest-keeper/ck-os/issues/215)) ([b8fe405](https://github.com/contest-keeper/ck-os/commit/b8fe4054143f3cb20b006fe44fb34a35138239ea))
+* let the image patch install the hub's public keys ([#245](https://github.com/contest-keeper/ck-os/issues/245)) ([25c8d0c](https://github.com/contest-keeper/ck-os/commit/25c8d0c622e54d56d568ce7412f84368a86f4f3d))
+* read firefox and vscodium ahead after login so they start faster from a stick ([#230](https://github.com/contest-keeper/ck-os/issues/230)) ([3583d20](https://github.com/contest-keeper/ck-os/commit/3583d209d407bc9ec33c97fc33e5e32ed24d085c))
+* replace the whole allowlist on a live stick and report what the proxy allows ([#222](https://github.com/contest-keeper/ck-os/issues/222)) ([6ed7c29](https://github.com/contest-keeper/ck-os/commit/6ed7c291156ce6913d4292400eee3fa0df239c9f))
+* send a network alert with a screenshot when the proxy refuses a request ([#216](https://github.com/contest-keeper/ck-os/issues/216)) ([e9567ed](https://github.com/contest-keeper/ck-os/commit/e9567edb3203e0b437a4fe940d572fe5258ff655))
+* write the wifi security type and hidden flag into the networkmanager profile ([#227](https://github.com/contest-keeper/ck-os/issues/227)) ([001f5d1](https://github.com/contest-keeper/ck-os/commit/001f5d1c971d8141a0787820cbd161bc02ee7ab1))
+
+
+### Bug Fixes
+
+* bind codeforces submit capture to the session cookie ([#239](https://github.com/contest-keeper/ck-os/issues/239)) ([51e15b6](https://github.com/contest-keeper/ck-os/commit/51e15b6a4b2d2924f237fb9484e41467e787783e))
+* do not hold the desktop for a minute on a stick with no hub ([#224](https://github.com/contest-keeper/ck-os/issues/224)) ([7cf0de3](https://github.com/contest-keeper/ck-os/commit/7cf0de33378a0378f269f7c5177ea0e635df7dfc))
+* install a notification service on debian so pop-ups are shown ([#235](https://github.com/contest-keeper/ck-os/issues/235)) ([b38d0bb](https://github.com/contest-keeper/ck-os/commit/b38d0bb16f79d64f36623d2c4df1dba5a2908437))
+* install the svg loader and rebuild the icon cache so messages has an icon ([#220](https://github.com/contest-keeper/ck-os/issues/220)) ([614a2ce](https://github.com/contest-keeper/ck-os/commit/614a2ceb72ab82e175d1fd2e43f83d8c9263b2f5))
+* install wpasupplicant, wireless-regdb and polkitd in every image ([#219](https://github.com/contest-keeper/ck-os/issues/219)) ([1825e9f](https://github.com/contest-keeper/ck-os/commit/1825e9fde29fb6afcfa2b664bad562329d221f84))
+* install x11-utils on debian so the screen is recorded ([#226](https://github.com/contest-keeper/ck-os/issues/226)) ([07defbb](https://github.com/contest-keeper/ck-os/commit/07defbbe6ea5f4252a8e6519a2966da9554b300c))
+* keep alerts and recordings from being silenced ([#243](https://github.com/contest-keeper/ck-os/issues/243)) ([26af798](https://github.com/contest-keeper/ck-os/commit/26af798542bf54e8952a35b706ec032bf1c63fea))
+* lock encrypted dns and the add-on page in firefox ([#248](https://github.com/contest-keeper/ck-os/issues/248)) ([521356f](https://github.com/contest-keeper/ck-os/commit/521356f6863dd91fbd6656746720b706229da9cf))
+* refuse bare addresses and non-web ports in squid ([#241](https://github.com/contest-keeper/ck-os/issues/241)) ([006a921](https://github.com/contest-keeper/ck-os/commit/006a921c7975e07bf97b2b61ad62ef453e477324))
+* remove the vjudge runs at a team reset under the writer's lock ([#229](https://github.com/contest-keeper/ck-os/issues/229)) ([c6236f0](https://github.com/contest-keeper/ck-os/commit/c6236f095a9f04334e9d6a5681ae710ed13c89e1))
+* report a missing settings file and keep the last verified settings ([#252](https://github.com/contest-keeper/ck-os/issues/252)) ([0bcc8f0](https://github.com/contest-keeper/ck-os/commit/0bcc8f0b524bb0d738f20902c3d594c98c203828))
+* report vjudge practice submits to the hub as contest 0 ([#225](https://github.com/contest-keeper/ck-os/issues/225)) ([a8ced68](https://github.com/contest-keeper/ck-os/commit/a8ced6877efdfb3ead40b0567b5bb853a732a23a))
+* restart squid when dns appears and write the wifi file before networkmanager starts ([#218](https://github.com/contest-keeper/ck-os/issues/218)) ([200d03d](https://github.com/contest-keeper/ck-os/commit/200d03de293b52782b8b469b450d573f7912c16d))
+* sandbox ck-capture like the other keeper units ([#242](https://github.com/contest-keeper/ck-os/issues/242)) ([f53f5f1](https://github.com/contest-keeper/ck-os/commit/f53f5f1819d5b44bf8c71d710277a485c2976814))
+* say that the light image is experimental in its listed name ([#238](https://github.com/contest-keeper/ck-os/issues/238)) ([daabc25](https://github.com/contest-keeper/ck-os/commit/daabc2546086e49057c0e6c58a3b893b66fade57))
+* scope the identity token to the image job and close two small gaps ([#244](https://github.com/contest-keeper/ck-os/issues/244)) ([d5dffd1](https://github.com/contest-keeper/ck-os/commit/d5dffd174897cba2a1555e72c379e76c73341769))
+* ship wifi firmware and harden the network lock ([#214](https://github.com/contest-keeper/ck-os/issues/214)) ([3a9aefb](https://github.com/contest-keeper/ck-os/commit/3a9aefb8c8ac01952ac2bf8e7faa90a4fa7bf98c))
+
 ## [0.2.4](https://github.com/contest-keeper/ck-os/compare/v0.2.3...v0.2.4) (2026-12-04)
 
 
