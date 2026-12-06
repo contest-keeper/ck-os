@@ -5,6 +5,7 @@
 //! hash and a size of the source (the same code on two sticks shows without anyone's code being
 //! kept). No password, cookie, token, e-mail address or source code is ever put in an event.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use ck_crypto::sha256_hex;
@@ -18,8 +19,12 @@ const SUBMIT_ACTION: &str = "submitSolutionFormSubmitted";
 const MAX_PENDING: usize = 8;
 /// The top of a page holds the name of the logged-in user; nothing further down is read for it.
 const HEADER_LOOKAHEAD: usize = 3000;
+/// Sessions whose handle is remembered. A stick has one or two; the cap only bounds what a hostile client can add.
+const MAX_SESSIONS: usize = 64;
 
 struct Pending {
+    /// Who sent it: a short hash of the session cookie, never the cookie itself.
+    session: String,
     path: String,
     contest_id: Option<String>,
     problem: Option<String>,
@@ -38,9 +43,12 @@ const HOLD: Duration = Duration::from_secs(10);
 /// An accepted submission that waits for the page of submissions, which tells its id.
 struct Awaiting {
     sent: Pending,
+    /// The handle of the session that sent the submit, not of whoever logged in last.
     user: Option<String>,
     /// Where the site sent the browser (the path), the only page that tells this submission's id.
     location: Option<String>,
+    /// The session of the submit: only its own browser connection may read the list for the id.
+    session: String,
     /// The browser asked for that page after the redirect. A response to a request made earlier
     /// may show an older list, so only this one is read for the id.
     requested: bool,
@@ -50,7 +58,8 @@ struct Awaiting {
 /// Watches Codeforces. With `observe` it also writes what the traffic looks like (see [`Observer`]).
 pub struct Codeforces {
     observer: Option<Observer>,
-    user: Option<String>,
+    /// The handle each session is logged in as, by session key. Kept in memory only.
+    users: HashMap<String, String>,
     pending: Vec<Pending>,
     awaiting: Option<Awaiting>,
 }
@@ -60,7 +69,7 @@ impl Codeforces {
     pub fn new(observe: bool) -> Self {
         Self {
             observer: observe.then_some(Observer),
-            user: None,
+            users: HashMap::new(),
             pending: Vec::new(),
             awaiting: None,
         }
@@ -146,6 +155,43 @@ fn location_path(location: &str) -> String {
     rest.split(['?', '#']).next().unwrap_or("").to_owned()
 }
 
+/// Tells one browser session from another without keeping the cookie: the first 16 hex digits of the
+/// SHA-256 of the `JSESSIONID` value. A request with no such cookie belongs to no session, so a bare `curl`
+/// cannot pass for the person who is logged in.
+fn session_of(head: &Head) -> Option<String> {
+    let cookies = head.header("cookie")?;
+    let value = cookies.split(';').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        (name.trim() == "JSESSIONID").then_some(value.trim())
+    })?;
+    (!value.is_empty()).then(|| sha256_hex(value.as_bytes())[..16].to_owned())
+}
+
+/// The pages a submit form is posted to. A POST anywhere else (`/contest/N/my`, `/enter`) is not a submit.
+fn is_submit_route(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let digits = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    match parts.as_slice() {
+        ["problemset", "submit"] => true,
+        ["contest" | "gym", id, "submit"]
+        | ["contest" | "gym", id, "problem", _]
+        | ["problemset", "problem", id, _] => digits(id),
+        _ => false,
+    }
+}
+
+/// Where Codeforces sends the browser after it took a submit: the contest's own list of submissions. A redirect
+/// to anything else (`https://` for the same address, `/enter`) is not a taken submit. `contest` is the contest
+/// of the form, when it has one.
+fn is_submission_list(path: &str, contest: Option<&str>) -> bool {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts.as_slice() {
+        ["contest" | "gym", id, "my" | "status"] => contest.is_none_or(|wanted| wanted == *id),
+        ["problemset", "status"] => true,
+        _ => false,
+    }
+}
+
 fn is_codeforces(head: &Head) -> bool {
     let host = head.host();
     host == "codeforces.com" || host.ends_with(".codeforces.com")
@@ -182,9 +228,11 @@ fn page_reader(content_type: &str, body: &[u8]) -> Option<Reader> {
 /// A submission form posts to the problem's page or to a submit page, with this action field.
 fn submission_from(request: &Request) -> Option<Pending> {
     let head = &request.head;
-    if head.method != "POST" || !is_codeforces(head) {
+    if head.method != "POST" || !is_codeforces(head) || !is_submit_route(head.path()) {
         return None;
     }
+    // No session cookie: nobody is logged in on this connection, so it is not a submit of the person at the stick.
+    let session = session_of(head)?;
     let content_type = head.header("content-type").unwrap_or("");
     let fields = pick(
         content_type,
@@ -212,6 +260,7 @@ fn submission_from(request: &Request) -> Option<Pending> {
         .map(|(_, value)| value.as_slice());
     let path = head.path();
     Some(Pending {
+        session,
         path: path.to_owned(),
         contest_id: text(&fields, "contestId").or_else(|| contest_of_path(path)),
         problem: text(&fields, "submittedProblemIndex"),
@@ -247,7 +296,8 @@ impl Rule for Codeforces {
         if let Some(submission) = submission_from(request) {
             // A new submit before the page of submissions: the earlier one is told without an id.
             outputs.extend(self.finish_awaiting(None));
-            self.pending.retain(|old| old.path != submission.path);
+            self.pending
+                .retain(|old| old.path != submission.path || old.session != submission.session);
             if self.pending.len() >= MAX_PENDING {
                 self.pending.remove(0);
             }
@@ -257,6 +307,7 @@ impl Rule for Codeforces {
             && is_codeforces(&request.head)
             && let Some(waiting) = &mut self.awaiting
             && waiting.location.as_deref() == Some(request.head.path())
+            && session_of(&request.head).as_deref() == Some(waiting.session.as_str())
         {
             waiting.requested = true;
         }
@@ -275,22 +326,34 @@ impl Rule for Codeforces {
         if !is_codeforces(request) {
             return outputs;
         }
+        let session = session_of(request);
         if request.method == "POST"
-            && let Some(at) = self.pending.iter().position(|p| p.path == request.path())
+            && let Some(at) = self
+                .pending
+                .iter()
+                .position(|p| p.path == request.path() && Some(&p.session) == session.as_ref())
         {
             let sent = self.pending.remove(at);
-            // The site answers a taken submission with a redirect to the list of submissions.
-            if response.status / 100 == 3 {
+            // The site answers a taken submission with a redirect to the contest's own list of submissions. A
+            // redirect anywhere else (plain http to https, a sign-in page) is a submit the site did not take.
+            let location = response.head.header("location").map(location_path);
+            let taken = response.status / 100 == 3
+                && location
+                    .as_deref()
+                    .is_some_and(|to| is_submission_list(to, sent.contest_id.as_deref()));
+            let user = self.users.get(&sent.session).cloned();
+            if taken {
                 outputs.extend(self.finish_awaiting(None));
                 self.awaiting = Some(Awaiting {
+                    session: sent.session.clone(),
                     sent,
-                    user: self.user.clone(),
-                    location: response.head.header("location").map(location_path),
+                    user,
+                    location,
                     requested: false,
                     since: Instant::now(),
                 });
             } else {
-                outputs.push(submission_event(&sent, self.user.as_deref(), false, None));
+                outputs.push(submission_event(&sent, user.as_deref(), false, None));
             }
             return outputs;
         }
@@ -298,6 +361,8 @@ impl Rule for Codeforces {
         if request.method == "GET"
             && content_type.to_ascii_lowercase().starts_with("text/html")
             && let Some(waiting) = &self.awaiting
+            // Only the page of the session that submitted can answer: another connection's page says nothing about it.
+            && session.as_ref() == Some(&waiting.session)
         {
             // Only the page the site redirected to tells the id; any other page means it was missed.
             let id = (waiting.requested && waiting.location.as_deref() == Some(request.path()))
@@ -307,17 +372,28 @@ impl Rule for Codeforces {
                 .flatten();
             outputs.extend(self.finish_awaiting(id));
         }
-        match page_reader(content_type, &response.body) {
-            Some(Reader::LoggedIn(handle)) if self.user.as_deref() != Some(&handle) => {
-                self.user = Some(handle.clone());
+        let (Some(key), Some(reader)) = (session, page_reader(content_type, &response.body)) else {
+            return outputs;
+        };
+        match reader {
+            Reader::LoggedIn(handle) if self.users.get(&key) != Some(&handle) => {
+                if self.users.len() >= MAX_SESSIONS
+                    && !self.users.contains_key(&key)
+                    && let Some(old) = self.users.keys().next().cloned()
+                {
+                    self.users.remove(&old);
+                }
+                self.users.insert(key, handle.clone());
                 outputs.push(Output::Event {
                     kind: EventKind::Login,
                     payload: json!({ "platform": "codeforces", "username": handle }),
                 });
             }
             // Logged out: the next login, even of the same person, is told again.
-            Some(Reader::Visitor) => self.user = None,
-            _ => {}
+            Reader::Visitor => {
+                self.users.remove(&key);
+            }
+            Reader::LoggedIn(_) => {}
         }
         outputs
     }
@@ -341,7 +417,13 @@ mod tests {
     }
 
     fn page(body: &str) -> (Head, Response) {
-        let request = parse_request_head(b"GET https://codeforces.com/ HTTP/1.1\r\n\r\n").unwrap();
+        let request = parse_request_head(
+            format!(
+                "GET https://codeforces.com/ HTTP/1.1\r\nCookie: JSESSIONID={PASSWORD}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         let response = Response {
             status: 200,
             head: parse_response_head(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
@@ -379,7 +461,7 @@ mod tests {
         let mut rule = Codeforces::new(false);
         let (request, out_page) = page(LOGGED_OUT);
         assert_eq!(events(rule.on_response(&request, &out_page)), NO_EVENTS);
-        assert_eq!(rule.user, None);
+        assert!(rule.users.is_empty());
     }
 
     #[test]
@@ -489,9 +571,13 @@ mod tests {
     }
 
     fn my_page(body: &str) -> (Head, Response) {
-        let request =
-            parse_request_head(b"GET https://codeforces.com/contest/2285/my HTTP/1.1\r\n\r\n")
-                .unwrap();
+        let request = parse_request_head(
+            format!(
+                "GET https://codeforces.com/contest/2285/my HTTP/1.1\r\nCookie: JSESSIONID={PASSWORD}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         let response = Response {
             status: 200,
             head: parse_response_head(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
@@ -546,9 +632,13 @@ mod tests {
         let _ = rule.on_request(&post);
         let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
         // Everyone's status page, whose newest row is another person's submission to the same problem.
-        let request =
-            parse_request_head(b"GET https://codeforces.com/contest/2285/status HTTP/1.1\r\n\r\n")
-                .unwrap();
+        let request = parse_request_head(
+            format!(
+                "GET https://codeforces.com/contest/2285/status HTTP/1.1\r\nCookie: JSESSIONID={PASSWORD}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         let (_, status_page) = my_page(&my_row(77, "/contest/2285/problem/B"));
         let told = events(rule.on_response(&request, &status_page));
         assert_eq!(told.len(), 1);
@@ -578,7 +668,7 @@ mod tests {
         let mut rule = Codeforces::new(false);
         let (post, head) = submit("/contest/2285/problem/B", "first");
         let _ = rule.on_request(&post);
-        let _ = rule.on_response(&head, &answer(302));
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
         let (again, _) = submit("/contest/2285/problem/B", "second");
         let told = events(rule.on_request(&again));
         assert_eq!(told.len(), 1);
@@ -591,7 +681,7 @@ mod tests {
         let mut rule = Codeforces::new(false);
         let (post, head) = submit("/contest/2285/problem/B", "x");
         let _ = rule.on_request(&post);
-        let _ = rule.on_response(&head, &answer(302));
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
         let (request, other) = page("<html>no table</html>");
         let told = events(rule.on_response(&request, &other));
         assert_eq!(told.len(), 1);
@@ -608,7 +698,7 @@ mod tests {
         let mut rule = Codeforces::new(false);
         let (post, head) = submit("/contest/2285/problem/B", "a\r\nb\r\n");
         let _ = rule.on_request(&post);
-        let _ = rule.on_response(&head, &answer(302));
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
         let (request, other) = page("<html></html>");
         let told = events(rule.on_response(&request, &other));
         assert_eq!(told[0]["source_sha256_norm"], sha256_hex(b"a\nb"));
@@ -655,5 +745,169 @@ mod tests {
         );
         assert_eq!(contest_of_path("/contest/abc/submit"), None);
         assert_eq!(contest_of_path("/enter"), None);
+    }
+
+    /// A POST the way `curl` sends it: same form fields, the cookie is the caller's choice.
+    fn forged(url: &str, cookie: Option<&str>) -> (Request, Head) {
+        let cookie = cookie.map_or(String::new(), |value| {
+            format!("Cookie: JSESSIONID={value}\r\n")
+        });
+        let head = parse_request_head(
+            format!(
+                "POST {url} HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n{cookie}\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let body = format!(
+            "action={SUBMIT_ACTION}&contestId=2285&submittedProblemIndex=B&programTypeId=54&source=x"
+        );
+        let request = Request {
+            head: head.clone(),
+            body: body.into_bytes(),
+            body_truncated: false,
+        };
+        (request, head)
+    }
+
+    #[test]
+    fn a_post_without_the_session_cookie_is_never_a_submission() {
+        let mut rule = Codeforces::new(false);
+        let (request, in_page) = page(LOGGED_IN);
+        let _ = rule.on_response(&request, &in_page);
+        let (post, head) = forged("http://codeforces.com/contest/2285/submit", None);
+        assert_eq!(rule.on_request(&post), Vec::<Output>::new());
+        assert_eq!(
+            events(rule.on_response(&head, &redirect("https://codeforces.com/contest/2285/my"))),
+            NO_EVENTS
+        );
+        assert!(rule.awaiting.is_none());
+    }
+
+    #[test]
+    fn a_redirect_that_is_not_the_contests_list_is_not_a_taken_submission() {
+        // Plain http answers every POST with a redirect to https: that is not the site taking a submit.
+        for to in [
+            "https://codeforces.com/contest/2285/submit",
+            "/enter?back=%2Fcontest%2F2285%2Fsubmit",
+            "/contest/1/my",
+        ] {
+            let mut rule = Codeforces::new(false);
+            let (request, in_page) = page(LOGGED_IN);
+            let _ = rule.on_response(&request, &in_page);
+            let (post, head) = forged("http://codeforces.com/contest/2285/submit", Some(PASSWORD));
+            let _ = rule.on_request(&post);
+            let told = events(rule.on_response(&head, &redirect(to)));
+            assert_eq!(told.len(), 1, "{to}");
+            assert_eq!(told[0]["accepted"], false, "{to}");
+            assert!(rule.awaiting.is_none(), "{to}");
+        }
+    }
+
+    #[test]
+    fn a_post_to_the_list_of_submissions_is_not_a_submit_form() {
+        // The forged submit that borrows the real list page to pick up a real submission id.
+        let mut rule = Codeforces::new(false);
+        let (request, in_page) = page(LOGGED_IN);
+        let _ = rule.on_response(&request, &in_page);
+        let (post, head) = forged("https://codeforces.com/contest/2285/my", Some(PASSWORD));
+        assert_eq!(rule.on_request(&post), Vec::<Output>::new());
+        assert_eq!(
+            events(rule.on_response(&head, &redirect("/contest/2285/my"))),
+            NO_EVENTS
+        );
+        assert!(rule.awaiting.is_none());
+    }
+
+    #[test]
+    fn each_session_has_its_own_handle() {
+        let mut rule = Codeforces::new(false);
+        let (request, in_page) = page(LOGGED_IN);
+        let _ = rule.on_response(&request, &in_page);
+        // A second connection that logs in as somebody else does not rename the first one.
+        let other = parse_request_head(
+            b"GET https://codeforces.com/ HTTP/1.1\r\nCookie: JSESSIONID=another-session\r\n\r\n",
+        )
+        .unwrap();
+        let other_page = LOGGED_IN.replace("ana_2", "bob_7");
+        let (_, bob_page) = page(&other_page);
+        assert_eq!(events(rule.on_response(&other, &bob_page)).len(), 1);
+
+        let (post, head) = submit("/contest/2285/problem/B", "x");
+        let _ = rule.on_request(&post);
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
+        let told = events(rule.flush_stale(Instant::now() + HOLD * 2));
+        assert_eq!(told[0]["username"], "ana_2");
+    }
+
+    #[test]
+    fn a_session_the_stick_never_saw_log_in_has_no_name() {
+        let mut rule = Codeforces::new(false);
+        let (request, in_page) = page(LOGGED_IN);
+        let _ = rule.on_response(&request, &in_page);
+        let (post, head) = forged(
+            "https://codeforces.com/contest/2285/submit",
+            Some("unknown-session"),
+        );
+        let _ = rule.on_request(&post);
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
+        let told = events(rule.flush_stale(Instant::now() + HOLD * 2));
+        assert_eq!(told[0]["username"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn another_sessions_list_page_gives_no_id() {
+        let mut rule = Codeforces::new(false);
+        let (request, in_page) = page(LOGGED_IN);
+        let _ = rule.on_response(&request, &in_page);
+        let (post, head) = submit("/contest/2285/problem/B", "x");
+        let _ = rule.on_request(&post);
+        let _ = rule.on_response(&head, &redirect("/contest/2285/my"));
+        let other = parse_request_head(
+            b"GET https://codeforces.com/contest/2285/my HTTP/1.1\r\nCookie: JSESSIONID=another-session\r\n\r\n",
+        )
+        .unwrap();
+        follow(&mut rule, &other);
+        let (_, list) = my_page(&my_row(99, "/contest/2285/problem/B"));
+        // Not the submitter's connection: nothing is learned and the submission keeps waiting.
+        assert_eq!(events(rule.on_response(&other, &list)), NO_EVENTS);
+        assert!(rule.awaiting.is_some());
+    }
+
+    #[test]
+    fn the_session_cookie_is_hashed_and_only_the_known_routes_are_submit_forms() {
+        let head =
+            parse_request_head(b"GET / HTTP/1.1\r\nCookie: a=1; JSESSIONID=abc; b=2\r\n\r\n")
+                .unwrap();
+        let key = session_of(&head).expect("a session");
+        assert_eq!(key.len(), 16);
+        assert!(!key.contains("abc"));
+        let none = parse_request_head(b"GET / HTTP/1.1\r\nCookie: a=1\r\n\r\n").unwrap();
+        assert_eq!(session_of(&none), None);
+        let empty = parse_request_head(b"GET / HTTP/1.1\r\nCookie: JSESSIONID=\r\n\r\n").unwrap();
+        assert_eq!(session_of(&empty), None);
+        for path in [
+            "/contest/1/submit",
+            "/contest/1/problem/A",
+            "/gym/9/submit",
+            "/problemset/submit",
+            "/problemset/problem/1/A",
+        ] {
+            assert!(is_submit_route(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/enter",
+            "/contest/1/my",
+            "/contest/x/submit",
+            "/contest/1/status",
+            "/contest/1/problem",
+        ] {
+            assert!(!is_submit_route(path), "{path}");
+        }
+        assert!(is_submission_list("/contest/7/my", Some("7")));
+        assert!(!is_submission_list("/contest/7/my", Some("8")));
+        assert!(is_submission_list("/problemset/status", Some("8")));
+        assert!(!is_submission_list("/contest/7/standings", None));
     }
 }
