@@ -13,12 +13,16 @@
 #     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
+#   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 10 GiB of memory (CK_SMOKE_MEM), so the
+#     initramfs copies the root into RAM disks. toram also checks that verity runs on /dev/ram0 and /dev/ram1; tamper-toram
+#     that the tampered copy in memory is refused. verity mode on such an image (3 GiB) checks that it boots from the stick.
 #   MODE checks: boots UEFI, logs in as root on the serial console and checks the Keeper parts from inside
 #   (network lock, Squid, capture, allowlist, CA trust). Needs an image built with --debug-login, QEMU's
 #   user network and internet access (it fetches https://example.com through Squid). Linux only.
 #   MODE perf: boots UEFI with the disk slowed to about a USB 3 stick (CK_PERF_DRIVE overrides the QEMU limits), logs in
 #   as root and prints boot times, memory, processes and program start times (tools/perf-guest.sh). Fails only when
 #   the numbers cannot be taken. Needs --debug-login. Linux only.
+#   CK_SMOKE_MEM sets the guest memory in MiB (default 3072, toram modes 10240), to compare perf with and without --toram.
 # Needs qemu-system-x86_64 and OVMF (package ovmf). Acceleration: KVM when /dev/kvm is writable (Linux, CI),
 # WHPX on Windows (Git Bash with a Windows QEMU), else slow software emulation. Override with QEMU_ACCEL.
 # Secure Boot mode also checks that the kernel reports "Secure boot enabled", so a boot that quietly
@@ -30,6 +34,20 @@ mode=${2:-all}
 timeout_s=${3:-240}
 # The measuring alone waits for more than four minutes in the guest.
 [[ $mode != perf ]] || timeout_s=${3:-1200}
+mem=${CK_SMOKE_MEM:-3072}
+toram=0
+case $mode in
+  toram)
+    mode=verity
+    toram=1
+    mem=${CK_SMOKE_MEM:-10240}
+    ;;
+  tamper-toram)
+    mode=tamper
+    toram=1
+    mem=${CK_SMOKE_MEM:-10240}
+    ;;
+esac
 
 if [[ $mode == all ]]; then
   failed=0
@@ -102,7 +120,7 @@ drive="file=$image,format=raw,snapshot=on"
 # A virtual disk answers from the build machine's memory. These limits make it about as slow as a good USB 3 stick:
 # a stand-in, not a measurement of real hardware.
 [[ $mode == perf ]] && drive+=",${CK_PERF_DRIVE:-throttling.bps-read=90000000,throttling.bps-write=20000000,throttling.iops-read=1500,throttling.iops-write=300}"
-args=(-m 3072 -smp 2 -display none -drive "$drive" -no-reboot)
+args=(-m "$mem" -smp 2 -display none -drive "$drive" -no-reboot)
 serial=(-serial "file:$log")
 fifo=
 if [[ $mode == checks || $mode == perf || $mode == layout || $mode == verity || $mode == signed ]]; then
@@ -495,6 +513,8 @@ run_layout() {
     cmds=(
       'echo L6_verity_$(veritysetup status ckroot | awk "\$1==\"type:\" {print \$2}")_$(veritysetup status ckroot | awk "\$1==\"status:\" {print \$2}")_source_$(findmnt -no SOURCE /media/ck-ro)'
       'echo L7_hashdev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/hash device:/ {print \$3}"))_hashlen_$(grep -o "ck.roothash=[0-9a-f]*" /proc/cmdline | cut -d= -f2 | tr -d "[:space:]" | wc -c)'
+      'echo L8_datadev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/data device:/ {print \$3}"))'
+      'echo L9_toram_$(veritysetup status ckroot | awk "/data device:|hash device:/ {printf \"%s_\", \$3}")'
       "${cmds[@]}"
     )
   fi
@@ -517,7 +537,12 @@ run_layout() {
   expect 'L5_state_[0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
   if [[ $mode == verity || $mode == signed ]]; then
     expect 'L6_verity_VERITY_verified_source_/dev/mapper/ckroot' 'the root is a dm-verity device whose blocks verified'
-    expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
+    if [[ $toram -eq 1 ]]; then
+      expect 'L9_toram_/dev/ram0_/dev/ram1_' 'the root and its hash tree were copied into RAM disks and verity runs on the copies'
+    else
+      expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
+      expect 'L8_datadev_CKROOT' 'the root is read from the CKROOT partition (also with ck.toram=1 when the memory is too small)'
+    fi
   fi
   return "$failed"
 }
@@ -613,6 +638,12 @@ if [[ $mode == refused || $mode == tamper ]]; then
   # or the test would pass on a machine that never started.
   if [[ $mode == tamper ]] && ! grep -qiE 'data block [0-9]+ is corrupted|verity.*corrupt|Attempted to kill init|I/O error' "$log"; then
     echo "FAIL [tamper]: no login, but the log does not show the verity failure; last console lines:" >&2
+    tail -30 "$log" >&2
+    exit 1
+  fi
+  # Without this the tampered stick, not the tampered copy in memory, could be what was refused.
+  if [[ $toram -eq 1 ]] && ! grep -q 'ck-verity: the root is in memory' "$log"; then
+    echo "FAIL [tamper-toram]: refused, but the root was not copied into memory first; last console lines:" >&2
     tail -30 "$log" >&2
     exit 1
   fi

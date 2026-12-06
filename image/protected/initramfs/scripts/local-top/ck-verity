@@ -44,5 +44,46 @@ while [ ! -b "$data" ] || [ ! -b "$hash" ]; do
   sleep 0.5
   wait_for_udev 1
 done
+
+# ck.toram=1 (tools/build-image --toram): copy the root and its hash tree into two RAM disks, so programs start without
+# reading the stick. Verity is opened on the copies, so they are checked exactly like the stick. Too little memory, a
+# failed copy or a stick too slow for the time limit only means booting from the stick as without the option.
+copy_to_ram() {
+  data_sectors=$(cat "/sys/class/block/$(basename "$(readlink -f "$data")")/size")
+  hash_sectors=$(cat "/sys/class/block/$(basename "$(readlink -f "$hash")")/size")
+  avail_kib=0
+  while read -r key value _; do
+    [ "$key" = MemAvailable: ] && avail_kib=$value
+  done </proc/meminfo
+  # The running system keeps 3 GiB besides the copies: the desktop, the programs and the memory layer of ck-overlay.
+  need_kib=$(((data_sectors + hash_sectors) / 2 + 3 * 1024 * 1024))
+  if [ "$avail_kib" -lt "$need_kib" ]; then
+    echo "ck-verity: $avail_kib KiB of memory is free, the root in memory needs $need_kib KiB; booting from the stick"
+    return 0
+  fi
+  # brd takes memory only for what is written, and the copy skips empty blocks (conv=sparse).
+  modprobe brd rd_nr=2 rd_size=$(((data_sectors + 1) / 2)) max_part=0 || return 0
+  # A brd built into the kernel ignores rd_size; its small default disks must not take a cut-off copy.
+  if [ "$(cat /sys/class/block/ram0/size)" -lt "$data_sectors" ] || [ "$(cat /sys/class/block/ram1/size)" -lt "$hash_sectors" ]; then
+    echo "ck-verity: the RAM disks are too small; booting from the stick"
+    rmmod brd 2>/dev/null
+    return 0
+  fi
+  echo "ck-verity: copying the root into memory"
+  if ck-timeout 10 ck-dd if="$hash" of=/dev/ram1 bs=1M iflag=direct oflag=direct conv=sparse status=none &&
+    ck-timeout 100 ck-dd if="$data" of=/dev/ram0 bs=1M iflag=direct oflag=direct conv=sparse status=none; then
+    data=/dev/ram0
+    hash=/dev/ram1
+    echo "ck-verity: the root is in memory"
+  else
+    echo "ck-verity: the copy into memory failed or took too long; booting from the stick"
+    rmmod brd 2>/dev/null
+  fi
+  return 0
+}
+case " $cmdline " in
+  *" ck.toram=1 "*) copy_to_ram ;;
+esac
+
 modprobe dm_verity || true
 veritysetup open "$data" ckroot "$hash" "$roothash" || panic "ck-verity: the root partition does not match its hash tree"

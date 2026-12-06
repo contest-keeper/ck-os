@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|debian-light|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|debian-light|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -33,6 +33,7 @@ DEBUG_LOGIN=0
 SERIAL_CONSOLE=0
 READ_ONLY_ROOT=0
 VERITY=0
+TORAM=0
 UKI_KEY=
 UKI_CERT=
 COMPRESS=1
@@ -92,6 +93,12 @@ while [[ $# -gt 0 ]]; do
       READ_ONLY_ROOT=1
       shift
       ;; # --read-only-root, and the root is opened through dm-verity with a root hash from the kernel command line (UEFI only)
+    --toram)
+      TORAM=1
+      VERITY=1
+      READ_ONLY_ROOT=1
+      shift
+      ;; # --verity, and the initramfs copies the root into memory at boot when the machine has enough (ck.toram=1)
     --uki-key)
       UKI_KEY=${2:?--uki-key requires the private key file}
       shift 2
@@ -609,6 +616,7 @@ ck_cmdline_extra=
 # partition's stub sets (see the verity step below). root= comes last on the line, so it wins over GRUB's own.
 # panic=0 on every verity command line: when the root fails its check, initramfs-tools' panic() halts the machine. Without
 # panic= it opens a root shell on the console that needs no password, from which the raw partitions can be rewritten.
+[[ $TORAM -eq 1 ]] && ck_cmdline_extra="$ck_cmdline_extra ck.toram=1"
 [[ $VERITY -eq 1 ]] && ck_cmdline_extra="$ck_cmdline_extra ck.verity=1 ck.roothash=@ROOTHASH@ root=/dev/mapper/ckroot panic=0"
 if [[ $SERIAL_CONSOLE -eq 1 ]]; then
   cat >"$MNT/etc/default/grub.d/ck.cfg" <<EOF
@@ -710,7 +718,9 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
     exit 1
   }
   if [[ $VERITY -eq 1 ]]; then
-    for needed in scripts/local-top/ck-verity sbin/veritysetup; do
+    needed_files=(scripts/local-top/ck-verity sbin/veritysetup)
+    [[ $TORAM -eq 1 ]] && needed_files+=(sbin/ck-dd sbin/ck-timeout drivers/block/brd.ko)
+    for needed in "${needed_files[@]}"; do
       grep -q "$needed" <<<"$initrd_list" || {
         echo "ERROR: the initramfs does not contain $needed" >&2
         exit 1
@@ -821,8 +831,8 @@ if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   if holds_a_key_of "$REPO/tools/develop-config-keys"; then config_keys="develop"; fi
   if holds_a_key_of "$REPO/tools/ci-test-config-keys"; then config_keys="test"; fi
 fi
-printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\nsigned_uki=%s\n' \
-  "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
+printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\ntoram=%s\nsigned_uki=%s\n' \
+  "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$TORAM" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
 
 # The name resolver stub at 127.0.0.53 answers anyone, so the network lock does not let it out; resolv.conf
 # names the router's servers directly and Squid asks them itself (see netlock.nft).
@@ -960,6 +970,7 @@ if [[ $VERITY -eq 1 ]]; then
     # grubx64.efi after BOOTX64.EFI, so the signed image takes the place of GRUB and the firmware's db or the
     # laptop's MOK list (the organizer enrols the certificate once) decides whether it may run.
     uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash lockdown=integrity panic=0"
+    [[ $TORAM -eq 1 ]] && uki_cmdline="$uki_cmdline ck.toram=1"
     [[ $SERIAL_CONSOLE -eq 1 ]] && uki_cmdline="$uki_cmdline console=tty0 console=ttyS0,115200"
     ukify build --linux="$WORK/uki/vmlinuz" --initrd="$WORK/uki/initrd.img" --cmdline="$uki_cmdline" \
       --os-release="@$WORK/uki/os-release" --uname="$uki_uname" \
