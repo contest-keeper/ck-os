@@ -244,8 +244,7 @@ class ImagePatchTests(unittest.TestCase):
         self.assertIn("rm /old-file\n", commands)
 
     def test_grub_files_are_root_only_on_the_ordinary_boot_path_too(self):
-        self.write_payload("boot/grub/custom.cfg", b"fixture lock
-")
+        self.write_payload("boot/grub/custom.cfg", b"fixture lock\n")
         result = self.run_patch()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         state = json.loads(self.state_file.read_text())
