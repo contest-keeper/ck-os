@@ -1,6 +1,7 @@
 #!/bin/sh
 # initramfs-tools hook for the verity root (tools/build-image --verity): puts veritysetup and the verity driver into the
-# initramfs for scripts/local-top/ck-verity.
+# initramfs for scripts/local-top/ck-verity, and what its ck.toram=1 copy into memory needs: the RAM disk driver, and
+# coreutils' dd and timeout (busybox's dd cannot skip empty blocks or bypass the page cache).
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "${1:-}" in
@@ -15,3 +16,6 @@ copy_exec /usr/sbin/veritysetup /sbin
 manual_add_modules dm_mod dm_verity
 # The hash is SHA-256; the crypto driver may be built in or a module.
 manual_add_modules sha256_generic || true
+manual_add_modules brd
+copy_exec /bin/dd /sbin/ck-dd
+copy_exec /usr/bin/timeout /sbin/ck-timeout
