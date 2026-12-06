@@ -191,6 +191,23 @@ fn deleting_the_file_does_not_let_the_unsigned_legacy_copy_take_over() {
 }
 
 #[test]
+fn a_deleted_settings_file_keeps_the_last_verified_settings_and_is_reported_missing() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, SETTINGS);
+    stick.boot().expect("the first boot");
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete the settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete the signature");
+
+    // The boot-time steps still run from what was verified, and the Hub is told the file was not there.
+    let booted = stick.boot().expect("the stick keeps its settings");
+    assert_eq!(booted.trust, Trust::Missing);
+    assert_eq!(booted.loaded.raw, SETTINGS.as_bytes());
+    assert!(stick.allowlist().contains("example.org"));
+    assert_eq!(stick.marker(), "missing\n");
+}
+
+#[test]
 fn an_image_without_keys_takes_unsigned_settings_as_before() {
     let stick = Stick::new(&[]);
     stick.put(SETTINGS);
@@ -589,4 +606,24 @@ fn a_replacing_list_that_cannot_be_written_leaves_no_longer_one_behind() {
     fs::write(&live, ".sent.example.org").expect("a generated list");
     assert!(apply_saved_replacement(&stick.root).is_err());
     assert!(!live.exists() && !copy.exists());
+}
+
+#[test]
+fn a_deleted_settings_file_and_a_damaged_applied_copy_leave_nothing_to_boot_from() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, SETTINGS);
+    stick.boot().expect("the first boot");
+    fs::remove_file(stick.path("ck-config/config.json")).expect("delete the settings");
+    fs::remove_file(stick.path("ck-config/config.json.sig")).expect("delete the signature");
+    fs::write(stick.path("etc/ck/config.json"), "not settings").expect("damage the applied copy");
+
+    assert!(matches!(
+        load_for_boot(&stick.root),
+        Err(Error::SettingsMissing(_))
+    ));
+    // The caller then records "missing", so the marker cannot keep saying "verified".
+    assert_eq!(stick.marker(), "verified\n");
+    ck_agent_config::mark_missing_if_recorded(&stick.root).expect("mark");
+    assert_eq!(stick.marker(), "missing\n");
 }
