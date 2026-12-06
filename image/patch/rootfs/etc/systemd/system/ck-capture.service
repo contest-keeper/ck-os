@@ -25,6 +25,24 @@ StateDirectory=ck/queue ck/netlog
 StateDirectoryMode=0700
 PrivateTmp=yes
 RestrictAddressFamilies=AF_INET AF_UNIX
+# It only talks to Squid on this machine, so nothing else may be reachable even if it is taken over.
+IPAddressDeny=any
+IPAddressAllow=localhost
+# The same hardening block as ck-uplink, ck-config and ck-recording-upload (tests/test_unit_hardening.py keeps
+# them equal). It reads untrusted web traffic, so a bug in it must not reach the kernel or other processes.
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ProtectHostname=yes
+ProtectKernelTunables=yes
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

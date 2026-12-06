@@ -130,7 +130,7 @@ COMMANDS
 payload_file_mode() {
   local image_path=$1
   case "$image_path" in
-    /grub/grub.cfg | /grub/custom.cfg)
+    /grub/grub.cfg | /grub/custom.cfg | /boot/grub/grub.cfg | /boot/grub/custom.cfg)
       printf '0100600\n'
       ;;
     /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-welcome | /usr/local/bin/ck-identity | /usr/local/bin/ck-recording-indicator | /usr/local/bin/ck-screenshot | /usr/local/sbin/ck-squid-ca)
