@@ -154,7 +154,9 @@ while true; do
   [ "$stopping" = 1 ] && exit 0
   wait_for_desktop
 
-  free=$(df -Pm "$OUT" | awk 'NR==2{print $4}')
+  # Free space including the root reserve: this runs as root, so a contestant who fills the share of ordinary users
+  # does not stop the recording (df's "available" column would count only that share).
+  free=$(stat -f -c '%f %S' "$OUT" | awk '{print int($1 * $2 / 1048576)}')
   if [ "${free:-0}" -lt "$MIN_FREE_MB" ]; then
     echo "screen-record: only ${free}MB free, not recording" >&2
     set_state lowdisk

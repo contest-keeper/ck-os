@@ -675,6 +675,14 @@ for pam_service in lightdm lightdm-autologin; do
   }
   sed -i '/^#%PAM-1\.0/a auth requisite pam_exec.so quiet /usr/local/sbin/ck-screen pam' "$pam_file"
 done
+# The contestant has no use for su, and su is where an unlimited, parallel guessing of the admin password would
+# happen. Only members of sudo (the admin account) and root may use it; everyone else is refused before a prompt.
+# A stack without the stock commented line is a different base image: stop and look, do not guess.
+grep -Eq '^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so' "$MNT/etc/pam.d/su" || {
+  echo "ERROR: /etc/pam.d/su has no commented pam_wheel line to enable" >&2
+  exit 1
+}
+sed -i -E 's/^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so.*/auth required pam_wheel.so use_uid group=sudo/' "$MNT/etc/pam.d/su"
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
   /home/admin/Desktop/ck-unlock-screen.desktop
 if [[ $PROFILE == debian-light ]]; then add_light_unlock_icon "$MNT"; fi
