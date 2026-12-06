@@ -3,8 +3,14 @@ name: Keeper OS image
 on:
   push:
     branches: [develop]
-    # Every deploy of develop publishes new images; a change to docs alone does not need one.
-    paths-ignore: ['docs/**', '**/*.md']
+    # Every build of develop publishes new images, and each upload is billed. Docs and workflow changes cannot
+    # change an image, so they do not build one; this workflow itself still does.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!.github/**'
+      - '.github/workflows/keeper-image.yml'
   workflow_call:
     inputs:
       tag:
