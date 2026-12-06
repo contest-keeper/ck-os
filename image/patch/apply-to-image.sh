@@ -66,6 +66,10 @@ fi
 # 3. Plan the changes. The image is not written during these steps.
 if [[ -n "$boot_filesystem" ]]; then
   prepare_cloud_payload "$patch_directory" "$payload_directory"
+  # This payload replaces policies.json, so the saved copy from before the patch must go: ck-config would rebuild the
+  # policies from it and drop the new ones. Without a cloud payload policies.json stays, and so does its copy.
+  printf 'rm /usr/lib/firefox/distribution/policies.json.ck-image
+' >>"$commands_file"
   boot_payload="$work_directory/bootfs"
   boot_commands="$work_directory/boot-commands"
   prepare_cloud_grub "$boot_filesystem" "$payload_directory" "$boot_payload"
