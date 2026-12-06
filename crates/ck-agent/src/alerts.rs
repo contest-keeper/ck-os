@@ -224,4 +224,23 @@ mod tests {
         // The same host is reported again in a later window.
         assert!(limiter.allow("junk0.example", start + WINDOW * 2));
     }
+
+    #[test]
+    fn alerts_leave_the_window_one_by_one() {
+        let mut limiter = Limiter::new();
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        for n in 0..MOST {
+            assert!(limiter.allow(
+                &format!("h{n}.example"),
+                start + minute * u32::try_from(n).expect("small")
+            ));
+        }
+        // 20 alerts are in the last hour. One second before the first one is an hour old, nothing new is let through.
+        assert!(!limiter.allow("new.example", start + WINDOW - Duration::from_secs(1)));
+        // At the hour the first one leaves and its host may be reported again.
+        assert!(limiter.allow("h0.example", start + WINDOW));
+        // The pause is over, but 20 alerts are still in the window, so another new host waits.
+        assert!(!limiter.allow("other.example", start + WINDOW + PAUSE));
+    }
 }

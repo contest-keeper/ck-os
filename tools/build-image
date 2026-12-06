@@ -682,7 +682,7 @@ grep -Eq '^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so' "$MNT
   echo "ERROR: /etc/pam.d/su has no commented pam_wheel line to enable" >&2
   exit 1
 }
-sed -i -E 's/^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so.*/auth required pam_wheel.so use_uid group=sudo/' "$MNT/etc/pam.d/su"
+sed -i -E 's/^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so.*/auth requisite pam_wheel.so use_uid group=sudo/' "$MNT/etc/pam.d/su"
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
   /home/admin/Desktop/ck-unlock-screen.desktop
 if [[ $PROFILE == debian-light ]]; then add_light_unlock_icon "$MNT"; fi
