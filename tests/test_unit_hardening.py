@@ -17,11 +17,16 @@ OPTIONAL = {"ProtectHostname": "yes", "ProtectKernelTunables": "yes", "NoNewPriv
 
 
 def settings(name):
+    """The assignments of the [Service] section, by directive name; systemd ignores spaces around '='."""
     found = {}
+    section = ""
     for line in (UNITS / f"{name}.service").read_text(encoding="utf-8").splitlines():
-        if "=" in line and not line.startswith(("#", "[")):
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line
+        elif section == "[Service]" and "=" in line and not line.startswith("#"):
             key, _, value = line.partition("=")
-            found.setdefault(key, []).append(value)
+            found.setdefault(key.strip(), []).append(value.strip())
     return found
 
 
