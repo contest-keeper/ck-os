@@ -200,4 +200,54 @@ fn overlay_and_dm_verity_roots_still_find_their_boot_usb_device() {
     )
     .expect("mountinfo");
     assert_eq!(boot_usb_devices(&dm_root), ["1-4"]);
+
+    // When `/media/ck-ro` already identifies the boot stick, a second USB disk mounted at `/boot/efi`
+    // by label is NOT exempted.
+    fs::create_dir_all(dm_dir.path().join("sys/dev/block")).expect("block");
+    symlink(
+        "../../devices/pci0000:00/0000:00:14.0/usb1/1-9/1-9:1.0/host7/target7:0:0/7:0:0:0/block/sdb/sdb1",
+        dm_dir.path().join("sys/dev/block/8:17"),
+    )
+    .expect("rogue efi link");
+    fs::write(
+        dm_dir.path().join("proc/self/mountinfo"),
+        "26 1 0:25 / / rw - overlay overlay rw\n\
+         27 26 253:0 / /media/ck-ro ro - ext4 /dev/mapper/ckroot ro\n\
+         32 26 8:17 / /boot/efi rw - vfat /dev/sdb1 rw\n",
+    )
+    .expect("mountinfo");
+    assert_eq!(boot_usb_devices(&dm_root), ["1-4"]);
+}
+
+#[test]
+fn hostile_mountinfo_and_sysfs_links_never_panic_or_return_invalid_names() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = Root::new(dir.path());
+    fs::create_dir_all(dir.path().join("proc/self")).expect("proc");
+    fs::create_dir_all(dir.path().join("sys/dev/block/253:0/slaves")).expect("slaves");
+    fs::create_dir_all(dir.path().join("sys/class/block")).expect("class");
+
+    // Truncated lines alongside a virtual `/` and `/state`.
+    fs::write(
+        dir.path().join("proc/self/mountinfo"),
+        "\n26\n26 1 253:0\n26 1 0:25 / /\n27 26 253:0 / /state rw - ext4 /dev/mapper/s rw\n",
+    )
+    .expect("mountinfo");
+    // Malformed USB port names via `slaves/` and `/sys/class/block/`, plus a missing link target.
+    symlink(
+        "../../devices/usb1/1-2\"bad/block/sda",
+        dir.path().join("sys/dev/block/253:0/slaves/bad1"),
+    )
+    .expect("bad1");
+    symlink(
+        "../../devices/usb1/1-abc/block/sdb",
+        dir.path().join("sys/class/block/bad2"),
+    )
+    .expect("bad2");
+    fs::write(
+        dir.path().join("sys/dev/block/253:0/slaves/bad2"),
+        "not-a-symlink",
+    )
+    .expect("regular file");
+    assert_eq!(boot_usb_devices(&root), Vec::<String>::new());
 }

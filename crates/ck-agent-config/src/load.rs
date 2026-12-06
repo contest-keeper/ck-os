@@ -29,6 +29,8 @@ pub struct Loaded {
     /// Whether the settings were checked against the Hub's signature. An image that carries no key
     /// takes its settings as they are.
     pub verified: bool,
+    /// Detached Hub signature when verified, persisted with the applied copy across reboots.
+    pub(crate) signature: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Loaded {
@@ -100,10 +102,13 @@ fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
         });
     }
     // Before anything is read out of the file: a refused file reaches nothing.
-    if let Keys::Trusted(list) = keys {
-        trust::verify(root, &raw, list)?;
-        trust::same_stick(root, &raw)?;
-    }
+    let signature = if let Keys::Trusted(list) = keys {
+        let sig = trust::verify(root, &raw, list)?;
+        trust::same_stick(root, &raw, list)?;
+        Some(sig)
+    } else {
+        None
+    };
     let config = crate::enrolment::resolve(root, &raw, true)?.0;
     let problems = blocking_problems(&config);
     if !problems.is_empty() {
@@ -114,6 +119,7 @@ fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
         config,
         raw,
         sha256,
-        verified: matches!(keys, Keys::Trusted(_)),
+        verified: signature.is_some(),
+        signature,
     })
 }
