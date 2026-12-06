@@ -237,7 +237,10 @@ mod tests {
             ));
         }
         // 20 alerts are in the last hour. One second before the first one is an hour old, nothing new is let through.
-        assert!(!limiter.allow("new.example", start + WINDOW.saturating_sub(Duration::from_secs(1))));
+        assert!(!limiter.allow(
+            "new.example",
+            start + WINDOW.saturating_sub(Duration::from_secs(1))
+        ));
         // At the hour the first one leaves and its host may be reported again.
         assert!(limiter.allow("h0.example", start + WINDOW));
         // The pause is over, but 20 alerts are still in the window, so another new host waits.
