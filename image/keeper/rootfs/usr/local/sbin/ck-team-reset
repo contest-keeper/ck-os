@@ -70,7 +70,9 @@ if pgrep -u "$user" >/dev/null; then
   exit 1
 fi
 
-userdel --remove "$user" 2>/dev/null || true
+# A failed userdel is not fatal (the files are removed below), but it is said: the journal shows why a reset left an
+# account behind.
+userdel --remove "$user" 2>/dev/null || echo "ck-team-reset: userdel $user ended with status $?" >&2
 rm -rf "$root/home/${user:?}"
 find "$root/tmp" "$root/var/tmp" -xdev -user "$uid" -delete 2>/dev/null || true
 # What userdel leaves behind for the next team to find (threat doc row 14: nothing persists): shared memory and
