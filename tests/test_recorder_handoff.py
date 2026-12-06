@@ -106,14 +106,25 @@ class RecorderHandoffTests(unittest.TestCase):
         self.assertEqual(closed.read_bytes(), b"recording")
         self.assertFalse(active.exists())
 
-    def test_a_failed_video_is_not_queued(self):
+    def test_a_failed_video_with_footage_is_queued_as_partial_and_an_empty_one_is_not(self):
         args = self.start("standard", upload=True, status=1)
         active = Path(args[-1])
         self.assertTrue(active.exists())
         (self.work / "finished").touch()
         self.wait_for(lambda: not active.exists())
-        self.assertEqual(list(self.pending.glob("*.mkv")), [])
+        self.wait_for(lambda: any(self.pending.glob("screen-partial-*.mkv")))
+        [kept] = self.pending.glob("*.mkv")
+        self.assertEqual(kept.read_bytes(), b"recording")
         self.assertEqual((self.work / "state").read_text().strip(), "failed")
+
+    def test_a_failed_video_without_footage_is_not_queued(self):
+        args = self.start("standard", upload=True, status=1)
+        active = Path(args[-1])
+        active.write_bytes(b"")
+        (self.work / "finished").touch()
+        self.wait_for(lambda: (self.work / "state").read_text().strip() == "failed")
+        self.wait_for(lambda: not active.exists())
+        self.assertEqual(list(self.pending.glob("*.mkv")), [])
 
     def test_a_stop_during_capture_publishes_the_partial_segment(self):
         args = self.start("low", upload=True)

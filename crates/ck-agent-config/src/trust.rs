@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{ErrorKind, Read};
 
 use ck_crypto::{CONFIG_SIGNATURE_FILE, ConfigVerifyingKey, parse_verifying_keys, verify_config};
-use ck_protocol::{CONFIG_MOUNT_POINT, CONFIG_PUBLIC_KEYS_PATH};
+use ck_protocol::{CONFIG_MOUNT_POINT, CONFIG_PUBLIC_KEYS_PATH, LocalDateTime};
 use serde::Deserialize;
 
 use crate::apply::write;
@@ -132,11 +132,27 @@ pub(crate) fn verify(root: &Root, raw: &[u8], keys: &[ConfigVerifyingKey]) -> Re
 #[derive(Deserialize)]
 struct Head {
     stick_id: String,
+    /// Text, so a file that is damaged here still gets the stick check; the protocol's own parser reads it below.
+    #[serde(default)]
+    created_at: String,
+}
+
+/// Whether `new` is an earlier time than `old`. The protocol's parser reads the forms the Hub may write (a space
+/// for the `T`, spaces around it, no seconds). A time that cannot be read, or none (an older Hub), is not compared:
+/// the settings themselves are refused later if it is damaged.
+fn is_older(new: &str, old: &str) -> bool {
+    match (new.parse::<LocalDateTime>(), old.parse::<LocalDateTime>()) {
+        // To the minute: some files carry seconds and some do not, and a file saved again within the minute is not older.
+        (Ok(new), Ok(old)) => new.to_string()[..16] < old.to_string()[..16],
+        _ => false,
+    }
 }
 
 /// Refuses a settings file made for another stick than the one already set up here. A valid file of
 /// another stick (a practice stick's, say) would otherwise pass the signature. A stick that has no
 /// applied settings yet takes any signed file, and writing a stick again starts from a fresh system.
+/// An older signed file of the same stick is refused too: a contestant could otherwise put back an earlier
+/// (valid, signed) file with fewer restrictions or other sites.
 pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
     let Ok(new) = serde_json::from_slice::<Head>(raw) else {
         return Ok(());
@@ -148,6 +164,10 @@ pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
         Ok(old) if old.stick_id != new.stick_id => {
             Err(rejected(raw, "the settings are signed for another stick"))
         }
+        Ok(old) if is_older(&new.created_at, &old.created_at) => Err(rejected(
+            raw,
+            "the settings are older than the ones applied",
+        )),
         _ => Ok(()),
     }
 }
@@ -233,5 +253,41 @@ mod tests {
             Err(Error::KeysMissing(_))
         ));
         assert!(matches!(load_keys_with(&root, false), Ok(Keys::Unchecked)));
+    }
+
+    #[test]
+    fn times_are_compared_as_times_whatever_form_the_hub_wrote() {
+        let applied = "2026-11-12T09:00";
+        for older in [
+            "2026-11-12T08:59",
+            "2026-11-12 08:59:59",
+            " 2026-11-12T08:59 ",
+            "2026-11-11T23:59",
+        ] {
+            assert!(is_older(older, applied), "{older}");
+        }
+        for taken in [
+            "2026-11-12T09:00",
+            "2026-11-12 09:00:00",
+            " 2026-11-12 09:00 ",
+            "2026-11-12T09:01",
+            "2026-11-12T09:00:00",
+            "2026-11-13T00:00",
+            "",
+            "yesterday",
+            "2026-13-40T99:99",
+        ] {
+            assert!(!is_older(taken, applied), "{taken}");
+        }
+        assert!(
+            !is_older("2026-11-12T09:00", "2026-11-12T09:00:30"),
+            "same minute"
+        );
+        assert!(is_older("2026-11-12T08:59:59", "2026-11-12T09:00:30"));
+        assert!(!is_older("2026-11-12T08:00", ""), "no applied time");
+        assert!(
+            !is_older("2026-11-12T08:00", "garbage"),
+            "damaged applied time"
+        );
     }
 }
