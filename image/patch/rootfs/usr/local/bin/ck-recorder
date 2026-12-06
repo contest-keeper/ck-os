@@ -190,7 +190,13 @@ while true; do
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || true
     else
       encoder_failed
-      rm -f -- "$partial"
+      # Whatever the encoder wrote before it failed is still footage of the screen (Matroska reads without its
+      # end): publish it, so a crash that a contestant can cause does not delete the recording of the moment.
+      if [ -s "$partial" ]; then
+        mv -T -- "$partial" "$video_out/screen-partial-$stamp.mkv" || rm -f -- "$partial"
+      else
+        rm -f -- "$partial"
+      fi
       sleep 5
     fi
   fi

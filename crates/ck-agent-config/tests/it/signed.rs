@@ -237,6 +237,25 @@ fn a_signed_file_of_another_stick_is_refused_once_the_stick_is_set_up() {
 }
 
 #[test]
+fn an_older_signed_file_of_this_stick_is_refused() {
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    let newer = SETTINGS.replace("2026-11-10T15:22", "2026-11-12T09:00");
+    stick.put_signed(&key, &newer);
+    stick.boot().expect("the first boot");
+
+    // A validly signed file the organiser replaced earlier: putting it back must not undo the newer settings.
+    stick.put_signed(&key, SETTINGS);
+    let booted = stick.boot().expect("the stick keeps the newer settings");
+    assert!(matches!(booted.trust, Trust::Rejected(_)));
+    assert_eq!(booted.loaded.raw, newer.as_bytes());
+
+    // The same time (a file saved again) and a later one are taken.
+    stick.put_signed(&key, &newer.replace("example.org", "again.example.net"));
+    assert_eq!(stick.boot().expect("same time").trust, Trust::Verified);
+}
+
+#[test]
 fn a_damaged_key_list_trusts_nothing() {
     let key = ConfigSigningKey::generate();
     let stick = Stick::new(&[&key]);

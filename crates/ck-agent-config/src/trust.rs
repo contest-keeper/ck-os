@@ -132,11 +132,23 @@ pub(crate) fn verify(root: &Root, raw: &[u8], keys: &[ConfigVerifyingKey]) -> Re
 #[derive(Deserialize)]
 struct Head {
     stick_id: String,
+    /// "2026-11-10T15:22:05": the same fixed shape everywhere, so the text compares like the time.
+    #[serde(default)]
+    created_at: String,
+}
+
+/// Whether `new` is an earlier time than `old`, to the minute (some files carry no seconds). A missing time
+/// (an older Hub) is not compared.
+fn is_older(new: &str, old: &str) -> bool {
+    let minute = |time: &str| time.chars().take(16).collect::<String>();
+    !new.is_empty() && minute(new) < minute(old)
 }
 
 /// Refuses a settings file made for another stick than the one already set up here. A valid file of
 /// another stick (a practice stick's, say) would otherwise pass the signature. A stick that has no
 /// applied settings yet takes any signed file, and writing a stick again starts from a fresh system.
+/// An older signed file of the same stick is refused too: a contestant could otherwise put back an earlier
+/// (valid, signed) file with fewer restrictions or other sites.
 pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
     let Ok(new) = serde_json::from_slice::<Head>(raw) else {
         return Ok(());
@@ -148,6 +160,10 @@ pub(crate) fn same_stick(root: &Root, raw: &[u8]) -> Result<(), Error> {
         Ok(old) if old.stick_id != new.stick_id => {
             Err(rejected(raw, "the settings are signed for another stick"))
         }
+        Ok(old) if is_older(&new.created_at, &old.created_at) => Err(rejected(
+            raw,
+            "the settings are older than the ones applied",
+        )),
         _ => Ok(()),
     }
 }

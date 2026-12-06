@@ -5,7 +5,7 @@
 //! browser asks for many things nobody typed. A stick of a `VJudge` contest also alerts on a `VJudge`
 //! page outside that contest.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,8 +18,11 @@ use crate::hub_commands::SystemExecutor;
 
 /// The least time between two alerts, so a page full of blocked trackers is one alert.
 const PAUSE: Duration = Duration::from_secs(30);
-/// Alerts in one boot, so a stuck loop of refusals cannot fill the Hub with pictures.
+/// Alerts in one `WINDOW`, so a stuck loop of refusals cannot fill the Hub with pictures.
 const MOST: usize = 20;
+/// The count and the memory of hosts run out after this long. A limit per boot would let a contestant use up the
+/// twenty alerts with junk hosts early and then go to a forbidden site unreported for the rest of a long contest.
+const WINDOW: Duration = Duration::from_secs(3600);
 
 /// The host of a line of Squid's log when the proxy refused the request.
 pub fn blocked_host(line: &str) -> Option<String> {
@@ -50,32 +53,38 @@ fn outside_page(line: &str, contest_id: &str, runs: &Path) -> Option<(String, St
     Some((page.to_owned(), what))
 }
 
-/// Says which refusals or pages become alerts: each once, and not too many, not too close together.
+/// Says which refusals or pages become alerts: each once per `WINDOW`, and not too many, not too close together.
 pub struct Limiter {
-    seen: HashSet<String>,
-    last: Option<Instant>,
+    seen: HashMap<String, Instant>,
+    sent: VecDeque<Instant>,
 }
 
 impl Limiter {
     pub fn new() -> Self {
         Self {
-            seen: HashSet::new(),
-            last: None,
+            seen: HashMap::new(),
+            sent: VecDeque::new(),
         }
     }
 
     pub fn allow(&mut self, host: &str, now: Instant) -> bool {
-        if self.seen.contains(host) || self.seen.len() >= MOST {
+        let expired = |at: Instant| now.saturating_duration_since(at) >= WINDOW;
+        self.seen.retain(|_, at| !expired(*at));
+        while self.sent.front().is_some_and(|at| expired(*at)) {
+            self.sent.pop_front();
+        }
+        if self.seen.contains_key(host) || self.sent.len() >= MOST {
             return false;
         }
         if self
-            .last
-            .is_some_and(|last| now.saturating_duration_since(last) < PAUSE)
+            .sent
+            .back()
+            .is_some_and(|last| now.saturating_duration_since(*last) < PAUSE)
         {
             return false;
         }
-        self.seen.insert(host.to_owned());
-        self.last = Some(now);
+        self.seen.insert(host.to_owned(), now);
+        self.sent.push_back(now);
         true
     }
 }
@@ -198,5 +207,21 @@ mod tests {
             );
         }
         assert!(!limiter.allow("new.example", start + PAUSE * 100));
+    }
+
+    #[test]
+    fn the_limits_start_again_after_the_window() {
+        let mut limiter = Limiter::new();
+        let start = Instant::now();
+        for n in 0..MOST {
+            let step = PAUSE * u32::try_from(n).expect("small");
+            assert!(limiter.allow(&format!("junk{n}.example"), start + step));
+        }
+        // A contestant used up the alerts with junk hosts: a forbidden site is silent now, but only for the window.
+        let later = start + PAUSE * 25;
+        assert!(!limiter.allow("forbidden.example", later));
+        assert!(limiter.allow("forbidden.example", start + WINDOW + PAUSE * 25));
+        // The same host is reported again in a later window.
+        assert!(limiter.allow("junk0.example", start + WINDOW * 2));
     }
 }
