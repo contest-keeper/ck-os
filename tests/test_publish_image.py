@@ -188,6 +188,17 @@ class ImagePublishTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module["refuse_test_build"](info, "1.2.3-debian")
 
+    def test_only_the_newest_dev_image_of_each_family_stays(self):
+        module = runpy.run_path(str(PUBLISH))
+        images = [
+            {"id": "keeper-os-1.2.0-dev.1", "family": "ubuntu"},
+            {"id": "keeper-os-1.2.0-dev.1-debian", "family": "debian"},
+            {"id": "keeper-os-1.2.0-dev.2", "family": "ubuntu"},
+        ]
+        kept, removed = module["prune"](images, keep=module["KEEP_PER_FAMILY_DEV"])
+        self.assertEqual([image["id"] for image in kept], ["keeper-os-1.2.0-dev.1-debian", "keeper-os-1.2.0-dev.2"])
+        self.assertEqual([image["id"] for image in removed], ["keeper-os-1.2.0-dev.1"])
+
     def test_an_image_without_the_agents_licence_notices_is_refused(self):
         (self.files / "keeper-os-1.2.3.THIRD-PARTY-LICENSES.txt").unlink()
         run = self.run_publish("--account", "cktest")
