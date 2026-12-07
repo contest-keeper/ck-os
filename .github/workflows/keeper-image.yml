@@ -19,6 +19,12 @@ on:
         required: true
         type: string
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Image profile to build and publish (the index keeps the other families as they are)
+        type: choice
+        default: all
+        options: [all, ubuntu, debian, debian-light, mint]
 
 permissions:
   contents: read
@@ -83,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [ubuntu, debian, debian-light, mint]
+        profile: ${{ fromJSON(inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["ubuntu", "debian", "debian-light", "mint"]') }}
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
