@@ -3,8 +3,9 @@ name: Keeper OS image
 on:
   push:
     branches: [develop]
-    # Every build of develop publishes new images, and each upload is billed. Docs and workflow changes cannot
-    # change an image, so they do not build one; this workflow itself still does.
+    # A develop push only builds and boots the images. Uploads are billed per block, so the develop Hub gets new
+    # images only from a manual run (workflow_dispatch). Docs and workflow changes cannot change an image, so they
+    # do not build one; this workflow itself still does.
     paths:
       - '**'
       - '!docs/**'
@@ -88,6 +89,8 @@ jobs:
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
+      # A release, or a manual run of develop. 'true' or 'false'.
+      PUBLISH: ${{ vars.CK_IMAGE_PUBLISH_ENABLED == 'true' && (inputs.tag != '' || github.event_name == 'workflow_dispatch') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -128,7 +131,7 @@ jobs:
         # When the image is built again below, this smoke build is thrown away, so it is not compressed
         # (compressing takes about 12 of its 19 minutes). Without the second build it is the one verified.
         env:
-          SMOKE_COMPRESS: ${{ (vars.CK_IMAGE_PUBLISH_ENABLED == 'true' || inputs.tag != '') && '--no-compress' || '' }}
+          SMOKE_COMPRESS: ${{ (env.PUBLISH == 'true' || inputs.tag != '') && '--no-compress' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/keeper-image"
           # shellcheck disable=SC2086 # SMOKE_COMPRESS is empty or one flag
@@ -141,7 +144,7 @@ jobs:
       # The smoke build above carries a CI test key, so it can never be published. A build that is
       # published (or released) is built again with the Hub's public keys and fails without them.
       - name: Build again with the keys that sign stick settings
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true' || inputs.tag != ''
+        if: env.PUBLISH == 'true' || inputs.tag != ''
         env:
           CK_CONFIG_PUBLIC_KEYS: ${{ vars.CK_CONFIG_PUBLIC_KEYS }}
           PUBLISH_ENABLED: ${{ vars.CK_IMAGE_PUBLISH_ENABLED }}
@@ -183,14 +186,14 @@ jobs:
           python3 tools/publish-image "$RUNNER_TEMP/keeper-image" "$KEEPER_IMAGE_VERSION" \
             > "$RUNNER_TEMP/keeper-image/images.json"
       - name: Sign in to the private downloads account
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true'
+        if: env.PUBLISH == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
         with:
           client-id: ${{ vars.CK_IMAGE_PUBLISH_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
       - name: Publish image and Hub manifest
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true'
+        if: env.PUBLISH == 'true'
         env:
           DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
         run: |
