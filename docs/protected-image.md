@@ -81,9 +81,9 @@ Boot off boots the stick but removes the protection.
   signed image, the kernel reports Secure Boot enabled.
 - `refused`: the same without the certificate; must not reach the login prompt.
 - `tamper`: a copy with the first block of the root overwritten; must not reach the login prompt and must show the failure.
-- `toram` and `tamper-toram` (`debian-toram`, 10 GiB guest): verity runs on `/dev/ram0` and `/dev/ram1`; a tampered root
+- `toram` and `tamper-toram` (`debian-toram`, 12 GiB guest): verity runs on `/dev/ram0` and `/dev/ram1`; a tampered root
   copied into memory is refused. `verity` on the same image (3 GiB guest) boots from the stick.
-- `perf` on `debian-verity` and `debian-toram`, both with 10 GiB, to compare boot and program start times.
+- `perf` on `debian-verity` and `debian-toram`, both with 12 GiB, to compare boot and program start times.
 
 Not tested here: shim with the MOK list (the test uses the firmware's db), a real laptop, a UEFI firmware that is not OVMF,
 the Microsoft-signed shim's behaviour on the 2011 and 2023 certificates, and the signing key held in a CI secret (the

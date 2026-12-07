@@ -13,7 +13,7 @@
 #     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
-#   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 10 GiB of memory (CK_SMOKE_MEM), so the
+#   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 12 GiB of memory (CK_SMOKE_MEM), so the
 #     initramfs copies the root into RAM disks. toram also checks that verity runs on /dev/ram0 and /dev/ram1; tamper-toram
 #     that the tampered copy in memory is refused. verity mode on such an image (3 GiB) checks that it boots from the stick.
 #   MODE checks: boots UEFI, logs in as root on the serial console and checks the Keeper parts from inside
@@ -22,7 +22,7 @@
 #   MODE perf: boots UEFI with the disk slowed to about a USB 3 stick (CK_PERF_DRIVE overrides the QEMU limits), logs in
 #   as root and prints boot times, memory, processes and program start times (tools/perf-guest.sh). Fails only when
 #   the numbers cannot be taken. Needs --debug-login. Linux only.
-#   CK_SMOKE_MEM sets the guest memory in MiB (default 3072, toram modes 10240), to compare perf with and without --toram.
+#   CK_SMOKE_MEM sets the guest memory in MiB (default 3072, toram modes 12288), to compare perf with and without --toram.
 # Needs qemu-system-x86_64 and OVMF (package ovmf). Acceleration: KVM when /dev/kvm is writable (Linux, CI),
 # WHPX on Windows (Git Bash with a Windows QEMU), else slow software emulation. Override with QEMU_ACCEL.
 # Secure Boot mode also checks that the kernel reports "Secure boot enabled", so a boot that quietly
@@ -40,12 +40,12 @@ case $mode in
   toram)
     mode=verity
     toram=1
-    mem=${CK_SMOKE_MEM:-10240}
+    mem=${CK_SMOKE_MEM:-12288}
     ;;
   tamper-toram)
     mode=tamper
     toram=1
-    mem=${CK_SMOKE_MEM:-10240}
+    mem=${CK_SMOKE_MEM:-12288}
     ;;
 esac
 

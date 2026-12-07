@@ -121,7 +121,7 @@ jobs:
             modes: verity tamper
             # The same memory as debian-toram's timing run, so the two can be compared.
             perf: true
-            perf_mem: 10240
+            perf_mem: 12288
           # The root copied into memory at boot. verity (3 GiB) checks the fallback to the stick.
           - name: debian-toram
             profile: debian
@@ -129,7 +129,7 @@ jobs:
             build: --toram
             modes: toram tamper-toram verity
             perf: true
-            perf_mem: 10240
+            perf_mem: 12288
           - name: debian-signed
             profile: debian
             checks: false
@@ -210,7 +210,7 @@ jobs:
             sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "${boot_modes[0]}" "$timeout"
             exit $?
           fi
-          # A toram guest takes 10 GiB of the runner's 16, so those boots run one after another.
+          # A toram guest takes 12 GiB of the runner's 16, so those boots run one after another.
           if [[ $MODES == *toram* ]]; then
             failed=0
             for mode in "${boot_modes[@]}"; do
