@@ -1,0 +1,53 @@
+name: Production
+
+# Every promotion of develop into main publishes the Keeper OS images of the release it holds, like ck-hub and
+# ck-website deploy theirs. The image jobs run in the GitHub environment "production": its required reviewer
+# approves each publish, and the environment must allow the main branch.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Never cancel a publish half way.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the release to publish
+        id: tag
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          version=$(cat version.txt)
+          # A release is published once: a push that brings no new version has nothing to publish.
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null && [[ "$(git show "$BEFORE:version.txt")" == "$version" ]]; then
+            echo "v$version was published by an earlier push to main"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "v$version" HEAD; then
+            echo "::error::main is at version $version, but no tag v$version is in its history"
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  keeper-image:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/keeper-image.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}

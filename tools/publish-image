@@ -152,8 +152,11 @@ def publish(account, entry, files):
         ):
             raise ValueError("the stored image index does not contain image entries")
         matches = [image for image in images if image["id"] == entry["id"]]
+        # The index is written only after every file of an image, so a listed image is complete and live. A
+        # rebuild of it (a promotion of a release that was published before) must never replace it.
         if matches and matches != [entry]:
-            raise ValueError(f"image ID {entry['id']} is already listed with different details")
+            print(f"{entry['id']} is already published; leaving it as it is", file=sys.stderr)
+            return
         removed = []
         if not matches:
             images.append(entry)

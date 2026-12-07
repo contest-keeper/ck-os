@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   build-agent:
-    if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -72,8 +72,8 @@ jobs:
   image:
     needs: build-agent
     name: image (${{ matrix.profile }})
-    # A release calls this from the develop push that merged the release PR, with the tag set.
-    if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Production calls this from a push to main that brings a new release, with the tag set.
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # Only this job signs in to Azure (azure/login, OIDC); the agent build above has no use for an identity token.
