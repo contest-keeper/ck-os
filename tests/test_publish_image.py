@@ -220,6 +220,18 @@ class ImagePublishTests(unittest.TestCase):
         }}}))
         return old_data
 
+    def test_a_rebuild_of_a_published_release_leaves_it_as_it_is(self):
+        old_data = json.dumps({"images": [{"id": "keeper-os-1.2.3", "sha256": "an earlier build"}]}).encode().hex()
+        self.state.write_text(json.dumps({"calls": [], "blobs": {INDEX: {
+            "data": old_data, "properties": {"etag": "previous-etag"},
+        }}}))
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("already published", run.stderr)
+        state = self.storage()
+        self.assertEqual([c for c in state["calls"] if c[0] in ("upload", "delete")], [])
+        self.assertEqual(state["blobs"][INDEX]["data"], old_data)
+
     def test_a_stale_manifest_writer_cannot_replace_the_existing_index(self):
         old_data = self.stored_index()
         run = self.run_publish("--account", "cktest", CK_TEST_CHANGE_ETAG=INDEX, CK_TEST_CHANGE_ETAG_EVERY="1")
