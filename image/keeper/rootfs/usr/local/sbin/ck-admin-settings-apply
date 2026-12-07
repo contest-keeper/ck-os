@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""Keeper OS: the one privileged step of the admin's Settings window (ck-admin-settings).
+
+Runs as root through pkexec; polkit rule 56-ck-admin-settings.rules lets only the group admin start it. The window
+is not trusted: everything below is checked here again. Usage:
+  ck-admin-settings-apply wifi SSID open|wpa-psk|sae   (the password, if any, is one line on standard input)
+  ck-admin-settings-apply bluetooth block|unblock
+  ck-admin-settings-apply reset
+The choices last across reboots in /var/lib/ck/overrides (root-only): block_bluetooth holds true or false, wifi is a
+marker, and the network itself is the NetworkManager connection ck-wifi-local. ck-agent reads them at boot. Reset
+deletes both files and the connection and goes back to the signed settings. A password is never an argument, never
+printed and never logged. Exit codes: 0 done, 2 refused input, 3 saved but the radio or network did not follow.
+CK_ROOT is a prefix for the tests; it is empty on the stick.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+
+ROOT = os.environ.get("CK_ROOT", "")
+if not ROOT:
+    # pkexec already clears the environment; this pins the tools to the system ones all the same.
+    os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+OVERRIDES = f"{ROOT}/var/lib/ck/overrides"
+BLUETOOTH_FILE = f"{OVERRIDES}/block_bluetooth"
+WIFI_FILE = f"{OVERRIDES}/wifi"
+KEYFILE = f"{ROOT}/etc/NetworkManager/system-connections/ck-wifi-local.nmconnection"
+SIGNED_SETTINGS = f"{ROOT}/etc/ck/config.json"
+CONNECTION = "ck-wifi-local"
+# Higher than ck-wifi (0), so the admin's network wins when both are in range.
+PRIORITY = 100
+
+
+class Refused(Exception):
+    pass
+
+
+def valid_ssid(ssid):
+    # A control character would start a new line in the keyfile; 32 bytes is the most an SSID can be.
+    try:
+        size = len(ssid.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise Refused("the network name is not valid text") from None
+    if not 1 <= size <= 32 or any(ord(c) < 32 or ord(c) == 127 for c in ssid):
+        raise Refused("the network name must be 1 to 32 bytes without control characters")
+    # NetworkManager reads digits and semicolons as a list of bytes, not as text.
+    if re.fullmatch(r"[0-9;]+", ssid):
+        raise Refused("that network name cannot be saved")
+    return ssid
+
+
+def valid_password(security, password):
+    if security == "open":
+        if password:
+            raise Refused("an open network has no password")
+        return None
+    # WPA passphrase: 8 to 63 printable ASCII characters, or exactly 64 hex digits. Anything else (a newline above
+    # all) could add a line to the keyfile.
+    if re.fullmatch(r"[ -~]{8,63}", password) or re.fullmatch(r"[0-9A-Fa-f]{64}", password):
+        return password
+    raise Refused("the password must be 8 to 63 characters (or 64 hex digits)")
+
+
+def keyfile_value(value):
+    # The keyfile reader drops a space at either end and reads a backslash as an escape.
+    doubled = value.replace("\\", "\\\\")
+    core = doubled.strip(" ")
+    if not core:
+        return "\\s" * len(doubled)
+    return "\\s" * (len(doubled) - len(doubled.lstrip(" "))) + core + "\\s" * (len(doubled) - len(doubled.rstrip(" ")))
+
+
+def keyfile(ssid, security, password):
+    lines = [
+        "[connection]", f"id={CONNECTION}", f"uuid={uuid.uuid4()}", "type=wifi", "autoconnect=true",
+        f"autoconnect-priority={PRIORITY}", "",
+        "[wifi]", "mode=infrastructure", f"ssid={keyfile_value(ssid)}", "",
+    ]
+    if security != "open":
+        lines += ["[wifi-security]", f"key-mgmt={security}", f"psk={keyfile_value(password)}", ""]
+    lines += ["[ipv4]", "method=auto", "", "[ipv6]", "method=auto", ""]
+    return "\n".join(lines)
+
+
+def write_private(path, text):
+    # Created 0600 from the first byte, then renamed over the old file, so the password is never readable by others.
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    temporary = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".new")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, path)
+
+
+def overrides_folder():
+    os.makedirs(OVERRIDES, mode=0o700, exist_ok=True)
+    os.chmod(OVERRIDES, 0o700)
+
+
+def tool(*command):
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    return done.returncode == 0
+
+
+def remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def wifi(ssid, security):
+    valid_ssid(ssid)
+    if security not in ("open", "wpa-psk", "sae"):
+        raise Refused("unknown security type")
+    password = None
+    if security != "open":
+        password = sys.stdin.read(200).rstrip("\n")
+    password = valid_password(security, password or "")
+    overrides_folder()
+    write_private(KEYFILE, keyfile(ssid, security, password))
+    write_private(WIFI_FILE, "true\n")
+    tool("nmcli", "connection", "reload")
+    # Connecting can fail (wrong password, out of range); the network stays saved and is tried again at every boot.
+    return 0 if tool("nmcli", "connection", "up", CONNECTION) else 3
+
+
+def bluetooth(action):
+    if action not in ("block", "unblock"):
+        raise Refused("unknown Bluetooth action")
+    overrides_folder()
+    write_private(BLUETOOTH_FILE, "true\n" if action == "block" else "false\n")
+    return 0 if tool("rfkill", action, "bluetooth") else 3
+
+
+def signed_blocks_bluetooth():
+    try:
+        with open(SIGNED_SETTINGS, encoding="utf-8") as file:
+            return json.load(file).get("block_bluetooth") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def reset():
+    for path in (BLUETOOTH_FILE, WIFI_FILE):
+        remove(path)
+    tool("nmcli", "connection", "delete", CONNECTION)
+    remove(KEYFILE)
+    tool("nmcli", "connection", "reload")
+    tool("nmcli", "connection", "up", "ck-wifi")
+    return 0 if tool("rfkill", "block" if signed_blocks_bluetooth() else "unblock", "bluetooth") else 3
+
+
+def main(argv):
+    if os.geteuid() != 0 and not ROOT:
+        raise Refused("this runs as root only")
+    match argv:
+        case ["wifi", ssid, security]:
+            return wifi(ssid, security)
+        case ["bluetooth", action]:
+            return bluetooth(action)
+        case ["reset"]:
+            return reset()
+    raise Refused("usage: wifi SSID open|wpa-psk|sae | bluetooth block|unblock | reset")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Refused as problem:
+        print(f"ck-admin-settings-apply: {problem}", file=sys.stderr)
+        sys.exit(2)
