@@ -1,0 +1,42 @@
+[Unit]
+Description=Keeper OS: record everything that goes over Bluetooth
+# btmon reads the kernel's Bluetooth monitor, which sees every packet between the OS and every adapter (a dongle
+# plugged in later too). One file per start, named by boot, so a restart never overwrites what was recorded;
+# ck-uplink follows the newest file of this boot and alerts the Hub. The files stay on the stick for review.
+After=local-fs.target
+
+[Service]
+ExecStart=/bin/sh -c 'exec /usr/bin/btmon -w /var/log/ck/bluetooth/%b-$(date +%%s).btsnoop'
+# btmon also prints every packet as text; the file is the record, so the journal is not filled with it.
+StandardOutput=null
+Restart=always
+RestartSec=5
+# The recording holds what the contestant typed on a Bluetooth keyboard: root-only.
+LogsDirectory=ck/bluetooth
+LogsDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+# The monitor socket needs CAP_NET_RAW and AF_BLUETOOTH; nothing else.
+CapabilityBoundingSet=CAP_NET_RAW
+RestrictAddressFamilies=AF_BLUETOOTH AF_UNIX
+IPAddressDeny=any
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+# The same hardening block as ck-uplink, ck-config, ck-recording-upload and ck-capture
+# (tests/test_unit_hardening.py keeps them equal). It decodes packets from any nearby radio.
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ProtectHostname=yes
+ProtectKernelTunables=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -9,9 +9,9 @@ repository = "https://github.com/contest-keeper/ck-os"
 rust-version = "1.99"
 
 [workspace.dependencies]
-ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", rev = "60c09e6058e8d6bbd606552d6f9a7abf1db1f00b", version = "0.1.0" }
-ck-image = { git = "https://github.com/contest-keeper/ck-protocol", rev = "60c09e6058e8d6bbd606552d6f9a7abf1db1f00b", version = "0.1.0" }
-ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", rev = "60c09e6058e8d6bbd606552d6f9a7abf1db1f00b", version = "0.1.0" }
+ck-crypto = { git = "https://github.com/contest-keeper/ck-protocol", rev = "3ff74a304ae32924078431497a705f33e62a7d09", version = "0.1.0" }
+ck-image = { git = "https://github.com/contest-keeper/ck-protocol", rev = "3ff74a304ae32924078431497a705f33e62a7d09", version = "0.1.0" }
+ck-protocol = { git = "https://github.com/contest-keeper/ck-protocol", rev = "3ff74a304ae32924078431497a705f33e62a7d09", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -42,4 +42,3 @@ debug = false
 lto = "thin"
 codegen-units = 1
 strip = true
-

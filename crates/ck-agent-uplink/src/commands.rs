@@ -32,6 +32,7 @@ static NEXT_ALERT_SHOT: AtomicU64 = AtomicU64::new(1);
 pub enum AlertKind {
     Blocked,
     Outside,
+    Bluetooth,
 }
 
 impl AlertKind {
@@ -39,6 +40,7 @@ impl AlertKind {
         match self {
             Self::Blocked => "blocked",
             Self::Outside => "outside",
+            Self::Bluetooth => "bluetooth",
         }
     }
 }

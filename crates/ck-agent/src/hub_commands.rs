@@ -143,6 +143,26 @@ pub(crate) fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Runs a program for a few seconds at most and returns what it printed. The time limit means a hung
+/// program cannot stall the heartbeats. English output (`LC_ALL=C`), so the parsers see the same words everywhere.
+pub(crate) fn capture(program: &str, arguments: &[&str]) -> Result<String, String> {
+    let output = Command::new("timeout")
+        .args(["-k", "1", "4", program])
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("The program {program} could not be run: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "The program {program} ended with {}.",
+            output.status
+        ))
+    }
+}
+
 /// Shows a notice of the agent itself, not a message an organiser wrote.
 pub fn tell_contestant(text: &str) -> Result<(), String> {
     notify("Contest Keeper", text)

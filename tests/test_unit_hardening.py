@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 UNITS = Path(__file__).resolve().parents[1] / "image/patch/rootfs/etc/systemd/system"
-CARRIERS = ["ck-uplink", "ck-config", "ck-recording-upload", "ck-capture"]
+CARRIERS = ["ck-uplink", "ck-config", "ck-recording-upload", "ck-capture", "ck-bluetooth-record"]
 # Directives every carrier must have, with the same value. Capability and address-family lists differ on purpose.
 COMMON = {
     "LockPersonality": "yes", "RestrictNamespaces": "yes", "RestrictSUIDSGID": "yes", "RestrictRealtime": "yes",
