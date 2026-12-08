@@ -414,7 +414,7 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
     --customize-hook='chroot "$1" sh -c "apt-get -y install /tmp/local-debs/*.deb && rm -rf /tmp/local-debs"')
 fi
 # NetworkManager only recommends wpasupplicant (it joins the Wi-Fi) and wireless-regdb (the 5 GHz channels),
-# and on Debian polkitd (it reads our rules in /etc/polkit-1), and no recommended package is installed, so all are
+# and on Debian polkitd (it reads our rules in /etc/polkit-1) and pkexec (Stick settings runs its helper through it), and no recommended package is installed, so all are
 # named below.
 # The fresh ext4 holds lost+found, so mmdebstrap's empty-target check is skipped.
 # Three suites: release, updates and security, all from the same snapshot time. The snapshot server sometimes
@@ -424,7 +424,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   "${JVM_HOOKS[@]}" \
@@ -451,7 +451,7 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks ck-warm-up; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-admin-settings ck-codeblocks ck-warm-up; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   if [[ -d $payload/etc/NetworkManager/dispatcher.d ]]; then chmod 0755 "$payload"/etc/NetworkManager/dispatcher.d/*; fi
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
@@ -693,6 +693,9 @@ grep -Eq '^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so' "$MNT
 sed -i -E 's/^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so.*/auth requisite pam_wheel.so use_uid group=sudo/' "$MNT/etc/pam.d/su"
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
   /home/admin/Desktop/ck-unlock-screen.desktop
+# Only the admin's desktop gets this launcher (not /etc/skel, which the contestant is made from).
+chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-admin-settings.desktop \
+  /home/admin/Desktop/ck-admin-settings.desktop
 if [[ $PROFILE == debian-light ]]; then add_light_unlock_icon "$MNT"; fi
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then

@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use ck_agent_config::{
     Error, Root, Trust, apply_basics, apply_branding, apply_files, apply_saved_replacement,
-    bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
-    write_trust,
+    block_bluetooth_wanted, bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot,
+    mark_missing_if_recorded, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -197,7 +197,7 @@ fn apply_config(root: &Root) -> ExitCode {
     }
     if root.is_real_root() {
         set_running_hostname(&loaded.config.computer_name());
-        if loaded.config.settings.block_bluetooth {
+        if block_bluetooth_wanted(root, loaded.config.settings.block_bluetooth) {
             block_bluetooth();
         } else if bluetooth_unblock_needed(root) {
             if unblock_bluetooth() {

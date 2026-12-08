@@ -1,0 +1,10 @@
+// Keeper OS: the admin's Settings window (ck-admin-settings) changes Wi-Fi and Bluetooth through one root helper.
+// Only the group admin may start it, and without a prompt: the image has no polkit agent to show one, the admin
+// has already typed the password to log in, and the helper itself accepts nothing but the three checked commands.
+// Everyone else, the contestant above all, is refused outright instead of being offered an admin password prompt.
+polkit.addRule(function (action, subject) {
+  if (action.id === "org.freedesktop.policykit.exec" &&
+      action.lookup("program") === "/usr/local/sbin/ck-admin-settings-apply") {
+    return subject.isInGroup("admin") ? polkit.Result.YES : polkit.Result.NO;
+  }
+});
