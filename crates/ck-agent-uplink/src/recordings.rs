@@ -114,7 +114,10 @@ impl Uplink {
         if let Some(days) = settings.recording.retention_days {
             prune_expired(&folder, days, SystemTime::now())?;
         }
-        make_room(&folder, || free_bytes(&folder))?;
+        // Freeing space is best effort: a file that cannot be removed must not stop the uploads that free more.
+        if let Err(error) = make_room(&folder, || free_bytes(&folder)) {
+            tracing::warn!("old confirmed recordings could not be removed: {error}");
+        }
         if self
             .enrolment_pending()
             .map_err(RecordingError::Enrolment)?
