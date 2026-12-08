@@ -61,7 +61,6 @@ pub type SharedTraffic = Arc<Mutex<BTreeMap<String, Traffic>>>;
 struct Link {
     address: Option<String>,
     sent: u64,
-    reported_sent: bool,
 }
 
 /// What is known about the open links, by adapter and connection handle.
@@ -158,8 +157,9 @@ impl Monitor {
         }
         if sent {
             link.sent += payload.len() as u64;
-            if link.sent >= SENT_LIMIT && !link.reported_sent {
-                link.reported_sent = true;
+            // Found again on every packet past the limit: the limiter decides what is sent and when, so a
+            // finding it refuses during a pause is offered again after it, not lost.
+            if link.sent >= SENT_LIMIT {
                 let what = format!("Bluetooth: sent {} KiB to {device}", link.sent / 1024);
                 return Some(Finding { device, what });
             }
@@ -169,24 +169,29 @@ impl Monitor {
         if boundary != 0b00 && boundary != 0b10 {
             return None;
         }
-        let psm = channel_request(payload)?;
-        if let Some(address) = &link.address
-            && let Some(traffic) = tracked(&mut self.traffic, address)
-        {
-            let name = match psm {
-                0x0001 => "SDP".to_owned(),
-                0x0011 | 0x0013 => "HID".to_owned(),
-                _ => channel_name(psm),
-            };
-            if !traffic.channels.contains(&name) && traffic.channels.len() < MAX_DEVICE_ITEMS {
-                traffic.channels.push(name);
+        let mut finding = None;
+        for psm in channel_requests(payload) {
+            if let Some(address) = &link.address
+                && let Some(traffic) = tracked(&mut self.traffic, address)
+            {
+                let name = match psm {
+                    0x0001 => "SDP".to_owned(),
+                    0x0011 | 0x0013 => "HID".to_owned(),
+                    _ => channel_name(psm),
+                };
+                if !traffic.channels.contains(&name) && traffic.channels.len() < MAX_DEVICE_ITEMS {
+                    traffic.channels.push(name);
+                }
+            }
+            if finding.is_none() && !HID_PSMS.contains(&psm) {
+                let what = format!("Bluetooth: {device} opened {}", channel_name(psm));
+                finding = Some(Finding {
+                    device: device.clone(),
+                    what,
+                });
             }
         }
-        if HID_PSMS.contains(&psm) {
-            return None;
-        }
-        let what = format!("Bluetooth: {device} opened {}", channel_name(psm));
-        Some(Finding { device, what })
+        finding
     }
 }
 
@@ -198,30 +203,43 @@ fn tracked<'a>(map: &'a mut BTreeMap<String, Traffic>, address: &str) -> Option<
     Some(map.entry(address.to_owned()).or_default())
 }
 
-/// The PSM of a request to open an L2CAP channel, from either side.
-fn channel_request(l2cap: &[u8]) -> Option<u16> {
-    let cid = u16_at(l2cap, 2)?;
-    let mut commands = l2cap.get(4..)?;
+/// The PSM of every request to open an L2CAP channel in a packet, from either side.
+fn channel_requests(l2cap: &[u8]) -> Vec<u16> {
+    let (Some(cid), Some(mut commands)) = (u16_at(l2cap, 2), l2cap.get(4..)) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
     match cid {
         // BR/EDR signaling: several commands may share a packet. Connection Request (0x02) and Create Channel
         // Request (0x0c) both start with the PSM.
         0x0001 => {
+            // Every request is read: a harmless one (SDP) first must not hide a channel that follows it.
             while let (Some(&code), Some(len)) = (commands.first(), u16_at(commands, 2)) {
-                let body = commands.get(4..4 + usize::from(len))?;
-                if code == 0x02 || code == 0x0c {
-                    return u16_at(body, 0);
+                let Some(body) = commands.get(4..4 + usize::from(len)) else {
+                    break;
+                };
+                if (code == 0x02 || code == 0x0c)
+                    && let Some(psm) = u16_at(body, 0)
+                {
+                    found.push(psm);
                 }
-                commands = commands.get(4 + usize::from(len)..)?;
+                let Some(rest) = commands.get(4 + usize::from(len)..) else {
+                    break;
+                };
+                commands = rest;
             }
-            None
         }
         // LE signaling: (Enhanced) Credit Based Connection Request, which a program opens on its own.
-        0x0005 => match commands.first() {
-            Some(0x14 | 0x17) => u16_at(commands, 4),
-            _ => None,
-        },
-        _ => None,
+        0x0005 => {
+            if let Some(0x14 | 0x17) = commands.first()
+                && let Some(psm) = u16_at(commands, 4)
+            {
+                found.push(psm);
+            }
+        }
+        _ => {}
     }
+    found
 }
 
 fn channel_name(psm: u16) -> String {
@@ -518,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn sending_a_file_over_a_mouse_channel_is_reported_once() {
+    fn sending_a_file_over_a_mouse_channel_is_found_until_the_limiter_takes_it() {
         let mut data = 0x0b_u16.to_le_bytes().to_vec();
         data.extend_from_slice(&[0; 1022]);
         let mut monitor = Monitor::default();
@@ -527,13 +545,39 @@ mod tests {
         for _ in 0..200 {
             findings.extend(monitor.packet(ACL_TX, 0, &data));
         }
-        assert_eq!(findings.len(), 1);
+        // The monitor offers it on every packet past the limit; the limiter keeps it to one alert an hour,
+        // and a finding it refuses during a pause is offered again afterwards.
+        assert!(findings.len() > 1);
         assert!(findings[0].what.contains("64 KiB"), "{}", findings[0].what);
         // Data a device sends to the stick (a mouse moving) is not counted.
         let mut monitor = Monitor::default();
         for _ in 0..200 {
             assert_eq!(monitor.packet(ACL_RX, 0, &data), None);
         }
+    }
+
+    #[test]
+    fn a_harmless_request_does_not_hide_the_one_after_it() {
+        // Two commands in one signaling packet: SDP, then a raw channel a program opened.
+        let mut acl = 0x0b_u16.to_le_bytes().to_vec();
+        acl.extend_from_slice(&[0x20, 0]);
+        let mut l2cap = vec![0x18, 0, 0x01, 0x00];
+        for psm in [0x0001_u16, 0x1001] {
+            l2cap.extend_from_slice(&[0x02, 1, 4, 0]);
+            l2cap.extend_from_slice(&psm.to_le_bytes());
+            l2cap.extend_from_slice(&[0x40, 0]);
+        }
+        acl.extend_from_slice(&l2cap);
+        let mut monitor = Monitor::default();
+        monitor.packet(EVENT, 0, &connection_complete(0x0b, PHONE));
+        let finding = monitor
+            .packet(ACL_TX, 0, &acl)
+            .expect("the second request is reported");
+        assert!(finding.what.contains("0x1001"), "{}", finding.what);
+        assert_eq!(
+            monitor.traffic()["11:22:33:44:55:66"].channels,
+            ["SDP", "L2CAP PSM 0x1001"]
+        );
     }
 
     #[test]

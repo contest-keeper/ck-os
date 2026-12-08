@@ -146,6 +146,22 @@ fn terse_fields(line: &str) -> Vec<String> {
     fields
 }
 
+/// Undoes the escapes of one value (`\:` and `\\`) without splitting it at colons.
+fn unescape(value: &str) -> String {
+    let mut text = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                text.push(next);
+            }
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 /// What nmcli prints for nothing.
 fn something(text: &str) -> Option<String> {
     let text = text.trim();
@@ -167,10 +183,12 @@ struct Interface {
 fn parse_interfaces(text: &str) -> Vec<Interface> {
     let mut all: Vec<Interface> = Vec::new();
     for line in text.lines() {
-        let fields = terse_fields(line);
-        let [key, value] = fields.as_slice() else {
+        // `device show` is multiline output: a value may hold colons (IPv6), and the first colon ends the key.
+        // Escapes are undone too, in case a version of nmcli escapes them.
+        let Some((key, value)) = line.split_once(':') else {
             continue;
         };
+        let value = &unescape(value);
         let key = key.split('[').next().unwrap_or_default();
         if key == "GENERAL.DEVICE" {
             all.push(Interface {
@@ -442,6 +460,17 @@ IP4.ADDRESS[1]:127.0.0.1/8
 IP4.GATEWAY:
 ";
 
+    // The multiline form does not escape the colons of a value.
+    const DEVICES_UNESCAPED_IPV6: &str = "\
+GENERAL.DEVICE:wlp2s0
+GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:Venue Guest
+IP6.ADDRESS[1]:2001:db8:1::20/64
+IP6.GATEWAY:2001:db8:1::1
+IP6.DNS[1]:2001:4860:4860::8888
+";
+
     const WIFI: &str = "\
 no:Neighbour:AA\\:BB\\:CC\\:00\\:00\\:01:80:2412 MHz:WPA2
 yes:Venue Guest:AA\\:BB\\:CC\\:DD\\:EE\\:FF:72:5180 MHz:WPA2 WPA3
@@ -491,6 +520,14 @@ no::AA\\:BB\\:CC\\:00\\:00\\:02:40:2437 MHz:WPA2
         assert_eq!(n.addresses, ["192.168.1.20/24", "2001:db8:1::20/64"]);
         assert_eq!(n.gateway.as_deref(), Some("192.168.1.1"));
         assert_eq!(n.dns, ["192.168.1.1", "9.9.9.9"]);
+    }
+
+    #[test]
+    fn ipv6_values_with_unescaped_colons_are_kept() {
+        let interfaces = parse_interfaces(DEVICES_UNESCAPED_IPV6);
+        assert_eq!(interfaces[0].addresses, ["2001:db8:1::20/64"]);
+        assert_eq!(interfaces[0].gateway.as_deref(), Some("2001:db8:1::1"));
+        assert_eq!(interfaces[0].dns, ["2001:4860:4860::8888"]);
     }
 
     #[test]
