@@ -284,6 +284,7 @@ fn the_heartbeat_reply_carries_the_commands() {
     let sent = signed(command("c-9", Action::Shutdown));
     let body = serde_json::to_string(&HeartbeatReply {
         commands: vec![sent.clone()],
+        hub_time: None,
     })
     .expect("json");
     let dir = TempDir::new().expect("temp dir");
@@ -503,6 +504,7 @@ fn a_reply_with_two_full_site_lists_is_read() {
     };
     let reply = HeartbeatReply {
         commands: vec![list("c-old"), list("c-new")],
+        hub_time: None,
     };
     let body = serde_json::to_string(&reply).expect("json");
     assert!(body.len() > 90_000, "{}", body.len());

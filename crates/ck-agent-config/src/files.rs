@@ -148,7 +148,10 @@ fn account(root: &Root) -> Option<Account> {
 /// Where a file goes: the template for the next account and, when the contestant's home exists,
 /// that home.
 fn places(root: &Root, file: &StickFile, has_account: bool) -> Vec<String> {
-    let folder = file.target.folder();
+    // A docs archive is unpacked elsewhere (W5a), never copied into the home.
+    let Some(folder) = file.target.folder() else {
+        return Vec::new();
+    };
     let mut places = vec![format!("{SKEL}/{folder}/{}", file.name)];
     let home_exists = fs::symlink_metadata(root.path(HOME)).is_ok_and(|meta| meta.is_dir());
     if has_account && home_exists {

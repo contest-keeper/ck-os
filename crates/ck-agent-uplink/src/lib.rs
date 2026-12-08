@@ -218,6 +218,11 @@ impl Uplink {
             event_head: None,
             // Filled in by the agent, which knows the network and Bluetooth tools.
             connectivity: None,
+            capabilities: Vec::new(),
+            contest_window_sha256: None,
+            queue: None,
+            protection: None,
+            clock_offset_ms: None,
         }
     }
 
@@ -421,7 +426,10 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
                 .ok()
         })
         .collect();
-    HeartbeatReply { commands }
+    HeartbeatReply {
+        commands,
+        hub_time: None,
+    }
 }
 
 /// Whether this is the first time a skipped command is seen, so the Hub resending it at every
