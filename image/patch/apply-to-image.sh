@@ -93,6 +93,7 @@ queue_direct_dns "$commands_file"
 queue_enabled_service ck-selftest.service multi-user.target "$commands_file"
 queue_enabled_service ck-uplink.service multi-user.target "$commands_file"
 queue_enabled_service ck-capture.service multi-user.target "$commands_file"
+queue_enabled_service ck-bluetooth-record.service multi-user.target "$commands_file"
 queue_efi_permissions "$filesystem" "$work_directory" "$commands_file"
 if [[ -z "$boot_filesystem" ]]; then
   queue_squid_include "$filesystem" "$work_directory" "$commands_file"
@@ -122,6 +123,7 @@ verify_direct_dns "$filesystem" || verification_failed=1
 verify_enabled_service ck-selftest.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-uplink.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-capture.service multi-user.target "$filesystem" || verification_failed=1
+verify_enabled_service ck-bluetooth-record.service multi-user.target "$filesystem" || verification_failed=1
 verify_squid_include "$filesystem" || verification_failed=1
 verify_efi_permissions "$filesystem" || verification_failed=1
 if [[ -z "$boot_filesystem" ]]; then

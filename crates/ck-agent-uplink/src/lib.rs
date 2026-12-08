@@ -216,6 +216,8 @@ impl Uplink {
             config_trust: config_trust(&self.root),
             // Reported once the queue can say where this boot's chain ends.
             event_head: None,
+            // Filled in by the agent, which knows the network and Bluetooth tools.
+            connectivity: None,
         }
     }
 

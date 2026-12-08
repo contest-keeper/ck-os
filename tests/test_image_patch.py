@@ -319,7 +319,8 @@ class ImagePatchTests(unittest.TestCase):
                                 ("ck-netlock.service", "sysinit.target"),
                                 ("ck-selftest.service", "multi-user.target"),
                                 ("ck-uplink.service", "multi-user.target"),
-                                ("ck-capture.service", "multi-user.target")):
+                                ("ck-capture.service", "multi-user.target"),
+                                ("ck-bluetooth-record.service", "multi-user.target")):
             link = f"/etc/systemd/system/{target}.wants/{service}"
             with self.subTest(service=service):
                 self.assertIn(f"symlink {link} /etc/systemd/system/{service}\n", commands)
