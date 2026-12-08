@@ -13,6 +13,10 @@
 #     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
+#   MODE report: for the image that is published, built protected (--verity --uki-key) and without --debug-login or
+#     --serial-console; CK_UKI_CERT is its certificate. Secure Boot with the certificate in the firmware's db and the
+#     OEM string ck-selftest=1, so the agent writes its self-test report to the serial port; must boot and print a
+#     report that parses. Reads the image's .build.txt to be sure the flags are those of the published build.
 #   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 10 GiB of memory (CK_SMOKE_MEM), so the
 #     initramfs copies the root into RAM disks. toram also checks that verity runs on /dev/ram0 and /dev/ram1; tamper-toram
 #     that the tampered copy in memory is refused. verity mode on such an image (3 GiB) checks that it boots from the stick.
@@ -29,7 +33,7 @@
 # skipped Secure Boot cannot pass.
 set -euo pipefail
 
-image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|perf] [timeout]}
+image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|perf|report] [timeout]}
 mode=${2:-all}
 timeout_s=${3:-240}
 # The measuring alone waits for more than four minutes in the guest.
@@ -141,10 +145,10 @@ case $mode in
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.fd"
       -drive "if=pflash,format=raw,file=$vars")
     ;;
-  signed | refused)
+  signed | refused | report)
     # The same Secure Boot firmware as secureboot mode. For signed, the image's certificate joins the firmware's db
     # (shim also accepts what db accepts), which is what an enrolled MOK entry gives a laptop.
-    if [[ $mode == signed ]]; then
+    if [[ $mode == signed || $mode == report ]]; then
       command -v virt-fw-vars >/dev/null || {
         echo "FAIL [signed]: virt-fw-vars (package virt-firmware) is needed to enrol the certificate" >&2
         exit 1
@@ -162,6 +166,7 @@ case $mode in
       -global driver=cfi.pflash01,property=secure,value=on
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.secboot.fd"
       -drive "if=pflash,format=raw,file=$vars")
+    [[ $mode != report ]] || args+=(-smbios type=11,value=ck-selftest=1)
     ;;
   secureboot)
     # OVMF_VARS_4M.ms.fd already holds the Microsoft keys with Secure Boot enabled; Canonical's shim is
@@ -553,6 +558,17 @@ run_layout() {
   return "$failed"
 }
 
+# The published build has no root shell and no console: it must be protected, and the report is its only output.
+if [[ $mode == report ]]; then
+  build_info=${image%.img}.build.txt
+  for want in debug_login=0 serial_console=0 signed_uki=1; do
+    grep -qx "$want" "$build_info" 2>/dev/null || {
+      echo "FAIL [report]: $build_info does not say $want, so this is not the published build" >&2
+      exit 1
+    }
+  done
+fi
+
 started=$SECONDS
 died=0
 for _ in $(seq 1 "$timeout_s"); do
@@ -565,6 +581,19 @@ for _ in $(seq 1 "$timeout_s"); do
   fi
   if [[ $mode == refused || $mode == tamper ]] && grep -q 'login:' "$log"; then
     echo "FAIL [$mode]: the login prompt was reached, but this boot must be refused" >&2
+    exit 1
+  fi
+  if [[ $mode == report ]] && grep -q 'CK-SELFTEST-END' "$log"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    # The JSON line between the markers must parse and name the agent and its units.
+    if tr -d '' <"$log" | sed -n '/CK-SELFTEST-BEGIN/,/CK-SELFTEST-END/p' | sed -n 2p |
+      python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["agent_version"] and r["units"]'; then
+      echo "PASS [report, $accel]: the protected image booted and printed a self-test report"
+      exit 0
+    fi
+    echo "FAIL [report, $accel]: the self-test report is missing or unreadable; last console lines:" >&2
+    tail -20 "$log" >&2
     exit 1
   fi
   if [[ $mode == layout || $mode == verity || $mode == signed ]] && grep -q 'login:' "$log"; then
@@ -656,6 +685,7 @@ if [[ $mode == refused || $mode == tamper ]]; then
   echo "PASS [$mode, $accel]: no login prompt within ${timeout_s}s, as wanted"
   exit 0
 fi
+[[ $mode != report ]] || { echo "FAIL [report, $accel]: no self-test report within ${timeout_s}s" >&2; tail -20 "$log" >&2; exit 1; }
 echo "FAIL [$mode, $accel]: no login prompt within ${timeout_s}s; last console lines:" >&2
 tail -20 "$log" >&2
 exit 1
