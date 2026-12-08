@@ -559,3 +559,49 @@ fn a_secured_wifi_without_a_password_is_refused() {
         Err(Error::SettingsInvalid(p)) if p.contains(&Problem::WifiPasswordMissing)
     ));
 }
+
+fn override_file(dir: &TempDir, name: &str, content: &str) {
+    let folder = dir.path().join("var/lib/ck/overrides");
+    fs::create_dir_all(&folder).expect("overrides folder");
+    fs::write(folder.join(name), content).expect("override");
+}
+
+#[test]
+fn the_admins_bluetooth_choice_beats_the_signed_settings_and_a_bad_file_changes_nothing() {
+    use ck_agent_config::block_bluetooth_wanted;
+
+    let (dir, root) = stick(SETTINGS);
+    assert!(!block_bluetooth_wanted(&root, false));
+    assert!(block_bluetooth_wanted(&root, true));
+
+    override_file(&dir, "block_bluetooth", "true\n");
+    assert!(block_bluetooth_wanted(&root, false));
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    assert!(dir.path().join("etc/ck/block-bluetooth").exists());
+
+    override_file(&dir, "block_bluetooth", "false\n");
+    assert!(!block_bluetooth_wanted(&root, true));
+
+    // Anything else is no choice: a hostile or half-written file must not decide.
+    for junk in ["", "1", "TRUE", "true false", "\0"] {
+        override_file(&dir, "block_bluetooth", junk);
+        assert!(block_bluetooth_wanted(&root, true), "{junk:?}");
+        assert!(!block_bluetooth_wanted(&root, false), "{junk:?}");
+    }
+}
+
+#[test]
+fn the_admins_wifi_connection_and_markers_survive_apply_with_and_without_signed_wifi() {
+    let (dir, root) = stick(&with_wifi(SETTINGS));
+    let local = "etc/NetworkManager/system-connections/ck-wifi-local.nmconnection";
+    fs::create_dir_all(dir.path().join("etc/NetworkManager/system-connections")).expect("folder");
+    fs::write(dir.path().join(local), "keep me").expect("local connection");
+    override_file(&dir, "wifi", "true\n");
+
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("settings");
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply again");
+
+    assert_eq!(read(&dir, local), "keep me");
+    assert!(dir.path().join("var/lib/ck/overrides/wifi").exists());
+}
