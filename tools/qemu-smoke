@@ -166,7 +166,7 @@ case $mode in
       -global driver=cfi.pflash01,property=secure,value=on
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.secboot.fd"
       -drive "if=pflash,format=raw,file=$vars")
-    [[ $mode != report ]] || args+=(-smbios type=11,value=ck-selftest=1)
+    [[ $mode != report ]] || args+=(-smbios "type=11,value=ck-selftest=1")
     ;;
   secureboot)
     # OVMF_VARS_4M.ms.fd already holds the Microsoft keys with Secure Boot enabled; Canonical's shim is
