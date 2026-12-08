@@ -587,7 +587,7 @@ for _ in $(seq 1 "$timeout_s"); do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     # The JSON line between the markers must parse and name the agent and its units.
-    if tr -d '' <"$log" | sed -n '/CK-SELFTEST-BEGIN/,/CK-SELFTEST-END/p' | sed -n 2p |
+    if tr -d '\r' <"$log" | sed -n '/CK-SELFTEST-BEGIN/,/CK-SELFTEST-END/p' | sed -n 2p |
       python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["agent_version"] and r["units"]'; then
       echo "PASS [report, $accel]: the protected image booted and printed a self-test report"
       exit 0
