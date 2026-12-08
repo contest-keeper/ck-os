@@ -413,7 +413,8 @@ fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
             .expect("before end"),
         0
     );
-    assert!(!old_file.exists() && !local_only.exists());
+    // An old file the Hub has not confirmed stays; a local-only one (no upload) ages out.
+    assert!(old_file.exists() && !local_only.exists());
     assert!(active.exists() && recent.exists());
     recording_settings(root, "after_contest", None, None);
     assert_eq!(

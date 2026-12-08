@@ -132,7 +132,7 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
     write(
         root,
         RECORDING_CONF,
-        recording_conf(&loaded.config).as_bytes(),
+        recording_conf(&loaded.config, time::OffsetDateTime::now_utc()).as_bytes(),
         0o644,
     )?;
 
@@ -304,13 +304,21 @@ pub(crate) fn image_list(root: &Root) -> Result<Option<String>, Error> {
 const MIN_START_DELAY_S: u64 = 30;
 
 /// Shell variables that `ck-recorder` reads with `.`.
-fn recording_conf(config: &StickConfig) -> String {
+fn recording_conf(config: &StickConfig, now: time::OffsetDateTime) -> String {
     let recording = &config.settings.recording;
-    let mut conf = format!(
-        "{GENERATED}MODE={}\nSTART_DELAY={}\n",
-        recording.mode.as_str(),
+    // A stick that reboots inside the contest window records at once: the notice was shown at the first boot (L11).
+    let in_window = config.settings.contest_window.is_some_and(|window| {
+        window.start.as_offset_date_time() <= now && now < window.end.as_offset_date_time()
+    });
+    let delay = if in_window {
+        0
+    } else {
         // The contestant must have the privacy notice on screen before anything is recorded.
         recording.start_delay_s.max(MIN_START_DELAY_S)
+    };
+    let mut conf = format!(
+        "{GENERATED}MODE={}\nSTART_DELAY={delay}\n",
+        recording.mode.as_str(),
     );
     if let Some(start_at) = recording.start_at {
         let _ = writeln!(conf, "START_AT=\"{start_at}\"");
@@ -401,3 +409,37 @@ fn sync_folder(folder: &Path) {
 
 #[cfg(not(unix))]
 fn sync_folder(_folder: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conf_at(now: &str) -> String {
+        let mut config: StickConfig = serde_json::from_str(
+            r#"{"schema":1,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"t","recording":{"mode":"low"}}"#,
+        )
+        .expect("config");
+        config.settings.contest_window = Some(ck_protocol::ContestWindow {
+            start: "2026-12-10T08:00:00Z".parse().expect("start"),
+            end: "2026-12-10T13:00:00Z".parse().expect("end"),
+        });
+        let now = time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
+            .expect("now");
+        recording_conf(&config, now)
+    }
+
+    #[test]
+    fn the_recorder_starts_at_once_only_while_the_contest_window_covers_now() {
+        assert!(
+            conf_at("2026-12-10T09:00:00Z")
+                .lines()
+                .any(|l| l == "START_DELAY=0")
+        );
+        for outside in ["2026-12-10T07:59:59Z", "2026-12-10T13:00:00Z"] {
+            assert!(
+                !conf_at(outside).lines().any(|l| l == "START_DELAY=0"),
+                "{outside}"
+            );
+        }
+    }
+}

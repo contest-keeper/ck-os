@@ -114,6 +114,7 @@ impl Uplink {
         if let Some(days) = settings.recording.retention_days {
             prune_expired(&folder, days, SystemTime::now())?;
         }
+        make_room(&folder, || free_bytes(&folder))?;
         if self
             .enrolment_pending()
             .map_err(RecordingError::Enrolment)?
@@ -316,15 +317,57 @@ fn seconds_since_name(name: &str, end: OffsetDateTime) -> Option<u64> {
     u64::try_from(seconds).ok().filter(|s| *s <= 15 * 60)
 }
 
-fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
-    let mut directories = vec![folder.to_path_buf(), folder.join("snapshots")];
-    for queue in [READY, UPLOADED] {
-        for entry in entries(&folder.join(queue))? {
-            if entry.file_type()?.is_dir() {
-                directories.push(entry.path());
+/// The recorder stops below this much free space (`MIN_FREE_MB` in ck-recorder).
+const RECORDER_MIN_FREE: u64 = 1500 * 1024 * 1024;
+
+/// The per-stick folders of one queue (`upload-ready` or `uploaded`).
+fn stick_folders(folder: &Path, queue: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in entries(&folder.join(queue))? {
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Free space as the recorder counts it: blocks reserved for root included.
+fn free_bytes(folder: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(folder)?;
+    Ok(stat.f_bfree.saturating_mul(stat.f_frsize))
+}
+
+/// Below the recorder's minimum, removes confirmed recordings, oldest first, until it is met. A recording
+/// the Hub has not confirmed is never removed, whatever the disk says.
+fn make_room(folder: &Path, mut free: impl FnMut() -> io::Result<u64>) -> io::Result<()> {
+    if free()? >= RECORDER_MIN_FREE {
+        return Ok(());
+    }
+    let mut confirmed = Vec::new();
+    for directory in stick_folders(folder, UPLOADED)? {
+        for path in closed_files(&directory)? {
+            if let Ok(modified) = fs::metadata(&path).and_then(|meta| meta.modified()) {
+                confirmed.push((modified, path));
             }
         }
     }
+    confirmed.sort();
+    for (_, path) in confirmed {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        if free()? >= RECORDER_MIN_FREE {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
+    // Files in `upload-ready` wait for the Hub: age alone never removes them.
+    let mut directories = vec![folder.to_path_buf(), folder.join("snapshots")];
+    directories.extend(stick_folders(folder, UPLOADED)?);
     let maximum_age = Duration::from_secs(u64::from(days) * 86_400);
     for directory in directories {
         for path in closed_files(&directory)? {
@@ -517,6 +560,54 @@ fn validate(status: &Progress, size: u64) -> Result<u32, RecordingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn old_file(path: &Path, age_days: u64) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        fs::write(path, b"x").expect("file");
+        let at = SystemTime::now() - Duration::from_secs(age_days * 86_400);
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(at))
+            .expect("age");
+    }
+
+    #[test]
+    fn age_removes_a_confirmed_recording_but_never_one_the_hub_has_not_confirmed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let waiting = dir.path().join("upload-ready/s1/screen-1.mkv");
+        let done = dir.path().join("uploaded/s1/screen-0.mkv");
+        old_file(&waiting, 400);
+        old_file(&done, 400);
+        prune_expired(dir.path(), 30, SystemTime::now()).expect("prune");
+        assert!(waiting.exists());
+        assert!(!done.exists());
+    }
+
+    #[test]
+    fn a_full_disk_removes_the_oldest_confirmed_first_and_spares_the_unconfirmed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let waiting = dir.path().join("upload-ready/s1/screen-1.mkv");
+        let oldest = dir.path().join("uploaded/s1/screen-a.mkv");
+        let newer = dir.path().join("uploaded/s1/screen-b.mkv");
+        old_file(&waiting, 900);
+        old_file(&oldest, 20);
+        old_file(&newer, 10);
+        // Enough space returns after the first removal.
+        let free = || {
+            let gone = !oldest.exists();
+            Ok(if gone { RECORDER_MIN_FREE } else { 0 })
+        };
+        make_room(dir.path(), free).expect("room");
+        assert!(!oldest.exists());
+        assert!(newer.exists());
+        assert!(waiting.exists());
+
+        // Nothing confirmed is left to remove: the waiting recording still stays.
+        fs::remove_file(&newer).expect("remove");
+        make_room(dir.path(), || Ok(0)).expect("room");
+        assert!(waiting.exists());
+    }
 
     #[test]
     fn a_videos_length_comes_from_its_name_and_a_clock_jump_gives_none() {

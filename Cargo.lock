@@ -162,6 +162,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "time",
  "tracing",
 ]
 
@@ -172,6 +173,7 @@ dependencies = [
  "ck-agent-config",
  "ck-crypto",
  "ck-protocol",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
