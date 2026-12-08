@@ -1,0 +1,38 @@
+#!/bin/bash
+# Cap what the contestant's account may store, so a full /home cannot starve the agent's queue or the recordings:
+# they live on the same filesystem and run as other users. The limit is a hard block quota on the contestant's uid.
+# It is the smaller of 70% of the free space and the free space minus 2 GiB, never below 64 MiB (a quota of 0 means
+# "no limit"). Run at first boot (ck-quota.service) and by ck-team-reset, when the home is empty again.
+# CK_ROOT is a prefix for the tests; it is empty on the stick.
+set -euo pipefail
+
+root=${CK_ROOT:-}
+user=contestant
+gib=$((1024 * 1024 * 1024))
+floor=$((64 * 1024 * 1024))
+
+# The device that holds /home: /home is a bind mount, and df names the filesystem under it.
+read -r device avail < <(df --output=source,avail -B1 "$root/home" | tail -n 1)
+if [[ -z ${device:-} || ! ${avail:-} =~ ^[0-9]+$ ]]; then
+  echo "ck-quota: cannot read the free space of /home" >&2
+  exit 1
+fi
+
+limit=$((avail * 70 / 100))
+if ((avail - 2 * gib < limit)); then
+  limit=$((avail - 2 * gib))
+fi
+if ((limit < floor)); then
+  limit=$floor
+fi
+blocks=$((limit / 1024))
+
+# Soft limit 0 (none), hard limit in 1 KiB blocks, no inode limits.
+if ! setquota -u "$user" 0 "$blocks" 0 0 "$device"; then
+  echo "ck-quota: setquota failed on $device (is the filesystem mounted with usrquota?)" >&2
+  exit 1
+fi
+
+mkdir -p "$root/var/lib/ck"
+: >"$root/var/lib/ck/quota-applied"
+echo "ck-quota: $user may use $((blocks / 1024)) MiB on $device"

@@ -97,6 +97,9 @@ useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$us
 chmod 0750 "$root/home/$user"
 passwd --lock "$user" >/dev/null
 chage --lastday "$(date -u +%F)" "$user"
+# The home is empty again, so the disk limit is worked out afresh. A failure is said and does not stop the reset: the
+# limit of the uid is still in place from the first boot.
+ck-quota || echo "ck-quota ended with status $?; the earlier limit stays" >&2
 
 # Autologin starts a fresh session for the new account.
 systemctl restart lightdm.service

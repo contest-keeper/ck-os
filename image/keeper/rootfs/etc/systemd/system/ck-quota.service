@@ -1,0 +1,13 @@
+[Unit]
+Description=Keeper OS: limit the disk space of the contestant at first boot
+# After the grow, so the limit is worked out from the final size of the filesystem. Once the limit is set it stays
+# (it belongs to the uid, which ck-team-reset keeps); ck-team-reset works it out again for the empty home.
+After=ck-grow-root.service local-fs.target
+ConditionPathExists=!/var/lib/ck/quota-applied
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ck-quota
+
+[Install]
+WantedBy=multi-user.target
