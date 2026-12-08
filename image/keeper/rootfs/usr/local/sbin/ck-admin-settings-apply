@@ -13,11 +13,13 @@ printed and never logged. Exit codes: 0 done, 2 refused input, 3 saved but the r
 CK_ROOT is a prefix for the tests; it is empty on the stick.
 """
 
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 
 ROOT = os.environ.get("CK_ROOT", "")
@@ -47,9 +49,6 @@ def valid_ssid(ssid):
         raise Refused("the network name is not valid text") from None
     if not 1 <= size <= 32 or any(ord(c) < 32 or ord(c) == 127 for c in ssid):
         raise Refused("the network name must be 1 to 32 bytes without control characters")
-    # NetworkManager reads digits and semicolons as a list of bytes, not as text.
-    if re.fullmatch(r"[0-9;]+", ssid):
-        raise Refused("that network name cannot be saved")
     return ssid
 
 
@@ -74,11 +73,19 @@ def keyfile_value(value):
     return "\\s" * (len(doubled) - len(doubled.lstrip(" "))) + core + "\\s" * (len(doubled) - len(doubled.rstrip(" ")))
 
 
+def keyfile_ssid(ssid):
+    # The keyfile reader takes an SSID made only of digits and semicolons as a list of byte values, not as text, so
+    # such a name (12345) is written as its bytes (49;50;51;52;53;) and stays the network that was typed.
+    if re.fullmatch(r"[0-9;]+", ssid):
+        return "".join(f"{byte};" for byte in ssid.encode("utf-8"))
+    return keyfile_value(ssid)
+
+
 def keyfile(ssid, security, password):
     lines = [
         "[connection]", f"id={CONNECTION}", f"uuid={uuid.uuid4()}", "type=wifi", "autoconnect=true",
         f"autoconnect-priority={PRIORITY}", "",
-        "[wifi]", "mode=infrastructure", f"ssid={keyfile_value(ssid)}", "",
+        "[wifi]", "mode=infrastructure", f"ssid={keyfile_ssid(ssid)}", "",
     ]
     if security != "open":
         lines += ["[wifi-security]", f"key-mgmt={security}", f"psk={keyfile_value(password)}", ""]
@@ -86,16 +93,31 @@ def keyfile(ssid, security, password):
     return "\n".join(lines)
 
 
+def sync_folder(folder):
+    # A rename is atomic but not durable: without this a power cut right after "saved" can bring the old file back.
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write_private(path, text):
-    # Created 0600 from the first byte, then renamed over the old file, so the password is never readable by others.
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    temporary = os.path.join(os.path.dirname(path), "." + os.path.basename(path) + ".new")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(text)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(temporary, path)
+    # mkstemp creates the file 0600 from the first byte under a name of its own, so two runs never share a temporary
+    # file; it is then renamed over the old file, so the password is never readable by others.
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(path) + ".")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        remove(temporary)
+        raise
+    sync_folder(folder)
 
 
 def overrides_folder():
@@ -140,21 +162,30 @@ def bluetooth(action):
 
 
 def signed_blocks_bluetooth():
+    """True or False from the signed settings; None when they exist but cannot be read (the caller fails closed)."""
     try:
         with open(SIGNED_SETTINGS, encoding="utf-8") as file:
             return json.load(file).get("block_bluetooth") is True
+    except FileNotFoundError:
+        return False  # a stick that never received signed settings has nothing to block
     except (OSError, ValueError, AttributeError):
-        return False
+        return None
 
 
 def reset():
+    blocked = signed_blocks_bluetooth()
+    if blocked is None:
+        # Fail closed: removing the override and unblocking on a guess could open Bluetooth the signed settings block.
+        raise Refused("the signed settings cannot be read, so nothing was reset")
     for path in (BLUETOOTH_FILE, WIFI_FILE):
         remove(path)
     tool("nmcli", "connection", "delete", CONNECTION)
     remove(KEYFILE)
     tool("nmcli", "connection", "reload")
-    tool("nmcli", "connection", "up", "ck-wifi")
-    return 0 if tool("rfkill", "block" if signed_blocks_bluetooth() else "unblock", "bluetooth") else 3
+    # Both steps always run; either one failing means the stick did not fully follow the signed settings.
+    network = tool("nmcli", "connection", "up", "ck-wifi")
+    radio = tool("rfkill", "block" if blocked else "unblock", "bluetooth")
+    return 0 if network and radio else 3
 
 
 def main(argv):
@@ -162,12 +193,23 @@ def main(argv):
         raise Refused("this runs as root only")
     match argv:
         case ["wifi", ssid, security]:
-            return wifi(ssid, security)
+            job = lambda: wifi(ssid, security)  # noqa: E731
         case ["bluetooth", action]:
-            return bluetooth(action)
+            job = lambda: bluetooth(action)  # noqa: E731
         case ["reset"]:
-            return reset()
-    raise Refused("usage: wifi SSID open|wpa-psk|sae | bluetooth block|unblock | reset")
+            job = reset
+        case _:
+            raise Refused("usage: wifi SSID open|wpa-psk|sae | bluetooth block|unblock | reset")
+    # One run at a time: two windows must not interleave a saved choice with the radio or network change that
+    # follows it. The lock is held until the process ends.
+    lock_folder = f"{ROOT}/run"
+    os.makedirs(lock_folder, exist_ok=True)
+    lock = os.open(f"{lock_folder}/ck-admin-settings.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return job()
+    finally:
+        os.close(lock)
 
 
 if __name__ == "__main__":

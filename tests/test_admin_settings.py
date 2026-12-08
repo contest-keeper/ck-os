@@ -37,7 +37,7 @@ class HelperTests(unittest.TestCase):
 
     def test_hostile_names_and_passwords_are_refused_before_anything_is_written(self):
         h = self.helper
-        for ssid in ["", "a" * 33, "é" * 17, "x\ny", "x\x00", "x\x7f", "123;45;", "\udcff"]:
+        for ssid in ["", "a" * 33, "é" * 17, "x\ny", "x\x00", "x\x7f","\udcff"]:
             with self.assertRaises(h.Refused, msg=repr(ssid)):
                 h.valid_ssid(ssid)
         for password in ["", "short", "x" * 64, "a\nb12345678", "pässwörd1", "p" * 64 + "\n"]:
@@ -50,7 +50,9 @@ class HelperTests(unittest.TestCase):
         for arguments in ([], ["wifi"], ["wifi", "a", "wep"], ["bluetooth", "toggle"], ["reset", "x"], ["format"]):
             with self.assertRaises(h.Refused, msg=repr(arguments)):
                 h.main(arguments)
-        self.assertEqual(os.listdir(self.root), [])
+        # Only the lock file may exist: no override, keyfile or temporary file.
+        self.assertEqual([p for p in os.listdir(self.root) if p != "run"], [])
+        self.assertEqual(os.listdir(f"{self.root}/run"), ["ck-admin-settings.lock"] if os.path.isdir(f"{self.root}/run") else [])
 
     def test_the_keyfile_is_private_escaped_and_beats_ck_wifi(self):
         h = self.helper
@@ -65,6 +67,40 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(Path(h.WIFI_FILE).exists())
         self.assertIn(("nmcli", "connection", "up", "ck-wifi-local"), self.calls)
         self.assertNotIn("w0rd", repr(self.calls), "the password must never reach a command line")
+
+    def test_a_numeric_ssid_is_saved_as_its_bytes(self):
+        h = self.helper
+        self.assertEqual(h.valid_ssid("12345"), "12345")
+        self.assertEqual(h.keyfile_ssid("12345"), "49;50;51;52;53;")
+        self.assertEqual(h.keyfile_ssid("Lab"), "Lab")
+
+    def test_every_write_uses_its_own_temporary_file_and_leaves_none_behind(self):
+        h = self.helper
+        target = f"{h.OVERRIDES}/block_bluetooth"
+        names = []
+        real = tempfile.mkstemp
+        with mock.patch.object(h.tempfile, "mkstemp", side_effect=lambda **k: names.append(1) or real(**k)):
+            h.write_private(target, "true\n")
+            h.write_private(target, "false\n")
+        self.assertEqual(len(names), 2)
+        self.assertEqual(os.listdir(h.OVERRIDES), ["block_bluetooth"])
+        self.assertEqual(stat.S_IMODE(os.stat(target).st_mode), 0o600)
+
+    def test_reset_fails_closed_when_the_signed_settings_cannot_be_read(self):
+        h = self.helper
+        h.bluetooth("block")
+        Path(h.SIGNED_SETTINGS).parent.mkdir(parents=True)
+        Path(h.SIGNED_SETTINGS).write_text("{not json")
+        self.calls.clear()
+        with self.assertRaises(h.Refused):
+            h.reset()
+        self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "true\n")
+        self.assertNotIn(("rfkill", "unblock", "bluetooth"), self.calls)
+
+    def test_reset_reports_a_network_that_did_not_follow(self):
+        h = self.helper
+        h.tool = lambda *command: command[:4] != ("nmcli", "connection", "up", "ck-wifi")
+        self.assertEqual(h.reset(), 3)
 
     def test_bluetooth_choice_is_written_and_reset_removes_everything(self):
         h = self.helper

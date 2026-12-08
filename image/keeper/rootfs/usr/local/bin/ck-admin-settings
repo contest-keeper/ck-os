@@ -107,6 +107,7 @@ class Settings(Gtk.Window):
         self.set_default_size(700, 640)
         self.networks = []
         self.busy = False
+        self.controls = []  # greyed out while a slow tool runs, so a click is never silently dropped
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
         self.add(box)
 
@@ -123,10 +124,12 @@ class Settings(Gtk.Window):
         row = Gtk.Box(spacing=12)
         scan = Gtk.Button(label="_Scan", use_underline=True)
         scan.connect("clicked", lambda *_: self.scan())
+        self.controls.append(scan)
         row.add(scan)
         join = Gtk.Button(label="_Save and connect", use_underline=True)
         join.get_style_context().add_class("suggested-action")
         join.connect("clicked", self.join)
+        self.controls.append(join)
         row.add(join)
         box.add(row)
 
@@ -139,38 +142,54 @@ class Settings(Gtk.Window):
         ):
             button = Gtk.Button(label=text, use_underline=True)
             button.connect("clicked", lambda _b, a=action, d=done: self.change(["bluetooth", a], None, d))
+            self.controls.append(button)
             row.add(button)
         box.add(row)
 
         box.add(self.label("Changes stay after a restart until you reset them.", "hint"))
         reset = Gtk.Button(label="_Reset to signed settings", use_underline=True)
         reset.connect("clicked", self.reset)
+        self.controls.append(reset)
         box.add(reset)
         self.status = self.label("", "hint")
         box.add(self.status)
         self.connect("destroy", Gtk.main_quit)
-        self.show_state()
-        self.scan()
+        self.refresh(then=self.scan)
 
     def label(self, text, style):
         label = Gtk.Label(label=text, xalign=0, wrap=True)
         label.get_style_context().add_class(style)
         return label
 
-    def show_state(self):
-        _, active = run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list"])
+    def read_state(self):
+        # Runs on the worker: these commands can take seconds and must not freeze the window.
+        try:
+            _, active = run(["nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list"])
+            _, saved = run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
+            return active, saved, bluetooth_state()
+        except (OSError, subprocess.SubprocessError):
+            return None  # the labels keep their last text; a slow tool must not close the window
+
+    def show_state(self, state):
+        active, saved, bluetooth = state
         joined = [split_terse(line)[1] for line in active.splitlines() if line.startswith("yes:")]
-        _, saved = run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
         changed = "ck-wifi-local" in saved.splitlines()
         self.wifi_state.set_text(
             ("Connected to " + joined[0] if joined else "Not connected")
             + (". A network saved here is in use." if changed else ". Using the signed settings.")
         )
-        state = bluetooth_state()
         self.bluetooth_label.set_text(
-            {"blocked": "Blocked.", "on": "Allowed.", None: "This computer has no Bluetooth."}[state]
+            {"blocked": "Blocked.", "on": "Allowed.", None: "This computer has no Bluetooth."}[bluetooth]
         )
-        return False
+
+    def refresh(self, then=None):
+        def shown(state):
+            if state is not None:
+                self.show_state(state)
+            if then:
+                then()
+
+        self.work(self.read_state, shown)
 
     def scan(self):
         self.status.set_text("Looking for networks...")
@@ -187,6 +206,9 @@ class Settings(Gtk.Window):
         self.status.set_text("" if self.networks else "No networks found.")
 
     def join(self, *_):
+        if self.busy:
+            self.status.set_text("Wait for the current step to finish.")
+            return
         row = self.list.get_selected_row()
         if row is None:
             self.status.set_text("Pick a network first.")
@@ -197,10 +219,14 @@ class Settings(Gtk.Window):
             self.status.set_text("This network needs a password.")
             return
         # The password goes to the helper on standard input, never on a command line.
-        self.change(["wifi", ssid, kind], password if kind != "open" else None, "Saved and connected.")
-        self.password.set_text("")
+        # The helper takes the job first; the password field is cleared only once it has.
+        if self.change(["wifi", ssid, kind], password if kind != "open" else None, "Saved and connected."):
+            self.password.set_text("")
 
     def reset(self, *_):
+        if self.busy:
+            self.status.set_text("Wait for the current step to finish.")
+            return
         ask = Gtk.MessageDialog(transient_for=self, text="Go back to the signed settings?",
                                 secondary_text="The Wi-Fi network and the Bluetooth choice made here are removed.",
                                 buttons=Gtk.ButtonsType.OK_CANCEL)
@@ -214,11 +240,11 @@ class Settings(Gtk.Window):
             code, _ = run(["pkexec", HELPER, *arguments], text)
             return code, done
 
-        self.work(work, self.changed)
+        return self.work(work, self.changed)
 
     def changed(self, result):
         code, done = result
-        self.show_state()
+        self.refresh()
         self.status.set_text(
             done if code == 0 else
             "Saved, but the computer did not follow yet (no signal or a wrong password?)." if code == 3 else
@@ -228,8 +254,11 @@ class Settings(Gtk.Window):
     def work(self, job, then):
         # Slow tools run off the GTK thread, one at a time.
         if self.busy:
-            return
+            self.status.set_text("Wait for the current step to finish.")
+            return False
         self.busy = True
+        for control in self.controls:
+            control.set_sensitive(False)
 
         def run_job():
             try:
@@ -239,9 +268,12 @@ class Settings(Gtk.Window):
             GLib.idle_add(self.finished, then, result)
 
         threading.Thread(target=run_job, daemon=True).start()
+        return True
 
     def finished(self, then, result):
         self.busy = False
+        for control in self.controls:
+            control.set_sensitive(True)
         then(result)
         return False
 
