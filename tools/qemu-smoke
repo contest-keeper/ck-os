@@ -235,7 +235,7 @@ run_checks() {
     "curl $proxy -w 'CK111_port_%{http_code}\n' http://example.com:8080/"
     # The contestant may fill part of the free space but not past the disk quota; afterwards a root-owned service (the
     # agent) can still write its queue, and the first-boot unit has set the limit.
-    'f=$(df -B1 --output=avail /home | tail -1 | tr -d " "); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/2)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/10)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_half_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0)'
+    'f=$(df -B1 --output=avail /home | tail -1 | tr -d " "); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/2)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/10)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_half_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0) | tee /tmp/ck112'
     'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
     'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
     'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
@@ -277,7 +277,6 @@ run_checks() {
     'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
     ${CK_SMOKE_EXTRA:+"$CK_SMOKE_EXTRA"}
     'echo CK18_java_store_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -ci ck-squid-ca)'
-    'echo CKQ_diag; findmnt -no OPTIONS /; quotaon -ups / 2>&1; repquota -u / 2>&1 | head -8; journalctl -u ck-quota --no-pager | tail -6; ls -l /var/lib/ck/quota-applied; dumpe2fs -h $(findmnt -no SOURCE /) 2>/dev/null | grep -i features'
     'journalctl -u ck-squid-ca -u squid -u ck-capture --no-pager | grep -v "squid\[" | tail -12'
     'ls -l /etc/resolv.conf; cat /run/systemd/resolve/resolv.conf; nmcli -t device; ip -br addr; systemctl is-active NetworkManager systemd-resolved'
     'runuser -u ckreset -- sleep 40 & sleep 1; pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u ckreset -o -x sleep) >/dev/null 2>&1; echo CK35_resetlogin_$?'
@@ -291,6 +290,7 @@ run_checks() {
     'f=$(mktemp --suffix=.cpp); chmod 0644 "$f"; printf "int main(){__builtin_puts(\"hello-ck\");}\n" >"$f"; echo CK66_run_$(runuser -u contestant -- ck-run-file "$f" 2>&1 | grep -c hello-ck)_gdb_$(command -v gdb | wc -l)_task_$(grep -c ck-run-file /home/contestant/.config/VSCodium/User/tasks.json)'
     'd=$(runuser -u contestant -- mktemp -d); echo "int main(){int n=0; __builtin_scanf(\"%d\",&n);" >$d/s.cpp; echo "int sum=2*n+1;" >>$d/s.cpp; echo "return sum!=41;}" >>$d/s.cpp; echo 20 >$d/in; runuser -u contestant -- g++ -g -O0 -o $d/s $d/s.cpp; echo CK67_debug_$(runuser -u contestant -- gdb -batch -nx -ex "break s.cpp:3" -ex "run <$d/in" -ex "print sum" $d/s 2>&1 | grep -c "= 41")_ext_$(grep -c "readFileSync(ttyFileOutput).includes" /usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js)_codeblocks_$(grep -c /usr/bin/gdb /home/contestant/.config/codeblocks/default.conf)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
+    'echo CKQ_diag $(cat /tmp/ck112) opts=$(findmnt -no OPTIONS /) quotaon=$(quotaon -ups / 2>&1 | tr -s "[:space:]" " ") rep=$(repquota -u / 2>&1 | tr -s "[:space:]" " " | cut -c1-300) avail=$(df -B1 --output=avail /home | tail -1)'
     'echo CK_$((1+1))_DONE'
   )
   # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
