@@ -146,8 +146,17 @@ pub(crate) fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
 /// Runs a program for a few seconds at most and returns what it printed. The time limit means a hung
 /// program cannot stall the heartbeats. English output (`LC_ALL=C`), so the parsers see the same words everywhere.
 pub(crate) fn capture(program: &str, arguments: &[&str]) -> Result<String, String> {
+    capture_for(4, program, arguments)
+}
+
+/// [`capture`] with its own time limit in seconds (the self-test compiles programs).
+pub(crate) fn capture_for(
+    seconds: u64,
+    program: &str,
+    arguments: &[&str],
+) -> Result<String, String> {
     let output = Command::new("timeout")
-        .args(["-k", "1", "4", program])
+        .args(["-k", "1", &seconds.to_string(), program])
         .args(arguments)
         .env("LC_ALL", "C")
         .stderr(Stdio::null())
