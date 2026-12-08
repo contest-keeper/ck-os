@@ -543,6 +543,8 @@ run_layout() {
     expect 'L6_verity_VERITY_verified_source_/dev/mapper/ckroot' 'the root is a dm-verity device whose blocks verified'
     if [[ $toram -eq 1 ]]; then
       expect 'L9_toram_/dev/ram0_/dev/ram1_' 'the root and its hash tree were copied into RAM disks and verity runs on the copies'
+      # Why the copy did not happen (too little memory, brd missing, a failed or slow copy) is only on the console.
+      grep -a 'ck-verity:' "$log" | tail -5 >&2 || true
     else
       expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
       expect 'L8_datadev_CKROOT' 'the root is read from the CKROOT partition (also with ck.toram=1 when the memory is too small)'

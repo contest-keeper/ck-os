@@ -49,8 +49,11 @@ done
 # reading the stick. Verity is opened on the copies, so they are checked exactly like the stick. Too little memory, a
 # failed copy or a stick too slow for the time limit only means booting from the stick as without the option.
 copy_to_ram() {
-  data_sectors=$(cat "/sys/class/block/$(basename "$(readlink -f "$data")")/size")
-  hash_sectors=$(cat "/sys/class/block/$(basename "$(readlink -f "$hash")")/size")
+  # No basename in the initramfs: with it the sizes came out empty and the copy always failed.
+  data_node=$(readlink -f "$data")
+  hash_node=$(readlink -f "$hash")
+  data_sectors=$(cat "/sys/class/block/${data_node##*/}/size")
+  hash_sectors=$(cat "/sys/class/block/${hash_node##*/}/size")
   avail_kib=0
   while read -r key value _; do
     [ "$key" = MemAvailable: ] && avail_kib=$value
