@@ -4,6 +4,8 @@ Description=Keeper OS: record everything that goes over Bluetooth
 # plugged in later too). One file per start, named by boot, so a restart never overwrites what was recorded;
 # ck-uplink follows the newest file of this boot and alerts the Hub. The files stay on the stick for review.
 After=local-fs.target
+# An image without btmon (BlueZ not installed) skips the service instead of restarting it every 5 seconds.
+ConditionPathExists=/usr/bin/btmon
 
 [Service]
 ExecStart=/bin/sh -c 'exec /usr/bin/btmon -w /var/log/ck/bluetooth/%b-$(date +%%s).btsnoop'
