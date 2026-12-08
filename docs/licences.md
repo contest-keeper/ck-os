@@ -117,7 +117,7 @@ pages. This is a summary of published terms, not legal advice.
 
 | Package | Source read | Licence | May we put it on the stick? | Why, and what we must do |
 |---|---|---|---|---|
-| C and C++ reference (cppreference) | [FAQ](https://en.cppreference.com/w/Cppreference:FAQ), [CC-BY-SA text](https://en.cppreference.com/w/Cppreference:Copyright/CC-BY-SA), [archives page](https://en.cppreference.com/w/Cppreference:Archives). Official HTML book dated 2019-06-07; an unofficial, newer build (PeterFeicht, 2025-02-09) is linked from the same page | CC BY-SA 3.0 Unported; the FAQ also names the GFDL (the linked text is 1.3) | **yes** | The FAQ allows mirroring and copying. Keep the licence notice and a link back to cppreference.com on an attribution page inside the package, and mark any change we make. Changed content must stay under the same licence. The official archive is from 2019: using the newer unofficial build is a choice for the pipeline step, and that build's own scripts and notices are not checked |
+| C and C++ reference (cppreference) | [FAQ](https://en.cppreference.com/w/Cppreference:FAQ), [CC-BY-SA text](https://en.cppreference.com/w/Cppreference:Copyright/CC-BY-SA), [archives page](https://en.cppreference.com/w/Cppreference:Archives); the [PeterFeicht fork](https://github.com/PeterFeicht/cppreference-doc) (repository and release v20250209 read, archive not opened) | CC BY-SA 3.0 Unported; the FAQ also names the GFDL (the linked text is 1.3). The fork's build scripts are GPL-3.0 | **yes** | The FAQ allows mirroring and copying. Keep the licence notice and a link back to cppreference.com on an attribution page inside the package (see below), and mark any change we make. Changed content must stay under the same licence. **Archive to use: the official HTML book of 2019-06-07 by default.** It is the one the cppreference archives page itself lists. It predates C++20 and C++23 pages, so the newer unofficial HTML book of 2025-02-09 is preferred if the build step (5a.3) opens it and confirms two things: the pages still carry the cppreference licence notice, and nothing was added under another licence. Its scripts being GPL-3.0 is not a problem, because they are a build tool and are not shipped on the stick (decision 14). Whichever archive is used, its version and URL go in the manifest |
 | Python documentation | [download page](https://docs.python.org/3/download.html), [licence page](https://docs.python.org/3/license.html) (3.15 HTML archive listed there; the archive itself was not downloaded) | Python Software Foundation License v2; code examples are also under the Zero-Clause BSD licence (since 3.8.6) | **yes** | Keep the PSF licence text and the line "Copyright © 2001 Python Software Foundation; All Rights Reserved" with the package. If we change the content, add a short summary of the changes. Zero-Clause BSD needs no notice |
 | Kotlin documentation and standard library reference | [kotlin-web-site repository](https://github.com/JetBrains/kotlin-web-site) and its LICENSE, [Kotlin repository](https://github.com/JetBrains/kotlin) and its `license` folder, the footer of kotlinlang.org | The two repositories are Apache-2.0. The site footer says Kotlin is licensed under Apache 2. **No page says which licence covers the published documentation text or the generated API reference** | **not shipped (decision 2026-12-08)** | There is no official offline copy, and the site's own build needs a private JetBrains package registry, so we cannot rebuild the documentation site. The documentation source is inside an Apache-2.0 repository, which points to yes, but nothing states it for the text itself, and trademarks and logos are not licensed. A possible route is a reference built with Dokka from a tagged Kotlin source release (Apache-2.0); Dokka's own output notices were not checked. An owner decides whether that route, written confirmation from JetBrains, or dropping Kotlin is acceptable |
 | Java SE API documentation from Oracle | [Oracle documentation redistribution policy](https://www.oracle.com/java/technologies/redistribution-policy.html), [legal notices of the Java SE 21 documentation](https://docs.oracle.com/en/java/javase/21/docs/legal/copyright.html) | Oracle's terms | **no** | The policy says the Java SE API specification is not redistributable, apart from at most 10 unaltered screenshots, and that it may be shared internally but not made available on the Internet. A stick given to contestants is outside that. Do not ship it |
@@ -125,6 +125,19 @@ pages. This is a summary of published terms, not legal advice.
 
 Every package built for the stick carries a manifest line with the name, version, source URL, licence and the attribution
 text above, so the stick's documentation index can show them. Do not add a package without a row in this table.
+
+### Attribution page for the cppreference package
+
+The package carries a page `ATTRIBUTION.html`, linked from the documentation index, that says:
+
+- the content is from cppreference.com, with a link to https://en.cppreference.com;
+- it is licensed under Creative Commons Attribution-ShareAlike 3.0 Unported (https://creativecommons.org/licenses/by-sa/3.0/),
+  and also under the GNU Free Documentation License, with the licence texts or their links kept;
+- which archive it is (name, date, where it was downloaded) and that we changed nothing in the pages, or what we did change;
+- that a changed copy must stay under the same licence.
+
+The notices already in the archive's pages stay as they are. The Python package carries the PSF licence text and its copyright
+line in the same way, so the index links one attribution entry per package.
 
 ### Not shipped
 
