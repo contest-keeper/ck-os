@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -100,7 +101,38 @@ class HelperTests(unittest.TestCase):
     def test_reset_reports_a_network_that_did_not_follow(self):
         h = self.helper
         h.tool = lambda *command: command[:4] != ("nmcli", "connection", "up", "ck-wifi")
+        self.assertEqual(h.reset(), 0, "signed settings without Wi-Fi: nothing to activate")
+        Path(h.SIGNED_KEYFILE).parent.mkdir(parents=True, exist_ok=True)
+        Path(h.SIGNED_KEYFILE).write_text("[connection]\nid=ck-wifi\n")
         self.assertEqual(h.reset(), 3)
+
+    def test_a_second_run_waits_until_the_first_has_finished_its_radio_call(self):
+        h = self.helper
+        events = []
+        release = threading.Event()
+        inside = threading.Event()
+
+        def slow_tool(*command):
+            if command[0] == "rfkill" and not inside.is_set():
+                inside.set()
+                release.wait(5)
+            events.append(command[:2])
+            return True
+
+        h.tool = slow_tool
+        first = threading.Thread(target=h.main, args=(["bluetooth", "block"],))
+        first.start()
+        self.assertTrue(inside.wait(5))
+        second = threading.Thread(target=h.main, args=(["bluetooth", "unblock"],))
+        second.start()
+        second.join(0.5)
+        self.assertTrue(second.is_alive(), "the second run must wait for the lock")
+        self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "true\n")
+        release.set()
+        first.join(5)
+        second.join(5)
+        self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "false\n")
+        self.assertEqual(events, [("rfkill", "block"), ("rfkill", "unblock")])
 
     def test_bluetooth_choice_is_written_and_reset_removes_everything(self):
         h = self.helper

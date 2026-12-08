@@ -31,6 +31,7 @@ OVERRIDES = f"{ROOT}/var/lib/ck/overrides"
 BLUETOOTH_FILE = f"{OVERRIDES}/block_bluetooth"
 WIFI_FILE = f"{OVERRIDES}/wifi"
 KEYFILE = f"{ROOT}/etc/NetworkManager/system-connections/ck-wifi-local.nmconnection"
+SIGNED_KEYFILE = f"{ROOT}/etc/NetworkManager/system-connections/ck-wifi.nmconnection"
 SIGNED_SETTINGS = f"{ROOT}/etc/ck/config.json"
 CONNECTION = "ck-wifi-local"
 # Higher than ck-wifi (0), so the admin's network wins when both are in range.
@@ -181,9 +182,14 @@ def reset():
         remove(path)
     tool("nmcli", "connection", "delete", CONNECTION)
     remove(KEYFILE)
+    # An unlink is not durable until its folder is synced; otherwise a power cut could bring an override back.
+    for folder in (OVERRIDES, os.path.dirname(KEYFILE)):
+        if os.path.isdir(folder):
+            sync_folder(folder)
     tool("nmcli", "connection", "reload")
-    # Both steps always run; either one failing means the stick did not fully follow the signed settings.
-    network = tool("nmcli", "connection", "up", "ck-wifi")
+    # Both steps always run; either one failing means the stick did not fully follow the signed settings. Signed
+    # settings may carry no Wi-Fi (ck-agent then removes ck-wifi), and there is nothing to activate in that case.
+    network = tool("nmcli", "connection", "up", "ck-wifi") if os.path.exists(SIGNED_KEYFILE) else True
     radio = tool("rfkill", "block" if blocked else "unblock", "bluetooth")
     return 0 if network and radio else 3
 
