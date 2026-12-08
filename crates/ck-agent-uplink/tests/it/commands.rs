@@ -284,12 +284,16 @@ fn the_heartbeat_reply_carries_the_commands() {
     let sent = signed(command("c-9", Action::Shutdown));
     let body = serde_json::to_string(&HeartbeatReply {
         commands: vec![sent.clone()],
-        hub_time: None,
+        hub_time: Some("2026-12-08T10:00:00Z".parse().expect("time")),
     })
     .expect("json");
     let dir = TempDir::new().expect("temp dir");
     let reply = heartbeat_to(&hub_answering(&body), &dir);
     assert_eq!(reply.commands, [sent]);
+    assert_eq!(
+        reply.hub_time,
+        Some("2026-12-08T10:00:00Z".parse().expect("time"))
+    );
 }
 
 #[test]

@@ -404,6 +404,8 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
     struct Raw {
         #[serde(default)]
         commands: Vec<serde_json::Value>,
+        // Optional and unsigned: a malformed value is dropped, never the commands beside it.
+        hub_time: Option<serde_json::Value>,
     }
     let raw: Raw = match serde_json::from_slice(answer) {
         Ok(raw) => raw,
@@ -428,7 +430,9 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
         .collect();
     HeartbeatReply {
         commands,
-        hub_time: None,
+        hub_time: raw
+            .hub_time
+            .and_then(|value| serde_json::from_value(value).ok()),
     }
 }
 
