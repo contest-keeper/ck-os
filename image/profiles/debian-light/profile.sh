@@ -62,6 +62,18 @@ table Icon
 end
 EOF
   chroot "$1" chown admin:admin /home/admin/.idesktop/unlock.lnk
+  cat >"$1/home/admin/.idesktop/settings.lnk" <<'EOF'
+table Icon
+  Caption: Stick settings
+  Command: /usr/local/bin/ck-admin-settings
+  Icon: /usr/share/pixmaps/ck-messages.png
+  Width: 48
+  Height: 48
+  X: 220
+  Y: 130
+end
+EOF
+  chroot "$1" chown admin:admin /home/admin/.idesktop/settings.lnk
 }
 
 # add_light_menu_item ROOT DESKTOP_FILE MENU: a start menu entry for an app the admin added to the image.

@@ -25,6 +25,23 @@ pub const BLOCK_BLUETOOTH: &str = "/etc/ck/block-bluetooth";
 /// failed attempt is tried again at the next boot.
 const UNBLOCK_BLUETOOTH_PENDING: &str = "/etc/ck/unblock-bluetooth";
 
+/// The admin's own Bluetooth choice from the stick (ck-admin-settings-apply): `true` or `false`.
+const BLUETOOTH_OVERRIDE: &str = "/var/lib/ck/overrides/block_bluetooth";
+
+/// Whether Bluetooth is to be blocked at this boot. The admin's choice made on the stick beats the signed
+/// settings until the admin resets it; a missing or unreadable file means no choice was made.
+#[must_use]
+pub fn block_bluetooth_wanted(root: &Root, signed: bool) -> bool {
+    match fs::read_to_string(root.path(BLUETOOTH_OVERRIDE))
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("true") => true,
+        Ok("false") => false,
+        _ => signed,
+    }
+}
+
 /// Whether Bluetooth still has to be switched on again after an earlier boot blocked it.
 #[must_use]
 pub fn bluetooth_unblock_pending(root: &Root) -> bool {
@@ -70,7 +87,7 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
 
     // First, so the radio's marker is kept even when a later file write fails: the agent blocks or unblocks
     // the radio at this boot whatever else went wrong, and the next boot has to know which.
-    if settings.block_bluetooth {
+    if block_bluetooth_wanted(root, settings.block_bluetooth) {
         write(
             root,
             BLOCK_BLUETOOTH,
