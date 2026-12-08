@@ -16,6 +16,8 @@ use clap::{Parser, Subcommand};
 
 mod admin_account;
 mod alerts;
+mod bluetooth;
+mod connectivity;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -367,6 +369,20 @@ fn now() -> ck_protocol::Timestamp {
     ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc())
 }
 
+/// What runs beside the heartbeats: the messages window, the proxy alerts and the Bluetooth alerts.
+fn watch_in_background(
+    root: &std::path::Path,
+    uplink: &Uplink,
+    once: bool,
+) -> bluetooth::SharedTraffic {
+    if once {
+        return bluetooth::SharedTraffic::default();
+    }
+    answer_messages(root, uplink);
+    alerts::watch(root, &root.join(PROXY_LOG), &root.join(VJUDGE_RUNS));
+    bluetooth::watch(root)
+}
+
 /// Lets two threads use the one queue.
 struct Shared(std::sync::Arc<dyn ck_capture::EventSink>);
 
@@ -535,10 +551,8 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         }
     };
 
-    if !once {
-        answer_messages(root, &uplink);
-        alerts::watch(root, &root.join(PROXY_LOG), &root.join(VJUDGE_RUNS));
-    }
+    let mut connectivity =
+        connectivity::Collector::new(root, watch_in_background(root, &uplink, once));
     if !enrolled(&uplink, once) {
         return ExitCode::FAILURE;
     }
@@ -549,10 +563,11 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     let mut notice = offline::Notice::default();
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
-        let heartbeat = uplink.next_heartbeat(
+        let mut heartbeat = uplink.next_heartbeat(
             now(),
             recorder_state(root, uplink.recording_mode(), running),
         );
+        heartbeat.connectivity = Some(connectivity.collect());
         let result = uplink.send_heartbeat(&url, &heartbeat);
         // Say it once when reporting starts to fail and once when it works again, not every 15 s.
         match &result {
