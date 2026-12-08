@@ -20,7 +20,7 @@ STUBS = {
     "ipcs": '#!/bin/sh\nprintf "shmid perms cuid cgid uid gid\n7 600 contestant x contestant x\n8 600 root x root x\n"\n',
     "sleep": "#!/bin/sh\n",
 }
-for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync"):
+for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync", "ck-quota"):
     STUBS[name] = LOG
 # Nothing is active unless a test says so (3 is systemctl's "inactive").
 STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || { echo inactive; exit 3; }\n'
@@ -53,6 +53,18 @@ class TeamResetTests(unittest.TestCase):
 
     def calls_text(self):
         return self.calls.read_text()
+
+    def test_the_disk_limit_is_worked_out_again_after_the_new_account_exists(self):
+        self.assertEqual(self.run_reset().returncode, 0)
+        calls = self.calls_text().splitlines()
+        useradd = next(i for i, line in enumerate(calls) if line.startswith("useradd"))
+        self.assertIn("ck-quota", [line.strip() for line in calls[useradd + 1:]])
+
+    def test_a_failed_quota_run_does_not_stop_the_reset(self):
+        (self.bin / "ck-quota").write_text("#!/bin/sh\nexit 1\n")
+        result = self.run_reset()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ck-quota ended with status", result.stderr)
 
     def test_a_reset_during_a_hub_lock_ends_the_lock(self):
         marker = self.root / "run/ck-screen/session"

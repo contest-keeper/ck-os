@@ -362,9 +362,17 @@ LOOP=$(losetup --find --show --partscan "$IMG")
 mkfs.vfat -F 32 -n EFI -i "$ESP_SERIAL" "${LOOP}p2" >/dev/null
 mkfs.vfat -F 16 -n CKCONFIG -i "$CFG_SERIAL" "${LOOP}p3" >/dev/null
 # E2FSPROGS_FAKE_TIME fixes the creation time; hash_seed and the UUID are otherwise random.
-E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" -E hash_seed="$HASH_SEED" "${LOOP}p4"
+# The filesystem that holds /home gets the ext4 quota feature (user quota, kept in hidden inodes, so there is
+# nothing to scan at boot): ck-quota caps the contestant's disk use. That is CKSTATE on a --read-only-root image,
+# and CKROOT otherwise.
+ROOT_QUOTA=(-E "hash_seed=$HASH_SEED,quotatype=usrquota" -O quota)
+STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota" -O quota)
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
-  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" -E hash_seed="$STATE_HASH_SEED" "${LOOP}p$STATE_PART"
+  ROOT_QUOTA=(-E hash_seed="$HASH_SEED")
+fi
+E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" "${ROOT_QUOTA[@]}" "${LOOP}p4"
+if [[ $READ_ONLY_ROOT -eq 1 ]]; then
+  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" "${STATE_QUOTA[@]}" "${LOOP}p$STATE_PART"
 fi
 
 echo "== mount and install base system"
@@ -424,7 +432,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
   --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
   "${JVM_HOOKS[@]}" \
@@ -550,7 +558,7 @@ done < <(read_manifest "$REPO/image/patch/remove-files.txt")
 
 echo "== configure"
 cat >"$MNT/etc/fstab" <<'EOF'
-LABEL=CKROOT / ext4 noatime,errors=remount-ro 0 1
+LABEL=CKROOT / ext4 noatime,usrquota,errors=remount-ro 0 1
 LABEL=EFI /boot/efi vfat umask=0077 0 1
 /tmp /tmp none bind,nosuid,nodev 0 0
 /home /home none bind,nosuid,nodev 0 0
@@ -564,7 +572,7 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   # only things that last, and they come from the state partition.
   cat >"$MNT/etc/fstab" <<'EOF'
 LABEL=EFI /boot/efi vfat umask=0077 0 1
-LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,errors=remount-ro 0 2
+LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,usrquota,errors=remount-ro 0 2
 /state/var /var none bind 0 0
 /state/home /home none bind,nosuid,nodev 0 0
 /tmp /tmp none bind,nosuid,nodev 0 0
@@ -788,7 +796,7 @@ EOF
 chmod 0644 "$MNT/usr/share/doc/codium/copyright" "$MNT/usr/share/doc/firefox/copyright"
 # One network manager (NetworkManager): systemd-networkd would also configure the links, so it is masked.
 chroot "$MNT" systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
-chroot "$MNT" systemctl enable ck-grow-root.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service
+chroot "$MNT" systemctl enable ck-grow-root.service ck-quota.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service
 chroot "$MNT" systemctl enable ck-recording-upload.timer
 # UEFI with Secure Boot: Canonical's signed shim and signed GRUB, which trust the Canonical-signed kernel.
 # --removable also writes EFI/BOOT/BOOTX64.EFI so any UEFI machine and OVMF find it without NVRAM entries.
