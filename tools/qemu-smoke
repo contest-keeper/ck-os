@@ -233,9 +233,9 @@ run_checks() {
     # A numeric address and a port other than 80/443 are refused even for an allowed name (Squid answers 403).
     "curl $proxy -w 'CK110_ip_%{http_code}\n' http://93.184.216.34/"
     "curl $proxy -w 'CK111_port_%{http_code}\n' http://example.com:8080/"
-    # The contestant may fill part of the free space but not past the disk quota; afterwards a root-owned service (the
+    # The contestant may fill a quarter of the free space (the quota is at least free minus 2 GiB, which a small test disk makes under half) but not past the disk quota; afterwards a root-owned service (the
     # agent) can still write its queue, and the first-boot unit has set the limit.
-    'f=$(df -B1 --output=avail /home | tail -1 | tr -d " "); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/2)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/10)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_half_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0) | tee /tmp/ck112'
+    'f=$(df -B1 --output=avail /home | tail -1 | tr -d " "); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/4)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/10)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_part_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0) | tee /tmp/ck112'
     'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
     'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
     'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
@@ -290,7 +290,6 @@ run_checks() {
     'f=$(mktemp --suffix=.cpp); chmod 0644 "$f"; printf "int main(){__builtin_puts(\"hello-ck\");}\n" >"$f"; echo CK66_run_$(runuser -u contestant -- ck-run-file "$f" 2>&1 | grep -c hello-ck)_gdb_$(command -v gdb | wc -l)_task_$(grep -c ck-run-file /home/contestant/.config/VSCodium/User/tasks.json)'
     'd=$(runuser -u contestant -- mktemp -d); echo "int main(){int n=0; __builtin_scanf(\"%d\",&n);" >$d/s.cpp; echo "int sum=2*n+1;" >>$d/s.cpp; echo "return sum!=41;}" >>$d/s.cpp; echo 20 >$d/in; runuser -u contestant -- g++ -g -O0 -o $d/s $d/s.cpp; echo CK67_debug_$(runuser -u contestant -- gdb -batch -nx -ex "break s.cpp:3" -ex "run <$d/in" -ex "print sum" $d/s 2>&1 | grep -c "= 41")_ext_$(grep -c "readFileSync(ttyFileOutput).includes" /usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js)_codeblocks_$(grep -c /usr/bin/gdb /home/contestant/.config/codeblocks/default.conf)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
-    'echo CKQ_diag $(cat /tmp/ck112) opts=$(findmnt -no OPTIONS /) quotaon=$(quotaon -ups / 2>&1 | tr -s "[:space:]" " ") rep=$(repquota -u / 2>&1 | tr -s "[:space:]" " " | cut -c1-300) avail=$(df -B1 --output=avail /home | tail -1)'
     'echo CK_$((1+1))_DONE'
   )
   # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
@@ -362,7 +361,7 @@ run_checks() {
   expect 'CK6_200' 'the allowed site works again once ck-capture is back'
   expect 'CK110_ip_403' 'a request to a bare IP address is refused, whatever the reverse DNS name of that address is'
   expect 'CK111_port_403' 'an allowed site on a port other than 80 or 443 is refused'
-  expect 'CK112_quota_half_0_past_refused_queue_0_unit_enabled_marker_1' 'the contestant can use half of the free space but not past the disk quota, and the agent can still write its queue afterwards'
+  expect 'CK112_quota_part_0_past_refused_queue_0_unit_enabled_marker_1' 'the contestant can use a quarter of the free space but not past the disk quota, and the agent can still write its queue afterwards'
   expect 'CK7__40_200_' '40 parallel requests (20 at a time) to the allowed site all succeed'
   expect 'CK8_1_session' 'the contestant is logged in on the desktop by itself (autologin)'
   # Contestants need Wi-Fi (decision of 2026-11-20): the standard network menu is in the panel and
