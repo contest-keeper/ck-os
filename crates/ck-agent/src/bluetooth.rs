@@ -155,19 +155,24 @@ impl Monitor {
                 traffic.received += bytes;
             }
         }
+        let mut over_limit = None;
         if sent {
             link.sent += payload.len() as u64;
             // Found again on every packet past the limit: the limiter decides what is sent and when, so a
-            // finding it refuses during a pause is offered again after it, not lost.
+            // finding it refuses during a pause is offered again after it, not lost. The packet is still read
+            // for channel requests below, so the heartbeat lists a channel opened after the limit too.
             if link.sent >= SENT_LIMIT {
                 let what = format!("Bluetooth: sent {} KiB to {device}", link.sent / 1024);
-                return Some(Finding { device, what });
+                over_limit = Some(Finding {
+                    device: device.clone(),
+                    what,
+                });
             }
         }
         // Only the first fragment of a packet starts with the L2CAP header.
         let boundary = (header >> 12) & 0b11;
         if boundary != 0b00 && boundary != 0b10 {
-            return None;
+            return over_limit;
         }
         let mut finding = None;
         for psm in channel_requests(payload) {
@@ -191,7 +196,7 @@ impl Monitor {
                 });
             }
         }
-        finding
+        finding.or(over_limit)
     }
 }
 
@@ -577,6 +582,22 @@ mod tests {
         assert_eq!(
             monitor.traffic()["11:22:33:44:55:66"].channels,
             ["SDP", "L2CAP PSM 0x1001"]
+        );
+    }
+
+    #[test]
+    fn a_channel_opened_after_the_byte_limit_is_still_listed() {
+        let mut data = 0x0b_u16.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 1022]);
+        let mut monitor = Monitor::default();
+        monitor.packet(EVENT, 0, &connection_complete(0x0b, PHONE));
+        for _ in 0..100 {
+            monitor.packet(ACL_TX, 0, &data);
+        }
+        monitor.packet(ACL_TX, 0, &connection_request(0x0b, 0x0003));
+        assert_eq!(
+            monitor.traffic()["11:22:33:44:55:66"].channels,
+            ["RFCOMM (file transfer)"]
         );
     }
 

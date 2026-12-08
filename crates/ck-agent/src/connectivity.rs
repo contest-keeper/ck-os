@@ -146,22 +146,6 @@ fn terse_fields(line: &str) -> Vec<String> {
     fields
 }
 
-/// Undoes the escapes of one value (`\:` and `\\`) without splitting it at colons.
-fn unescape(value: &str) -> String {
-    let mut text = String::new();
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(next) = chars.next() {
-                text.push(next);
-            }
-        } else {
-            text.push(c);
-        }
-    }
-    text
-}
-
 /// What nmcli prints for nothing.
 fn something(text: &str) -> Option<String> {
     let text = text.trim();
@@ -184,15 +168,14 @@ fn parse_interfaces(text: &str) -> Vec<Interface> {
     let mut all: Vec<Interface> = Vec::new();
     for line in text.lines() {
         // `device show` is multiline output: a value may hold colons (IPv6), and the first colon ends the key.
-        // Escapes are undone too, in case a version of nmcli escapes them.
+        // Nothing is unescaped: this output does not escape, so a backslash in a name is the name's own.
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let value = &unescape(value);
         let key = key.split('[').next().unwrap_or_default();
         if key == "GENERAL.DEVICE" {
             all.push(Interface {
-                name: value.clone(),
+                name: value.to_owned(),
                 ..Interface::default()
             });
             continue;
@@ -431,7 +414,7 @@ fn clean_list(list: &mut Vec<String>) {
 mod tests {
     use super::*;
 
-    // Stripped from a laptop on venue Wi-Fi with a docking-station cable. Colons in values are escaped.
+    // Stripped from a laptop on venue Wi-Fi with a docking-station cable. The multiline `device show` form does not escape colons.
     const DEVICES: &str = "\
 GENERAL.DEVICE:wlp2s0
 GENERAL.TYPE:wifi
@@ -441,9 +424,9 @@ IP4.ADDRESS[1]:192.168.1.20/24
 IP4.GATEWAY:192.168.1.1
 IP4.DNS[1]:192.168.1.1
 IP4.DNS[2]:9.9.9.9
-IP6.ADDRESS[1]:2001\\:db8\\:1\\:\\:20/64
-IP6.ADDRESS[2]:fe80\\:\\:1c2f\\:55ff\\:fe01\\:2/64
-IP6.GATEWAY:fe80\\:\\:1
+IP6.ADDRESS[1]:2001:db8:1::20/64
+IP6.ADDRESS[2]:fe80::1c2f:55ff:fe01:2/64
+IP6.GATEWAY:fe80::1
 
 GENERAL.DEVICE:enp3s0
 GENERAL.TYPE:ethernet
@@ -465,7 +448,7 @@ IP4.GATEWAY:
 GENERAL.DEVICE:wlp2s0
 GENERAL.TYPE:wifi
 GENERAL.STATE:100 (connected)
-GENERAL.CONNECTION:Venue Guest
+GENERAL.CONNECTION:Office\\LAN
 IP6.ADDRESS[1]:2001:db8:1::20/64
 IP6.GATEWAY:2001:db8:1::1
 IP6.DNS[1]:2001:4860:4860::8888
@@ -523,11 +506,15 @@ no::AA\\:BB\\:CC\\:00\\:00\\:02:40:2437 MHz:WPA2
     }
 
     #[test]
-    fn ipv6_values_with_unescaped_colons_are_kept() {
+    fn ipv6_values_and_backslashes_of_the_multiline_form_are_kept() {
         let interfaces = parse_interfaces(DEVICES_UNESCAPED_IPV6);
         assert_eq!(interfaces[0].addresses, ["2001:db8:1::20/64"]);
         assert_eq!(interfaces[0].gateway.as_deref(), Some("2001:db8:1::1"));
         assert_eq!(interfaces[0].dns, ["2001:4860:4860::8888"]);
+        assert_eq!(
+            interfaces[0].connection, "Office\\LAN",
+            "a backslash is kept"
+        );
     }
 
     #[test]
