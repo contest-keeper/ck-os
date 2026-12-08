@@ -79,7 +79,7 @@ class QuotaTests(unittest.TestCase):
         self.assertTrue((self.root / "var/lib/ck/quota-applied").exists())
 
     def test_the_desktop_requires_the_quota_unit_so_a_failed_quota_blocks_login(self):
-        conf = SCRIPT.parents[4] / "etc/systemd/system/display-manager.service.d/ck-quota.conf"
+        conf = SCRIPT.parents[3] / "etc/systemd/system/display-manager.service.d/ck-quota.conf"
         lines = conf.read_text().splitlines()
         self.assertIn("Requires=ck-quota.service", lines)
         self.assertIn("After=ck-quota.service", lines)
