@@ -475,7 +475,11 @@ fn self_test(
         tracing::info!("not a test machine, no self-test report");
         return ExitCode::SUCCESS;
     }
-    let report = self_test::collect(root, &self_test::systemctl_state);
+    let report = self_test::collect(
+        root,
+        &self_test::systemctl_state,
+        &hub_commands::capture_for,
+    );
     let block = ck_selftest::to_serial_block(&report);
     let written = match serial {
         Some(port) => OpenOptions::new()

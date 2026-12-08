@@ -658,6 +658,8 @@ if [[ -f $MNT/etc/grub.d/30_uefi-firmware ]]; then chmod -x "$MNT/etc/grub.d/30_
 # The password change date is fixed, or /etc/shadow would differ between two builds.
 last_change=$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)
 chroot "$MNT" useradd --create-home --shell /bin/bash contestant
+# The self-test compiles its hello-worlds as this user: no home, no login, no password (ck-selftest-lang).
+chroot "$MNT" useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ck-selftest
 # Ubuntu's sudoers gives a group named admin sudo, so the group must be new: groupadd stops the build when a package
 # already made one, whoever is in it.
 chroot "$MNT" groupadd admin

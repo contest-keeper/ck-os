@@ -6,8 +6,10 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 use ck_agent_config::read_trimmed;
+use ck_protocol::Check;
 use ck_selftest::{Applied, Report, UnitState};
 
 /// The services the VM test cares about.
@@ -54,12 +56,167 @@ fn oem_strings(raw: &[u8]) -> impl Iterator<Item = &[u8]> {
     raw.get(formatted..).unwrap_or_default().split(|b| *b == 0)
 }
 
-pub fn collect(root: &Path, unit_state: &dyn Fn(&str) -> UnitState) -> Report {
+/// Runs a program for at most that many seconds and returns what it printed.
+pub type Runner<'a> = &'a dyn Fn(u64, &str, &[&str]) -> Result<String, String>;
+
+pub fn collect(root: &Path, unit_state: &dyn Fn(&str) -> UnitState, run: Runner) -> Report {
+    let units: Vec<UnitState> = UNITS.iter().map(|unit| unit_state(unit)).collect();
+    // Only the real machine has compilers, judges and units to try; a scratch root has none of them.
+    let checks = if root == Path::new("/") {
+        checks(root, run, &units)
+    } else {
+        Vec::new()
+    };
     Report {
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
         uptime_seconds: uptime(root),
         applied: applied(root),
-        units: UNITS.iter().map(|unit| unit_state(unit)).collect(),
+        units,
+        checks,
+    }
+}
+
+/// The root-only helper that compiles and runs one language's hello-world as `ck-selftest`.
+const LANG_HELPER: &str = "/usr/local/sbin/ck-selftest-lang";
+/// What the helper prints when the program ran and printed the expected line.
+const LANG_OK: &str = "ck-selftest-ok";
+/// Each language and its time limit in seconds; Kotlin's compiler is slow.
+const LANGUAGES: [(&str, u64); 5] = [
+    ("c", 20),
+    ("cpp", 20),
+    ("java", 20),
+    ("python3", 20),
+    ("kotlin", 60),
+];
+const IDES: [(&str, &str); 3] = [
+    ("vscodium", "codium"),
+    ("codeblocks", "codeblocks"),
+    ("geany", "geany"),
+];
+/// A unit that restarted this often since boot is crash looping.
+const MAX_RESTARTS: u64 = 3;
+/// The recorder's own minimum (`MIN_FREE_MB` in ck-recorder).
+const MIN_FREE_BYTES: u64 = 1500 * 1024 * 1024;
+const PROXY: &str = "http://127.0.0.1:3128";
+/// Keeps the list within the protocol's 64 checks.
+const MAX_JUDGE_CHECKS: usize = 20;
+
+/// The checks of the plan's 4a that the agent can make by itself. `hub` and `clock` need the uplink's
+/// last reply and `protection` comes from W2a: they are added where the report is sent (step 4.4).
+fn checks(root: &Path, run: Runner, units: &[UnitState]) -> Vec<Check> {
+    let mut checks = Vec::new();
+    for (lang, seconds) in LANGUAGES {
+        checks.push(timed(format!("lang.{lang}"), || {
+            let out = run(seconds, LANG_HELPER, &[lang])?;
+            if out.trim() == LANG_OK {
+                Ok(())
+            } else {
+                Err("the program did not print the expected line".to_owned())
+            }
+        }));
+    }
+    for (name, program) in IDES {
+        checks.push(timed(format!("ide.{name}"), || {
+            run(5, program, &["--version"]).map(|_| ())
+        }));
+    }
+    for unit in units {
+        checks.push(timed(format!("unit.{}", unit.name), || {
+            if unit.active != "active" {
+                return Err(format!("the unit is {}", unit.active));
+            }
+            let restarts = run(
+                1,
+                "systemctl",
+                &["show", "-p", "NRestarts", "--value", &unit.name],
+            )?;
+            match restarts.trim().parse::<u64>() {
+                Ok(n) if n < MAX_RESTARTS => Ok(()),
+                Ok(n) => Err(format!("restarted {n} times")),
+                Err(_) => Err("the restart count cannot be read".to_owned()),
+            }
+        }));
+    }
+    for site in allowed_domains(root).into_iter().take(MAX_JUDGE_CHECKS) {
+        checks.push(timed(format!("proxy.judge.{site}"), || {
+            judge_answers(run, &site)
+        }));
+    }
+    checks.push(timed("recorder".to_owned(), || recorder_is_recording(root)));
+    checks.push(timed("disk".to_owned(), || enough_disk(run)));
+    checks
+}
+
+fn timed(name: String, check: impl FnOnce() -> Result<(), String>) -> Check {
+    let start = Instant::now();
+    let result = check();
+    Check {
+        name,
+        ok: result.is_ok(),
+        // One line of at most 200 characters, as the protocol wants.
+        detail: result.err().map(|text| {
+            text.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(200)
+                .collect()
+        }),
+        duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
+
+/// A HEAD request through the proxy from the network slice, with a header the capture ignores.
+fn judge_answers(run: Runner, site: &str) -> Result<(), String> {
+    let url = format!("https://{site}/");
+    let code = run(
+        8,
+        "systemd-run",
+        &[
+            "--quiet",
+            "--wait",
+            "--pipe",
+            "--slice=cknet.slice",
+            "curl",
+            "-s",
+            "-I",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-x",
+            PROXY,
+            "-H",
+            "X-CK-Selftest: 1",
+            "--max-time",
+            "5",
+            &url,
+        ],
+    )?;
+    match code.trim().chars().next() {
+        Some('2' | '3') => Ok(()),
+        _ => Err(format!("the answer was {}", code.trim())),
+    }
+}
+
+fn recorder_is_recording(root: &Path) -> Result<(), String> {
+    if recording_mode(root).as_deref() == Some("off") {
+        return Ok(());
+    }
+    match read_trimmed(root, "run/ck-recorder/state").as_deref() {
+        Some("recording") => Ok(()),
+        other => Err(format!("the recorder is {}", other.unwrap_or("unknown"))),
+    }
+}
+
+fn enough_disk(run: Runner) -> Result<(), String> {
+    // Free blocks and block size, the same count the recorder makes.
+    let out = run(2, "stat", &["-f", "-c", "%f %S", "/var/lib/ck/recordings"])?;
+    let mut numbers = out.split_whitespace().map(str::parse::<u64>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(blocks)), Some(Ok(size))) if blocks.saturating_mul(size) >= MIN_FREE_BYTES => {
+            Ok(())
+        }
+        (Some(Ok(_)), Some(Ok(_))) => Err("less free space than the recorder needs".to_owned()),
+        _ => Err("the free space cannot be read".to_owned()),
     }
 }
 
@@ -290,6 +447,108 @@ fn wallpaper_matches(root: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runner that answers from a list of (program, argument) -> answer.
+    fn fake<'a>(
+        answers: &'a [(&'a str, &'a str, Result<&'a str, &'a str>)],
+    ) -> impl Fn(u64, &str, &[&str]) -> Result<String, String> + 'a {
+        move |_, program, args| {
+            let joined = args.join(" ");
+            answers
+                .iter()
+                .find(|(p, a, _)| *p == program && joined.contains(a))
+                .map_or(Err(format!("{program} is not here")), |(_, _, answer)| {
+                    answer.map(str::to_owned).map_err(str::to_owned)
+                })
+        }
+    }
+
+    fn scratch_with_domains() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("dir");
+        let squid = dir.path().join("etc/squid");
+        fs::create_dir_all(&squid).expect("squid");
+        fs::write(squid.join("acl_allowed_domains.txt"), ".judge.example\n").expect("acl");
+        dir
+    }
+
+    fn find<'a>(checks: &'a [Check], name: &str) -> &'a Check {
+        checks.iter().find(|c| c.name == name).expect(name)
+    }
+
+    #[test]
+    fn each_check_reports_from_what_its_program_says() {
+        let dir = scratch_with_domains();
+        fs::create_dir_all(dir.path().join("run/ck-recorder")).expect("run");
+        fs::write(dir.path().join("run/ck-recorder/state"), "recording\n").expect("state");
+        let run = fake(&[
+            (
+                "/usr/local/sbin/ck-selftest-lang",
+                "kotlin",
+                Err("ended with 124"),
+            ),
+            (
+                "/usr/local/sbin/ck-selftest-lang",
+                "java",
+                Ok("something else"),
+            ),
+            (
+                "/usr/local/sbin/ck-selftest-lang",
+                "",
+                Ok("ck-selftest-ok\n"),
+            ),
+            ("codium", "--version", Ok("1.0")),
+            ("geany", "--version", Ok("2.0")),
+            ("systemctl", "ck-uplink", Ok("5\n")),
+            ("systemctl", "", Ok("0\n")),
+            ("systemd-run", "", Ok("200")),
+            ("stat", "", Ok("1000000 4096\n")),
+        ]);
+        let units = ["ck-config", "ck-uplink"].map(|name| UnitState {
+            name: name.to_owned(),
+            active: "active".to_owned(),
+            enabled: "enabled".to_owned(),
+        });
+        let checks = checks(dir.path(), &run, &units);
+
+        assert!(find(&checks, "lang.c").ok);
+        assert!(!find(&checks, "lang.kotlin").ok);
+        assert!(!find(&checks, "lang.java").ok);
+        assert!(find(&checks, "ide.vscodium").ok);
+        // The fake has no codeblocks: a missing program is a failed check, never a skipped one.
+        assert!(!find(&checks, "ide.codeblocks").ok);
+        assert!(find(&checks, "unit.ck-config").ok);
+        assert_eq!(
+            find(&checks, "unit.ck-uplink").detail.as_deref(),
+            Some("restarted 5 times")
+        );
+        assert!(find(&checks, "proxy.judge.judge.example").ok);
+        assert!(find(&checks, "recorder").ok);
+        assert!(find(&checks, "disk").ok);
+        assert!(checks.iter().all(Check::is_valid), "{checks:?}");
+    }
+
+    #[test]
+    fn a_stopped_unit_a_blocked_judge_a_full_disk_and_a_silent_recorder_fail() {
+        let dir = scratch_with_domains();
+        let run = fake(&[
+            ("systemd-run", "", Ok("403")),
+            ("stat", "", Ok("10 4096\n")),
+        ]);
+        let units = [UnitState {
+            name: "squid".to_owned(),
+            active: "failed".to_owned(),
+            enabled: "enabled".to_owned(),
+        }];
+        let checks = checks(dir.path(), &run, &units);
+        for name in [
+            "unit.squid",
+            "proxy.judge.judge.example",
+            "recorder",
+            "disk",
+        ] {
+            assert!(!find(&checks, name).ok, "{name}");
+        }
+    }
 
     fn radio(root: &Path, name: &str, kind: &str, soft: &str, hard: &str) {
         let folder = root.join("sys/class/rfkill").join(name);

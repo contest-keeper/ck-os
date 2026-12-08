@@ -16,6 +16,10 @@ pub struct Report {
     pub uptime_seconds: f64,
     pub applied: Applied,
     pub units: Vec<UnitState>,
+    /// The checks of the self-test (`lang.*`, `ide.*`, `unit.*`, ...): the same list the `SelfTest`
+    /// event carries. Empty from an older agent.
+    #[serde(default)]
+    pub checks: Vec<ck_protocol::Check>,
 }
 
 /// What the agent actually wrote to the system, read back from the system's own files.
@@ -122,6 +126,7 @@ mod tests {
                 active: "active".to_owned(),
                 enabled: "enabled".to_owned(),
             }],
+            checks: Vec::new(),
         }
     }
 

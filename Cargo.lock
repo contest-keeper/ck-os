@@ -241,6 +241,7 @@ dependencies = [
 name = "ck-selftest"
 version = "0.1.0"
 dependencies = [
+ "ck-protocol",
  "serde",
  "serde_json",
 ]
