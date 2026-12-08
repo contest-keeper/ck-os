@@ -284,11 +284,16 @@ fn the_heartbeat_reply_carries_the_commands() {
     let sent = signed(command("c-9", Action::Shutdown));
     let body = serde_json::to_string(&HeartbeatReply {
         commands: vec![sent.clone()],
+        hub_time: Some("2026-12-08T10:00:00Z".parse().expect("time")),
     })
     .expect("json");
     let dir = TempDir::new().expect("temp dir");
     let reply = heartbeat_to(&hub_answering(&body), &dir);
     assert_eq!(reply.commands, [sent]);
+    assert_eq!(
+        reply.hub_time,
+        Some("2026-12-08T10:00:00Z".parse().expect("time"))
+    );
 }
 
 #[test]
@@ -503,6 +508,7 @@ fn a_reply_with_two_full_site_lists_is_read() {
     };
     let reply = HeartbeatReply {
         commands: vec![list("c-old"), list("c-new")],
+        hub_time: None,
     };
     let body = serde_json::to_string(&reply).expect("json");
     assert!(body.len() > 90_000, "{}", body.len());

@@ -218,6 +218,11 @@ impl Uplink {
             event_head: None,
             // Filled in by the agent, which knows the network and Bluetooth tools.
             connectivity: None,
+            capabilities: Vec::new(),
+            contest_window_sha256: None,
+            queue: None,
+            protection: None,
+            clock_offset_ms: None,
         }
     }
 
@@ -399,6 +404,8 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
     struct Raw {
         #[serde(default)]
         commands: Vec<serde_json::Value>,
+        // Optional and unsigned: a malformed value is dropped, never the commands beside it.
+        hub_time: Option<serde_json::Value>,
     }
     let raw: Raw = match serde_json::from_slice(answer) {
         Ok(raw) => raw,
@@ -421,7 +428,12 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
                 .ok()
         })
         .collect();
-    HeartbeatReply { commands }
+    HeartbeatReply {
+        commands,
+        hub_time: raw
+            .hub_time
+            .and_then(|value| serde_json::from_value(value).ok()),
+    }
 }
 
 /// Whether this is the first time a skipped command is seen, so the Hub resending it at every
