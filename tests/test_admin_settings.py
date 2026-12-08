@@ -120,17 +120,32 @@ class HelperTests(unittest.TestCase):
             return True
 
         h.tool = slow_tool
+        # Mark the moment the second run reaches the lock, so the check below never depends on how fast it starts.
+        real_flock = h.fcntl.flock
+        attempts = []
+        second_at_lock = threading.Event()
+
+        def spy_flock(descriptor, operation):
+            attempts.append(1)
+            if len(attempts) == 2:
+                second_at_lock.set()
+            return real_flock(descriptor, operation)
+
         first = threading.Thread(target=h.main, args=(["bluetooth", "block"],))
-        first.start()
-        self.assertTrue(inside.wait(5))
         second = threading.Thread(target=h.main, args=(["bluetooth", "unblock"],))
-        second.start()
-        second.join(0.5)
-        self.assertTrue(second.is_alive(), "the second run must wait for the lock")
-        self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "true\n")
-        release.set()
-        first.join(5)
-        second.join(5)
+        try:
+            with mock.patch.object(h.fcntl, "flock", spy_flock):
+                first.start()
+                self.assertTrue(inside.wait(5))
+                second.start()
+                self.assertTrue(second_at_lock.wait(5))
+                second.join(0.3)
+                self.assertTrue(second.is_alive(), "the second run must wait for the lock")
+                self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "true\n")
+        finally:
+            release.set()
+            first.join(5)
+            second.join(5)
         self.assertEqual(Path(h.BLUETOOTH_FILE).read_text(), "false\n")
         self.assertEqual(events, [("rfkill", "block"), ("rfkill", "unblock")])
 
