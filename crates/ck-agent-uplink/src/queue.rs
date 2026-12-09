@@ -486,7 +486,8 @@ fn queue_error(what: &str, error: &std::io::Error) -> Error {
     Error::Queue(format!("{what}: {error}"))
 }
 
-pub(crate) fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
+/// Writes the file whole or not at all: a temporary file, synced, then renamed over the old one.
+pub fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
     let temporary = path.with_extension("tmp");
     let result = (|| -> std::io::Result<()> {
         let mut file: File = OpenOptions::new()
