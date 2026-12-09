@@ -916,6 +916,16 @@ fn queued_events_form_a_chain_that_carries_on_after_a_restart_and_starts_again_e
         4,
         "the old boot's events wait too"
     );
+    queue.archive(1).expect("old boot's first event was sent");
+    let mut uplink = uplink;
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    let status = heartbeat.queue.expect("reported queue");
+    assert_eq!(status.pending, 3);
+    assert_eq!(
+        status.oldest_pending_seq,
+        Some(1),
+        "the lowest sequence can be in a later boot"
+    );
 }
 
 #[test]

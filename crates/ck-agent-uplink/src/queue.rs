@@ -210,15 +210,22 @@ impl Queue {
             seq,
             hash: state.last_hash,
         });
-        let pending = self.waiting()?;
+        // shortcut: the lowest sequence needs a scan across boots, add an index if the outage rehearsal needs it.
+        let mut pending = 0_u32;
+        let mut oldest_pending_seq = None::<u64>;
+        for (_, event) in self.waiting()? {
+            pending = pending.saturating_add(1);
+            oldest_pending_seq =
+                Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
+        }
         let disk_free_mb = rustix::fs::statvfs(&self.dir)
             .map(|stat| stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024))
             .map_err(|error| queue_error("checking free space", &error.into()))?;
         Ok((
             head,
             QueueState {
-                pending: u32::try_from(pending.len()).unwrap_or(u32::MAX),
-                oldest_pending_seq: pending.iter().map(|(_, event)| event.seq).min(),
+                pending,
+                oldest_pending_seq,
                 disk_free_mb,
                 full_since: state.full_since,
                 ..QueueState::default()
@@ -308,32 +315,29 @@ impl Queue {
     /// The waiting events, oldest first, each with the number of its file. A file that cannot be
     /// read is set aside as `.bad` so it does not block the ones after it.
     pub fn pending(&self) -> Result<Vec<(u64, Event)>, Error> {
-        let mut found = self.waiting()?;
+        let mut found: Vec<_> = self.waiting()?.collect();
         // Once per flush, not once per refusal: a long backlog would scan the folder for each.
         self.prune_aside();
         found.sort_by_key(|(counter, _)| *counter);
         Ok(found)
     }
 
-    fn waiting(&self) -> Result<Vec<(u64, Event)>, Error> {
-        let mut found = Vec::new();
+    fn waiting(&self) -> Result<impl Iterator<Item = (u64, Event)>, Error> {
         let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
-        for entry in entries.flatten() {
+        Ok(entries.flatten().filter_map(|entry| {
             let path = entry.path();
-            let Some(counter) = pending_counter(&path) else {
-                continue;
-            };
+            let counter = pending_counter(&path)?;
             let event = fs::read(&path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Event>(&bytes).ok());
             if let Some(event) = event {
-                found.push((counter, event));
+                Some((counter, event))
             } else {
                 tracing::warn!(file = ?entry.file_name(), "the queued file is not an event; setting it aside");
                 let _ = fs::rename(&path, path.with_extension("bad"));
+                None
             }
-        }
-        Ok(found)
+        }))
     }
 
     /// Takes a sent event out of the sending order but keeps it as `.sent`, the stick's own copy.
