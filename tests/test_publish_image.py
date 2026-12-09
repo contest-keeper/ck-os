@@ -147,6 +147,40 @@ class ImagePublishTests(unittest.TestCase):
         self.assertEqual(images[1]["sha256"], self.sha)
         self.assertIn(f'attachment; filename="{NAME}"', uploads[0][1])
 
+    def protect(self, der=b"public certificate"):
+        (self.files / "keeper-os-1.2.3.build.txt").write_text(
+            "profile=ubuntu\ndebug_login=0\nserial_console=0\nconfig_public_keys=supplied\nsigned_uki=1\n")
+        if der is not None:
+            (self.files / "keeper-os-1.2.3.uki-cert.der").write_bytes(der)
+
+    def uploaded(self):
+        return [name for action, name, _ in self.storage()["calls"] if action == "upload"]
+
+    def test_a_signed_image_publishes_its_public_certificate(self):
+        self.protect()
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("images/keeper-os-1.2.3.uki-cert.der", self.uploaded())
+        self.assertNotIn("key", " ".join(n for n in self.uploaded() if n.endswith(".der")))
+
+    def test_an_unsigned_image_publishes_no_certificate(self):
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse([n for n in self.uploaded() if n.endswith(".der")])
+
+    def test_a_signed_image_without_its_certificate_is_refused(self):
+        self.protect(der=None)
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("uki-cert.der", run.stderr)
+        self.assertEqual(self.storage()["calls"], [])
+
+    def test_a_certificate_beside_an_unsigned_image_is_refused(self):
+        (self.files / "keeper-os-1.2.3.uki-cert.der").write_bytes(b"x")
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(self.storage()["calls"], [])
+
     def test_only_the_newest_two_images_of_each_family_stay(self):
         def listed(family, version):
             image_id = f"keeper-os-{version}"
