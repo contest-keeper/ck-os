@@ -131,6 +131,49 @@ fn a_valid_command_runs_once_and_is_acknowledged() {
 }
 
 #[test]
+fn only_a_newer_signed_contest_window_survives_reload_until_settings_change() {
+    let stick = stick();
+    let window = ck_protocol::ContestWindow {
+        start: at("2026-11-18T10:00:00Z"),
+        end: at("2026-11-18T15:00:00Z"),
+    };
+    let action = |end| Action::SetContestWindow {
+        start: window.start,
+        end,
+    };
+    let forged = ck_crypto::sign_command(
+        &Token::new("not-the-secret"),
+        command("window-forged", action(window.end)),
+    );
+    let reversed = signed(command("window-reversed", action(window.start)));
+    let mut newest = command("window-current", action(window.end));
+    newest.issued_at = now();
+    let older = signed(command("window-older", action(at("2026-11-18T12:00:00Z"))));
+    let uplink = stick.uplink();
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[forged, reversed], now(), &executor),
+        0
+    );
+    assert_eq!(stick.uplink().contest_window(), None);
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[signed(newest)], now(), &executor),
+        1
+    );
+    uplink.process_commands(&stick.queue, &[older], now(), &executor);
+    assert_eq!(stick.uplink().contest_window(), Some(window));
+    assert_eq!(
+        stick
+            .uplink()
+            .next_heartbeat(now(), RecorderState::Off)
+            .contest_window_sha256,
+        Some(window.sha256())
+    );
+    machine(stick.dir.path(), "http://127.0.0.1:10");
+    assert_eq!(stick.uplink().contest_window(), None);
+}
+
+#[test]
 fn a_forged_or_malformed_resend_leaves_the_archive_alone() {
     let stick = stick();
     let uplink = stick.uplink();

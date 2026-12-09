@@ -272,6 +272,10 @@ run_checks() {
     'u=$(id -u contestant); q() { runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query "$@"; }; echo CK28_shortcuts_terminal_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -ci terminal)_alttab_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -c "default/.Alt.Tab")'
     'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)'
     '/usr/local/bin/ck-screenshot >/tmp/ck-shot.jpg; echo CK94_screenshot_$?_$(od -An -tx1 -N2 /tmp/ck-shot.jpg | tr -d " ")'
+    'mkdir -p /run/ck; printf "{\"start\":\"%s\",\"end\":\"%s\",\"offset_ms\":0,\"approx\":true}\n" "$(date -u -d "5 minutes ago" +%FT%TZ)" "$(date -u -d "12 minutes" +%FT%TZ)" >/run/ck/countdown.json'
+    'sleep 3; runuser -u contestant -- ck-countdown --line | grep -q "Ends in"; text=$?'
+    'u=$(id -u contestant); if command -v icewm-session >/dev/null; then runuser -u contestant -- env DISPLAY=:0 xwininfo -root -tree | grep -q "Contest countdown"; else runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query -c xfce4-panel -lv | grep -q "ck-countdown --line"; fi; panel=$?'
+    'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
     'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/firefox.desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
@@ -414,6 +418,7 @@ run_checks() {
   expect 'CK26_networkd_masked_inactive_nm_active' 'systemd-networkd is masked and NetworkManager is the one network manager'
   expect 'CK27_terms_0_xterm_1' 'no terminal program except xterm (kept for the IDEs'"'"' Run)'
   expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
+  expect 'CK113_countdown_0_panel_0_ffd8' 'the contestant desktop shows the live countdown'
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
   expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (three programs, Messages and Refresh Connection)'
   if [[ $icewm -eq 1 ]]; then
@@ -428,20 +433,23 @@ run_checks() {
     expect 'CK100_zram_1_codium_autostart_0' 'compressed swap in memory is on and nothing starts VSCodium by itself'
     # No ^: the first line a command prints carries the guest shell's escape sequence in front.
     grep -o 'CKSIZE2 .*' "$log" | tr -d '\r'
-    if [[ -n ${CK_SCREENSHOT:-} ]]; then
-      local shot
-      for shot in "2 $CK_SCREENSHOT" "3 ${CK_SCREENSHOT%.jpg}-closed.jpg"; do
-        sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" && [[ -s ${shot#* } ]] || {
-          echo "FAIL screenshot ${shot%% *} could not be taken from the serial log" >&2
-          failed=1
-        }
-      done
-    fi
   else
     expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
     expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
     expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
     expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
+  fi
+  if [[ -n ${CK_SCREENSHOT:-} ]]; then
+    local -a screenshots=("4 ${CK_SCREENSHOT%.jpg}-countdown.jpg")
+    [[ $icewm -eq 0 ]] || screenshots+=("2 $CK_SCREENSHOT" "3 ${CK_SCREENSHOT%.jpg}-closed.jpg")
+    local shot
+    for shot in "${screenshots[@]}"; do
+      if ! sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" ||
+        [[ ! -s ${shot#* } ]]; then
+        echo "FAIL screenshot ${shot%% *} could not be taken from the serial log" >&2
+        failed=1
+      fi
+    done
   fi
   expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
   expect 'CK33_squidrestart_1' 'the contestant still cannot restart Squid itself'

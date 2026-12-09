@@ -115,6 +115,7 @@ impl Monitor {
         &mut self,
         root: &Path,
         settings: &Settings,
+        window: Option<ck_protocol::ContestWindow>,
         error: Option<&Error>,
     ) {
         let delay = settings
@@ -126,11 +127,7 @@ impl Monitor {
             })
             .map(|policy| Duration::from_secs(u64::from(policy.after_s)));
         // A missing contest end gives the fallback no deadline to close by.
-        let contest_over = || {
-            settings
-                .contest_window
-                .is_none_or(|window| crate::now() >= window.end)
-        };
+        let contest_over = || window.is_none_or(|window| crate::now() >= window.end);
         let hub = Hub::from_heartbeat(error);
         let mut inputs = Inputs {
             hub,

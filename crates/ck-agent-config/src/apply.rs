@@ -129,10 +129,12 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         format!("{}\n", settings.site.trim()).as_bytes(),
         0o644,
     )?;
+    let window = crate::effective_contest_window(root, &loaded.sha256, settings.contest_window);
+    crate::publish_countdown(root, window, None)?;
     write(
         root,
         RECORDING_CONF,
-        recording_conf(&loaded.config, time::OffsetDateTime::now_utc()).as_bytes(),
+        recording_conf(&loaded.config, window, time::OffsetDateTime::now_utc()).as_bytes(),
         0o644,
     )?;
 
@@ -304,10 +306,14 @@ pub(crate) fn image_list(root: &Root) -> Result<Option<String>, Error> {
 const MIN_START_DELAY_S: u64 = 30;
 
 /// Shell variables that `ck-recorder` reads with `.`.
-fn recording_conf(config: &StickConfig, now: time::OffsetDateTime) -> String {
+fn recording_conf(
+    config: &StickConfig,
+    window: Option<ck_protocol::ContestWindow>,
+    now: time::OffsetDateTime,
+) -> String {
     let recording = &config.settings.recording;
     // A stick that reboots inside the contest window records at once: the notice was shown at the first boot (L11).
-    let in_window = config.settings.contest_window.is_some_and(|window| {
+    let in_window = window.is_some_and(|window| {
         window.start.as_offset_date_time() <= now && now < window.end.as_offset_date_time()
     });
     let delay = if in_window {
@@ -425,7 +431,7 @@ mod tests {
         });
         let now = time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
             .expect("now");
-        recording_conf(&config, now)
+        recording_conf(&config, config.settings.contest_window, now)
     }
 
     #[test]

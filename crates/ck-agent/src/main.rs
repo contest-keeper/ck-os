@@ -18,6 +18,7 @@ mod admin_account;
 mod alerts;
 mod bluetooth;
 mod connectivity;
+mod countdown;
 mod fallback;
 mod hub_commands;
 mod offline;
@@ -46,6 +47,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the countdown text for the desktop panel.
+    Countdown {
+        /// Emit the one-line XFCE panel markup instead of opening the countdown window.
+        #[arg(long)]
+        line: bool,
+    },
     /// Read the admin's settings from the CKCONFIG partition and apply them to this machine
     ApplyConfig {
         /// The folder that stands for `/` (only for tests; the stick uses `/`)
@@ -124,6 +131,7 @@ fn main() -> ExitCode {
         .init();
 
     match cli.command {
+        Command::Countdown { line } => countdown::show(line),
         Command::ApplyConfig { root } => apply_config(&Root::new(root)),
         Command::Uplink { root, once } => uplink(&root, once),
         Command::UploadRecordings { root } => upload_recordings(&root),
@@ -530,7 +538,7 @@ fn upload_recordings(root: &std::path::Path) -> ExitCode {
 }
 
 fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
-    let mut uplink = match Uplink::load(root) {
+    let uplink = match Uplink::load(root) {
         Ok(uplink) => uplink,
         // An unconfigured stick has nothing to report; stopping quietly keeps the service from
         // being restarted again and again.
@@ -543,10 +551,25 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let window = uplink.contest_window();
+    let countdown = countdown::Display::new(root, window, once);
     let Some(url) = uplink.url() else {
         tracing::info!("the settings name no server, so nothing is reported");
+        while !once && window.is_some() {
+            std::thread::park();
+        }
         return ExitCode::SUCCESS;
     };
+    report_uplink(root, once, uplink, &url, countdown)
+}
+
+fn report_uplink(
+    root: &std::path::Path,
+    once: bool,
+    mut uplink: Uplink,
+    url: &str,
+    mut countdown: countdown::Display<'_>,
+) -> ExitCode {
     tracing::info!(%url, "reporting to the Hub");
     let queue = match Queue::open(root.join(QUEUE_FOLDER)) {
         Ok(queue) => Some(std::sync::Arc::new(queue)),
@@ -579,12 +602,19 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         let recorder = recorder_state(root, uplink.recording_mode(), running);
         let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_deref());
         heartbeat.connectivity = Some(connectivity.collect());
+        heartbeat.clock_offset_ms = countdown.offset_ms();
+        if queue.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::COUNTDOWN.to_owned());
+        }
         if self_tests.is_some() {
             heartbeat
                 .capabilities
                 .push(ck_protocol::capability::SELF_TEST.to_owned());
         }
-        let result = uplink.send_heartbeat(&url, &heartbeat);
+        let result = uplink.send_heartbeat(url, &heartbeat);
+        let received = now();
         if let Some(tests) = &self_tests {
             tests.after_heartbeat(result.as_ref().ok(), heartbeat.protection, now());
         }
@@ -611,6 +641,12 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             let ran = uplink.process_commands(queue, &reply.commands, now(), &executor);
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }
+        let window = uplink.contest_window();
+        let hub = result.as_ref().ok().and_then(|reply| reply.hub_time);
+        countdown.update(window, hub, received);
+        if let Some(tests) = &self_tests {
+            tests.set_window(window);
+        }
         if once && let Some(tests) = &self_tests {
             tests.finish_once();
         }
@@ -622,7 +658,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
                 ExitCode::FAILURE
             };
         }
-        fallback.after_heartbeat(root, uplink.settings(), result.as_ref().err());
+        fallback.after_heartbeat(root, uplink.settings(), window, result.as_ref().err());
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
             0
