@@ -53,7 +53,11 @@ The key is a CI secret the project owner adds; it is never in the repository.
 2. Put the key and certificate (PEM text) into two secrets of the release environment, for example `CK_UKI_SIGNING_KEY` and
    `CK_UKI_SIGNING_CERT`, and keep a copy of the key somewhere safe. Losing it means every laptop has to be enrolled again.
 3. The release workflow writes the secrets to temporary files and passes them as `--uki-key` and `--uki-cert`.
-   This is not wired into `keeper-image.yml` yet (it needs the owner's decision on which image becomes the protected one).
+   `keeper-image.yml` does this when both secrets exist (`--verity --uki-key --uki-cert`), then boots that exact image,
+   built without `--debug-login` or `--serial-console`, with `tools/qemu-smoke IMAGE report`: Secure Boot with the certificate
+   in the firmware's db and the OEM string `ck-selftest=1`, and the agent's self-test report on the serial port must parse.
+   Without the secrets the published image stays unprotected, and the `debian` job builds and boots a protected image with a
+   throw-away key (never published). The debug build used for shell checks is separate and never published.
 
 The profile boot test (`image-profiles.yml`) builds a protected image with a throw-away key made inside the job.
 
@@ -86,5 +90,5 @@ Boot off boots the stick but removes the protection.
 - `perf` on `debian-verity` and `debian-toram`, both with 10 GiB, to compare boot and program start times.
 
 Not tested here: shim with the MOK list (the test uses the firmware's db), a real laptop, a UEFI firmware that is not OVMF,
-the Microsoft-signed shim's behaviour on the 2011 and 2023 certificates, and the signing key held in a CI secret (the
-workflow wiring does not exist yet).
+the Microsoft-signed shim's behaviour on the 2011 and 2023 certificates, and the signing key held in a real CI secret (the
+workflow is wired, but only run with a throw-away key so far).

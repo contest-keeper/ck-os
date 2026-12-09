@@ -122,7 +122,8 @@ jobs:
       - name: Install Linux image and VM tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring
+          sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring \
+            cryptsetup-bin systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
       # The packages and downloads of the build, kept between runs: the snapshot server is slow to the runners.
       # build-image checks every download against its pinned hash or the signed package index before it is used, so a
       # cached file cannot change an image.
@@ -154,6 +155,9 @@ jobs:
         env:
           CK_CONFIG_PUBLIC_KEYS: ${{ vars.CK_CONFIG_PUBLIC_KEYS }}
           PUBLISH_ENABLED: ${{ vars.CK_IMAGE_PUBLISH_ENABLED }}
+          # The boot signing key and certificate (docs/protected-image.md). Without both, the image stays unprotected.
+          CK_UKI_SIGNING_KEY: ${{ secrets.CK_UKI_SIGNING_KEY }}
+          CK_UKI_SIGNING_CERT: ${{ secrets.CK_UKI_SIGNING_CERT }}
         run: |
           rm -f "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img"
           # A release that built but did not publish would look done while organizers get nothing.
@@ -177,10 +181,24 @@ jobs:
             echo "::error::CK_CONFIG_PUBLIC_KEYS holds the develop Hub's key: a release needs the production key"
             exit 1
           fi
+          protect=()
+          if [[ -n "$CK_UKI_SIGNING_KEY" && -n "$CK_UKI_SIGNING_CERT" ]]; then
+            (umask 077 && printf '%s\n' "$CK_UKI_SIGNING_KEY" >"$RUNNER_TEMP/uki.key" &&
+              printf '%s\n' "$CK_UKI_SIGNING_CERT" >"$RUNNER_TEMP/uki.crt")
+            protect=(--verity --uki-key "$RUNNER_TEMP/uki.key" --uki-cert "$RUNNER_TEMP/uki.crt")
+            echo "CK_PROTECTED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::CK_UKI_SIGNING_KEY or CK_UKI_SIGNING_CERT is not set: this image is published unprotected"
+          fi
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
             --agent "$RUNNER_TEMP/agent/ck-agent" \
             --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
-            --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}"
+            --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}" "${protect[@]}"
+      # The exact file that is published, started with no debug flag: the agent's self-test report on the serial port
+      # is the proof that the signed image booted through Secure Boot and the system came up.
+      - name: Boot the protected image and check its self-test report
+        if: env.CK_PROTECTED == 'true'
+        run: sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" report 360
       # The cache is saved by the runner user, which cannot read apt's root-only download folders.
       - name: Make the download cache readable for saving
         if: success()
@@ -205,3 +223,22 @@ jobs:
         run: |
           : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
           python3 tools/publish-image "$RUNNER_TEMP/keeper-image" "$KEEPER_IMAGE_VERSION" --account "$DOWNLOAD_ACCOUNT"
+      # Until the signing secrets exist the published image is unprotected, but the protected build is still built and
+      # booted here, after the publish step (it frees the unprotected image's disk space), with a key made for this job. That image is thrown away: it carries the CI test settings key.
+      - name: Build and boot a protected image with a throw-away key
+        if: env.CK_PROTECTED != 'true' && matrix.profile == 'debian'
+        run: |
+          rm -f "$RUNNER_TEMP"/keeper-image/*.img
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Keeper OS CI test boot key" \
+            -keyout "$RUNNER_TEMP/uki-test.key" -out "$RUNNER_TEMP/uki-test.crt"
+          mkdir -p "$RUNNER_TEMP/protected-test"
+          sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/protected-test" --no-compress \
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --config-public-keys tools/ci-test-config-keys --profile "${{ matrix.profile }}" \
+            --verity --uki-key "$RUNNER_TEMP/uki-test.key" --uki-cert "$RUNNER_TEMP/uki-test.crt"
+          sudo env CK_UKI_CERT="$RUNNER_TEMP/uki-test.crt" tools/qemu-smoke \
+            "$RUNNER_TEMP/protected-test/keeper-os-$KEEPER_IMAGE_VERSION.img" report 360
+      - name: Remove the signing keys
+        if: always()
+        run: shred -u "$RUNNER_TEMP"/uki.key "$RUNNER_TEMP"/uki-test.key 2>/dev/null || true
