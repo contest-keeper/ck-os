@@ -4,12 +4,14 @@
 //! files, signed with the stick's secret and sent over a direct connection, never through the
 //! proxy settings of the contestant's session.
 
+mod boot;
 mod commands;
 mod enrolment;
 mod messages;
 mod queue;
 mod recordings;
 
+pub use boot::report_boot;
 pub use commands::{AlertKind, Executor, alert_screenshot_id};
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
@@ -221,7 +223,7 @@ impl Uplink {
             capabilities: Vec::new(),
             contest_window_sha256: None,
             queue: None,
-            protection: None,
+            protection: Some(boot::protection(&self.root)),
             clock_offset_ms: None,
         }
     }

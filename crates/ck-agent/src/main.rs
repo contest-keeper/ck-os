@@ -555,6 +555,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         }
     };
 
+    report_boot(root, queue.as_ref(), &uplink);
     let mut connectivity =
         connectivity::Collector::new(root, watch_in_background(root, &uplink, once));
     if !enrolled(&uplink, once) {
@@ -637,6 +638,17 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             );
         }
         std::thread::sleep(uplink.wait_after(stuck));
+    }
+}
+
+/// First in the chain of this boot, before the watchers queue anything of their own.
+// shortcut: ck-capture is another process and may queue a network report first; the Hub does not need
+// the Boot event to be sequence 1.
+fn report_boot(root: &std::path::Path, queue: Option<&Queue>, uplink: &Uplink) {
+    let Some(queue) = queue else { return };
+    let (stick, boot_id) = uplink.identity();
+    if let Some(event) = ck_agent_uplink::report_boot(root, queue, stick, boot_id, now()) {
+        tracing::info!(seq = event.seq, "boot reported");
     }
 }
 

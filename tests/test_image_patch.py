@@ -319,6 +319,7 @@ class ImagePatchTests(unittest.TestCase):
                                 ("ck-netlock.service", "sysinit.target"),
                                 ("ck-selftest.service", "multi-user.target"),
                                 ("ck-uplink.service", "multi-user.target"),
+                                ("ck-boot-marker.service", "multi-user.target"),
                                 ("ck-capture.service", "multi-user.target"),
                                 ("ck-bluetooth-record.service", "multi-user.target")):
             link = f"/etc/systemd/system/{target}.wants/{service}"
