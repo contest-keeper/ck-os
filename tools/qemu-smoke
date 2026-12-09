@@ -639,7 +639,7 @@ for _ in $(seq 1 "$timeout_s"); do
     tail -70 "$log" >&2
     exit 1
   fi
-  if grep -q 'login:' "$log"; then
+  if [[ $mode != report ]] && grep -q 'login:' "$log"; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     if [[ $mode == secureboot ]] && ! grep -qi 'secure boot enabled' "$log"; then
