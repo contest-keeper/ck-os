@@ -43,10 +43,6 @@ Organizatorii răspund de datele tale. Întreabă-i de ce le colectează, cât l
 EOF
 }
 
-if [[ ${1:-} != --how-to && -s $notice ]]; then
-  exec zenity --text-info --title="$title" --filename="$notice" --width=640 --height=420 --ok-label=Continue
-fi
-
 shown=$(mktemp)
 trap 'rm -f "$shown"' EXIT
 if [[ ${1:-} == --how-to ]]; then
@@ -65,13 +61,17 @@ Privacy notice / Notă de informare
 EOF
 fi
 
+# The organiser's text comes after the built-in one, never instead of it: the built-in one tells
+# the contestant whether the screen is recorded, who can see it and that https is opened here.
+default_notice >>"$shown"
 if [[ -s $notice ]]; then
+  printf '\n' >>"$shown"
   cat "$notice" >>"$shown"
-else
-  default_notice >>"$shown"
 fi
 
+# The trap comes first, so a TERM right after the start cannot leave the dialog behind.
+dialog=
+trap 'kill "$dialog" 2>/dev/null || true; rm -f "$shown"; exit 0' TERM
 zenity --text-info --title="$title" --filename="$shown" --width=640 --height=420 --ok-label=Continue &
 dialog=$!
-trap 'kill "$dialog" 2>/dev/null || true; exit 0' TERM
 wait "$dialog"
