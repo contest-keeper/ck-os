@@ -327,7 +327,7 @@ echo "== partition $IMG ($SIZE)"
 # Everything an earlier build of this version left behind goes first: the build record is written before the archive, so
 # an interrupted rebuild must not leave a new record next to an old archive that tools/publish-image would then accept.
 rm -f "$IMG" "$IMG.zst" "$IMG.zst.sha256" "$OUT/keeper-os-$VERSION.build.txt" "$OUT/keeper-os-$VERSION.packages.txt" \
-  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt"
+  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt" "$OUT/keeper-os-$VERSION.uki-cert.der"
 truncate -s "$SIZE" "$IMG"
 # Keep the 128 MiB ESP directly before the 16 MiB CKCONFIG partition for Forge's thin image.
 # A --read-only-root image has a fixed-size root (never written after the build, so it can be checked and mounted
