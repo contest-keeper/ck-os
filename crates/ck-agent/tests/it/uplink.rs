@@ -38,33 +38,44 @@ fn one_shot_hub(status: u16, body: Vec<u8>) -> (String, mpsc::Receiver<String>) 
     let url = format!("http://{}", listener.local_addr().expect("address"));
     let (sender, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept");
-        let mut data = Vec::new();
-        let mut buffer = [0_u8; 4096];
         loop {
-            let read = stream.read(&mut buffer).expect("read");
-            data.extend_from_slice(&buffer[..read]);
-            if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
-                let length: usize = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse().ok())
-                    .unwrap_or(0);
-                if data.len() >= end + 4 + length {
-                    break;
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut data = Vec::new();
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = stream.read(&mut buffer).expect("read");
+                data.extend_from_slice(&buffer[..read]);
+                if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&data[..end]).to_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if data.len() >= end + 4 + length {
+                        break;
+                    }
                 }
             }
+            if data.starts_with(b"POST /api/v1/stick/session ") {
+                stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .expect("reply from an older Hub");
+                continue;
+            }
+            let reply = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).expect("reply");
+            stream.write_all(&body).expect("reply body");
+            sender
+                .send(String::from_utf8_lossy(&data).into_owned())
+                .expect("send");
+            break;
         }
-        let reply = format!(
-            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(reply.as_bytes()).expect("reply");
-        stream.write_all(&body).expect("reply body");
-        sender
-            .send(String::from_utf8_lossy(&data).into_owned())
-            .expect("send");
     });
     (url, receiver)
 }

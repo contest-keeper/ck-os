@@ -10,6 +10,7 @@ mod enrolment;
 mod messages;
 mod queue;
 mod recordings;
+mod session;
 
 pub use boot::report_boot;
 pub use commands::{AlertKind, Executor, alert_screenshot_id};
@@ -21,24 +22,27 @@ pub use messages::{
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue, write_atomically};
 pub use recordings::RecordingError;
 
-use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, hash_map::RandomState};
 use std::fs;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_agent_config::{
-    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, firewall, read_applied_config,
-    read_trimmed,
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, boot_secret_path, firewall,
+    read_applied_config, read_boot_secret, read_trimmed,
 };
 use ck_protocol::{
-    ConfigTrust, Contest, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
-    RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
+    ConfigTrust, Contest, ENROL_SECRET_ID, HEARTBEAT_PATH, Heartbeat, HeartbeatReply,
+    RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig,
+    Timestamp,
 };
+use session::{BootSigner, ReportSignature};
+use ureq::http::{StatusCode, request::Builder};
 
 /// The root-only copy of the settings that `ck-agent apply-config` writes at boot.
 const CONFIG_COPY: &str = "etc/ck/config.json";
-/// Where events go. The Hub answers 409 for one it already has, which counts as sent.
+/// Where events go. A duplicate receipt for the sent sequence counts as delivery.
 pub const EVENTS_PATH: &str = "/api/v1/events";
 /// The status page of the proxy in front of the Hub, as data.
 const STATUS_PATH: &str = "/status.json";
@@ -91,6 +95,14 @@ pub enum Error {
     EnrolmentPending,
     #[error("The enrolment state could not be used: {0}")]
     EnrolmentState(#[source] ck_agent_config::Error),
+    #[error("The Hub did not return a valid stick session.")]
+    SessionReply,
+    #[error("The uplink has not prepared this boot's signing key yet.")]
+    SessionPending,
+    #[error("The stick session state could not be used: {0}")]
+    SessionState(#[source] std::io::Error),
+    #[error("The stick must deliver more offline boots before rotating its credential.")]
+    SessionBacklog,
 }
 
 /// Whether this image carries both the screen helper and the systemd service that runs it.
@@ -121,6 +133,11 @@ pub struct Uplink {
     enrolment: Option<PendingEnrolment>,
     boot_id: String,
     seq: u64,
+    session: Option<BootSigner>,
+    session_secret_id: String,
+    session_retry: Option<Instant>,
+    bound_boots: BTreeSet<String>,
+    boot_probe_cursor: usize,
 }
 
 impl Uplink {
@@ -133,7 +150,8 @@ impl Uplink {
                 Error::Io(e)
             }
         })?;
-        let (config, enrolment) = read_applied_config(&Root::new(root), &bytes)
+        let root_path = Root::new(root);
+        let (mut config, enrolment) = read_applied_config(&root_path, &bytes)
             .map_err(|error| Error::BadSettings(error.to_string()))?;
         let problems = blocking_problems(&config);
         if !problems.is_empty() {
@@ -144,13 +162,30 @@ impl Uplink {
         // A restart of the service in the middle of a boot carries on the sequence. Starting again
         // at 1 would make the Hub refuse every heartbeat until it passed the old number.
         let seq = saved_sequence(root, &boot_id);
+        let settings_sha256 = ck_crypto::sha256_hex(&bytes);
+        let mut session_secret_id = ENROL_SECRET_ID.to_owned();
+        match read_boot_secret(&boot_secret_path(&root_path, &settings_sha256)) {
+            Ok((id, token)) => {
+                config.token = token;
+                session_secret_id = id;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::SessionState(error)),
+        }
+        let session = BootSigner::load(root, &config.stick_id, &boot_id)
+            .filter(|signer| signer.matches_config(&settings_sha256));
         Ok(Self {
             root: root.to_path_buf(),
             config,
-            settings_sha256: ck_crypto::sha256_hex(&bytes),
+            settings_sha256,
             enrolment,
             boot_id,
             seq,
+            session,
+            session_secret_id,
+            session_retry: None,
+            bound_boots: BTreeSet::new(),
+            boot_probe_cursor: 0,
         })
     }
 
@@ -238,7 +273,11 @@ impl Uplink {
             event_head: None,
             // Filled in by the agent, which knows the network and Bluetooth tools.
             connectivity: None,
-            capabilities: Vec::new(),
+            capabilities: if self.session.is_some() {
+                vec![ck_protocol::capability::SESSION.to_owned()]
+            } else {
+                Vec::new()
+            },
             contest_window_sha256: self.contest_window().map(|window| window.sha256()),
             queue: None,
             protection: Some(boot::protection(&self.root)),
@@ -291,7 +330,8 @@ impl Uplink {
         heartbeat: &Heartbeat,
     ) -> Result<HeartbeatReply, Error> {
         let body = serde_json::to_vec(heartbeat).expect("a heartbeat always serializes");
-        let answer = self.post(url, &body)?;
+        let auth = self.session.as_ref().map(|session| session.sign(&body));
+        let answer = accepted_body(self.post(url, &body, auth.as_ref())?)?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(HeartbeatReply::default());
         }
@@ -369,16 +409,16 @@ impl Uplink {
     /// stops at the first one that does not get through so the order is kept. Returns how many
     /// were sent.
     ///
-    /// A 409 means the Hub already has that event (its answer was lost earlier), so it counts as
-    /// sent. A 400, 413 or 422 means it never will: the event is set aside as `.refused`. An error is returned only when nothing was sent; events not sent stay in the queue.
+    /// A matching duplicate receipt counts as delivery. A 400, 413 or 422 sets an event aside.
+    /// An error is returned only when nothing was sent. Undelivered events stay in the queue.
     ///
     /// One call sends at most the interval's share of `EVENTS_PER_MINUTE`, and never more than `MAX_PER_FLUSH`, so a long backlog does not hold up the
     /// heartbeats and commands that share the loop; the next round sends the rest.
     pub fn flush(&self, queue: &Queue, url: &str) -> Result<usize, Error> {
         let mut sent = 0;
         let started = Instant::now();
-        for (attempts, (counter, event)) in queue
-            .pending()?
+        for (attempts, (counter, event, stored_signature)) in queue
+            .signed_pending()?
             .into_iter()
             .take(self.flush_limit())
             .enumerate()
@@ -388,8 +428,35 @@ impl Uplink {
             if attempts > 0 && started.elapsed() >= FLUSH_BUDGET {
                 break;
             }
-            match self.post(url, &event.canonical_bytes()) {
-                Ok(_) | Err(Error::Rejected(409)) => {
+            let body = event.canonical_bytes();
+            let newly_signed = stored_signature.is_none();
+            let auth = match (&self.session, stored_signature) {
+                (Some(_), Some(signature)) => Some(signature),
+                (Some(signer), None) if event.boot_id == self.boot_id => Some(signer.sign(&body)),
+                (Some(signer), None) if !signer.online() => {
+                    Some(self.offline_signer(&event.boot_id).sign(&body))
+                }
+                // A pre-upgrade archived event can be requeued without its historical signature.
+                (Some(_), None) => {
+                    queue.set_aside(counter)?;
+                    continue;
+                }
+                (None, _) => None,
+            };
+            if newly_signed && let Some(signature) = &auth {
+                queue.keep_signature(counter, &event, signature)?;
+            }
+            let result = self
+                .post(url, &body, auth.as_ref())
+                .and_then(|(status, answer)| {
+                    if duplicate_event(status, &answer, event.seq) {
+                        Ok(())
+                    } else {
+                        accepted_body((status, answer)).map(drop)
+                    }
+                });
+            match result {
+                Ok(()) => {
                     queue.archive(counter)?;
                     sent += 1;
                 }
@@ -409,7 +476,39 @@ impl Uplink {
 
     /// Posts `body` signed with the stick's secret and returns the answer's body, at most
     /// `MAX_ANSWER_BYTES` of it.
-    fn post(&self, url: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+    fn post(
+        &self,
+        url: &str,
+        body: &[u8],
+        auth: Option<&ReportSignature>,
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
+        // A stored next credential can only sign a session request, never a boot report.
+        if auth.is_none() && self.session_secret_id != ENROL_SECRET_ID {
+            return Err(Error::SessionPending);
+        }
+        let builder = self.report_headers(Builder::new(), body, auth);
+        self.post_response(url, body, builder)
+    }
+
+    fn report_headers(
+        &self,
+        builder: Builder,
+        body: &[u8],
+        auth: Option<&ReportSignature>,
+    ) -> Builder {
+        if let Some(auth) = auth {
+            auth.headers(builder)
+        } else {
+            builder.header(SIGNATURE_HEADER, ck_crypto::sign(&self.config.token, body))
+        }
+    }
+
+    fn post_response(
+        &self,
+        url: &str,
+        body: &[u8],
+        builder: Builder,
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
         // Every send passes here, so a caller that skipped `address` still cannot use plain http.
         if !enrolment::permits_secret(url) {
             return Err(Error::InsecureAddress);
@@ -417,34 +516,46 @@ impl Uplink {
         if self.enrolment_pending()? {
             return Err(Error::EnrolmentPending);
         }
-        let signature = ck_crypto::sign(&self.config.token, body);
-
         // `proxy(None)`: the Hub is reached directly, whatever the session's proxy settings say.
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             // An answer from somewhere else (a venue's login page) is not the Hub's answer.
             .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_global(Some(SEND_TIMEOUT))
             .build()
             .into();
-        let result = agent
-            .post(url)
+        let request = builder
+            .method("POST")
+            .uri(url)
             .header(STICK_HEADER, self.config.stick_id.as_str())
-            .header(SIGNATURE_HEADER, &signature)
-            .content_type("application/json")
-            .send(body);
-        match result {
-            Ok(mut response) if response.status().is_success() => response
-                .body_mut()
-                .with_config()
-                .limit(MAX_ANSWER_BYTES)
-                .read_to_vec()
-                .map_err(|e| Error::IncompleteReply(e.to_string())),
-            Ok(response) => Err(Error::Rejected(response.status().as_u16())),
-            Err(ureq::Error::StatusCode(status)) => Err(Error::Rejected(status)),
-            Err(other) => Err(Error::Unreachable(other.to_string())),
-        }
+            .header("content-type", "application/json")
+            .body(body)
+            .map_err(|_| Error::InsecureAddress)?;
+        let mut response = agent
+            .run(request)
+            .map_err(|other| Error::Unreachable(other.to_string()))?;
+        let status = response.status();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER_BYTES)
+            .read_to_vec()
+            .map_err(|e| Error::IncompleteReply(e.to_string()))?;
+        Ok((status, body))
     }
+}
+
+fn accepted_body((status, body): (StatusCode, Vec<u8>)) -> Result<Vec<u8>, Error> {
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(Error::Rejected(status.as_u16()))
+    }
+}
+
+fn duplicate_event(status: StatusCode, body: &[u8], seq: u64) -> bool {
+    status == StatusCode::CONFLICT && body == format!("event {seq} was already received").as_bytes()
 }
 
 /// The commands of a heartbeat answer. A command this agent cannot read (an action it does not know,

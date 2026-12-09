@@ -149,7 +149,11 @@ impl Uplink {
             refusal: None,
         };
 
-        if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
+        let signature = match &self.session {
+            Some(session) => session.verify_command(signed),
+            None => ck_crypto::verify_command(&self.config.token, signed),
+        };
+        if let Err(reason) = signature {
             return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {
@@ -265,7 +269,9 @@ impl Uplink {
         now: Timestamp,
     ) -> Result<(), Error> {
         let (stick, boot) = self.identity();
-        for missing in queue.requeue(stick, boot_id, range)? {
+        let require_signature =
+            boot != boot_id && self.session_secret_id != ck_protocol::ENROL_SECRET_ID;
+        for missing in queue.requeue(stick, boot_id, range, require_signature)? {
             let gap = QueueGap {
                 boot_id: (boot != boot_id).then(|| boot_id.to_owned()),
                 from_seq: *missing.start(),

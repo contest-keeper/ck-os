@@ -20,7 +20,7 @@ pub use apply::{
 };
 pub use branding::apply_branding;
 pub use contest_window::{effective_contest_window, keep_contest_window, publish_countdown};
-pub use enrolment::{PendingEnrolment, read_applied_config};
+pub use enrolment::{PendingEnrolment, boot_secret_path, read_applied_config, read_boot_secret};
 pub use error::Error;
 pub use files::apply_files;
 pub use load::{Loaded, blocking_problems, load, sha256_hex_reader};

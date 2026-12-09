@@ -328,10 +328,7 @@ pub fn watch(root: &Path) -> SharedTraffic {
     let published = Arc::clone(&shared);
     let root = root.to_owned();
     let spawned = std::thread::Builder::new().spawn(move || {
-        let (Ok(uplink), Ok(queue)) = (
-            Uplink::load(&root),
-            Queue::open(root.join(crate::QUEUE_FOLDER)),
-        ) else {
+        let (Ok(uplink), Ok(queue)) = (Uplink::load(&root), Queue::open_system(&root)) else {
             tracing::warn!(
                 "Bluetooth will not be reported: the settings or the queue cannot be read"
             );

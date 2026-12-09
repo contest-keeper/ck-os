@@ -5,7 +5,7 @@
 //! power cut never leaves half an event. The chain state (the sequence number and the hash of the
 //! last event) is kept next to them, so a restarted agent carries on the same chain.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::ops::RangeInclusive;
@@ -18,7 +18,7 @@ use ck_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Error;
+use crate::{BootSigner, Error, ReportSignature, Uplink};
 
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
@@ -58,8 +58,17 @@ struct State {
     pending_full_gap: Option<u64>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct StoredEvent {
+    #[serde(flatten)]
+    event: Event,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature: Option<ReportSignature>,
+}
+
 pub struct Queue {
     dir: PathBuf,
+    root: Option<PathBuf>,
 }
 
 impl Queue {
@@ -67,7 +76,13 @@ impl Queue {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|e| queue_error("creating the queue folder", &e))?;
-        Ok(Self { dir })
+        Ok(Self { dir, root: None })
+    }
+
+    pub fn open_system(root: &Path) -> Result<Self, Error> {
+        let mut queue = Self::open(root.join("var/lib/ck/queue"))?;
+        queue.root = Some(root.to_path_buf());
+        Ok(queue)
     }
 
     /// Adds an event to the end of the chain of this boot and returns it. A new boot starts a new
@@ -181,9 +196,15 @@ impl Queue {
         // which the Hub shows as a warning. The other order would reuse the counter and the
         // sequence for a different event, and one of the two would be lost without a trace.
         self.save_state(state)?;
-        write_atomically(
+        let signature = self
+            .root
+            .as_ref()
+            .and_then(|root| BootSigner::load(root, stick_id, &event.boot_id))
+            .map(|session| session.sign(&event.canonical_bytes()));
+        Self::write_event(
             &self.dir.join(event_file(state.counter)),
-            &serde_json::to_vec(&event).expect("an event always serializes"),
+            &event,
+            signature.as_ref(),
         )?;
         Ok(event)
     }
@@ -215,7 +236,7 @@ impl Queue {
         // shortcut: the lowest sequence needs a scan across boots, add an index if the outage rehearsal needs it.
         let mut pending = 0_u32;
         let mut oldest_pending_seq = None::<u64>;
-        for (_, event) in self.waiting()? {
+        for (_, event, _) in self.waiting()? {
             pending = pending.saturating_add(1);
             oldest_pending_seq =
                 Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
@@ -245,8 +266,9 @@ impl Queue {
         stick_id: &StickId,
         boot_id: &str,
         range: RangeInclusive<u64>,
+        require_signature: bool,
     ) -> Result<Vec<RangeInclusive<u64>>, Error> {
-        self.requeue_after_scan(stick_id, boot_id, range, || {})
+        self.requeue_after_scan(stick_id, boot_id, range, require_signature, || {})
     }
 
     /// `after_scan` runs between the scan and the moves, so a test can remove a scanned file.
@@ -255,6 +277,7 @@ impl Queue {
         stick_id: &StickId,
         boot_id: &str,
         range: RangeInclusive<u64>,
+        require_signature: bool,
         after_scan: impl FnOnce(),
     ) -> Result<Vec<RangeInclusive<u64>>, Error> {
         // Refuse before moving anything: the summary gaps below need room, and the Hub cannot retry this command id.
@@ -277,9 +300,13 @@ impl Queue {
             }
             let bytes =
                 fs::read(&path).map_err(|e| queue_error("reading an event for resend", &e))?;
-            let Ok(event) = serde_json::from_slice::<Event>(&bytes) else {
+            let Ok(StoredEvent { event, signature }) = serde_json::from_slice(&bytes) else {
                 continue;
             };
+            // Once rotated, a pre-upgrade archive has no usable signature for an older boot.
+            if require_signature && is_sent && signature.is_none() {
+                continue;
+            }
             if &event.stick_id == stick_id && event.boot_id == boot_id && range.contains(&event.seq)
             {
                 if is_sent {
@@ -330,7 +357,7 @@ impl Queue {
 
     /// Waits for the other processes that add events to be done. Each call opens its own handle, so
     /// two `Queue` values in one process exclude each other as well.
-    fn lock(&self) -> Result<File, Error> {
+    pub(crate) fn lock(&self) -> Result<File, Error> {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -358,29 +385,144 @@ impl Queue {
     /// The waiting events, oldest first, each with the number of its file. A file that cannot be
     /// read is set aside as `.bad` so it does not block the ones after it.
     pub fn pending(&self) -> Result<Vec<(u64, Event)>, Error> {
+        Ok(self
+            .signed_pending()?
+            .into_iter()
+            .map(|(counter, event, _)| (counter, event))
+            .collect())
+    }
+
+    pub(crate) fn signed_pending(
+        &self,
+    ) -> Result<Vec<(u64, Event, Option<ReportSignature>)>, Error> {
         let mut found: Vec<_> = self.waiting()?.collect();
         // Once per flush, not once per refusal: a long backlog would scan the folder for each.
         self.prune_aside();
-        found.sort_by_key(|(counter, _)| *counter);
+        found.sort_by_key(|(counter, _, _)| *counter);
         Ok(found)
     }
 
-    fn waiting(&self) -> Result<impl Iterator<Item = (u64, Event)>, Error> {
+    fn waiting(
+        &self,
+    ) -> Result<impl Iterator<Item = (u64, Event, Option<ReportSignature>)>, Error> {
         let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
         Ok(entries.flatten().filter_map(|entry| {
             let path = entry.path();
             let counter = pending_counter(&path)?;
             let event = fs::read(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Event>(&bytes).ok());
-            if let Some(event) = event {
-                Some((counter, event))
+                .and_then(|bytes| serde_json::from_slice::<StoredEvent>(&bytes).ok());
+            if let Some(stored) = event {
+                Some((counter, stored.event, stored.signature))
             } else {
                 tracing::warn!(file = ?entry.file_name(), "the queued file is not an event; setting it aside");
                 let _ = fs::rename(&path, path.with_extension("bad"));
                 None
             }
         }))
+    }
+
+    fn retained(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(PathBuf, StoredEvent), Error>>, Error> {
+        let entries =
+            fs::read_dir(&self.dir).map_err(|e| queue_error("reading event history", &e))?;
+        Ok(entries.filter_map(|entry| {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => return Some(Err(queue_error("reading event history", &error))),
+            };
+            let archived = path.extension().is_some_and(|ext| ext == "sent");
+            if pending_counter(&path).is_none() && !(archived && event_counter(&path).is_some()) {
+                return None;
+            }
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(queue_error("reading a retained event", &error))),
+            };
+            Some(Ok((path, serde_json::from_slice(&bytes).ok()?)))
+        }))
+    }
+
+    pub(crate) fn offline_boots(
+        &self,
+        uplink: &Uplink,
+    ) -> Result<BTreeMap<String, (u64, PathBuf)>, Error> {
+        let (stick, current_boot) = uplink.identity();
+        let mut boots = BTreeMap::<String, (u64, PathBuf)>::new();
+        for retained in self.retained()? {
+            let (path, StoredEvent { event, signature }) = retained?;
+            if &event.stick_id != stick
+                || event.boot_id == current_boot
+                || uplink.bound_boots.contains(&event.boot_id)
+                || !ck_protocol::is_valid_boot_id(&event.boot_id)
+                || signature.is_some_and(|sig| sig.secret_id != uplink.session_secret_id)
+            {
+                continue;
+            }
+            // Probe the oldest available event, without changing its sequence or payload.
+            if boots
+                .get(&event.boot_id)
+                .is_none_or(|(seq, _)| event.seq < *seq)
+            {
+                boots.insert(event.boot_id, (event.seq, path));
+            }
+        }
+        Ok(boots)
+    }
+
+    pub(crate) fn sign_before_rotation(&self, uplink: &Uplink) -> Result<(), Error> {
+        let (stick, _) = uplink.identity();
+        for retained in self.retained()? {
+            let (path, StoredEvent { event, signature }) = retained?;
+            if signature.is_none()
+                && &event.stick_id == stick
+                && ck_protocol::is_valid_boot_id(&event.boot_id)
+            {
+                let signature = uplink
+                    .offline_signer(&event.boot_id)
+                    .sign(&event.canonical_bytes());
+                Self::write_event(&path, &event, Some(&signature))?;
+            }
+        }
+        // Every retained signature must survive a reboot once its starting secret is replaced.
+        #[cfg(unix)]
+        File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| queue_error("committing offline event signatures", &e))?;
+        Ok(())
+    }
+
+    pub(crate) fn keep_signature(
+        &self,
+        counter: u64,
+        event: &Event,
+        signature: &ReportSignature,
+    ) -> Result<(), Error> {
+        let path = self.dir.join(event_file(counter));
+        let path = if path.exists() {
+            path
+        } else {
+            path.with_extension("replay")
+        };
+        Self::write_event(&path, event, Some(signature))
+    }
+
+    fn write_event(
+        path: &Path,
+        event: &Event,
+        signature: Option<&ReportSignature>,
+    ) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            #[serde(flatten)]
+            event: &'a Event,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            signature: Option<&'a ReportSignature>,
+        }
+        let bytes =
+            serde_json::to_vec(&Entry { event, signature }).expect("an event always serializes");
+        write_atomically(path, &bytes)
     }
 
     /// Takes a sent event out of the sending order but keeps it as `.sent`, the stick's own copy.
@@ -510,6 +652,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archived_events_without_a_boot_signature_report_a_gap_after_rotation() {
+        let dir = tempfile::tempdir().expect("queue folder");
+        let queue = Queue::open(dir.path()).expect("queue");
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now = "2026-12-09T09:00:00Z".parse().expect("time");
+        queue
+            .push(
+                &stick,
+                "old-boot",
+                EventKind::Login,
+                serde_json::json!({}),
+                now,
+            )
+            .expect("legacy event");
+        queue.archive(1).expect("sent with the legacy token");
+        let missing = queue
+            .requeue(&stick, "old-boot", 1..=1, true)
+            .expect("resend");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0], 1..=1);
+        assert!(dir.path().join("event-000000000001.sent").exists());
+    }
+
+    #[test]
     fn an_archive_pruned_after_the_scan_counts_as_missing_not_as_a_failure() {
         let dir = tempfile::tempdir().expect("dir");
         let queue = Queue::open(dir.path()).expect("queue");
@@ -528,7 +694,7 @@ mod tests {
             queue.archive(n + 1).expect("archive");
         }
         let gaps = queue
-            .requeue_after_scan(&stick, "boot-1", 1..=2, || {
+            .requeue_after_scan(&stick, "boot-1", 1..=2, false, || {
                 fs::remove_file(dir.path().join("event-000000000002.sent")).expect("prune");
             })
             .expect("a pruned archive is not a failure");
