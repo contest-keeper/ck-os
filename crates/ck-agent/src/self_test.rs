@@ -3,14 +3,25 @@
 //! The report is built from the system's own files, not from the settings file the agent read, so
 //! it shows what is really on the machine.
 
+use std::cell::RefCell;
 use std::fs;
-use std::path::Path;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use ck_agent_config::read_trimmed;
-use ck_protocol::Check;
+use ck_agent_uplink::Queue;
+use ck_protocol::event::MAX_CHECK_NAME_LENGTH;
+use ck_protocol::{
+    Check, ContestWindow, EventKind, HeartbeatReply, Protection, SelfTestReport, SelfTestTrigger,
+    StickId, Timestamp,
+};
 use ck_selftest::{Applied, Report, UnitState};
+
+use crate::{QUEUE_FOLDER, hub_commands, now};
 
 /// The services the VM test cares about.
 const UNITS: [&str; 6] = [
@@ -74,6 +85,249 @@ pub fn collect(root: &Path, unit_state: &dyn Fn(&str) -> UnitState, run: Runner)
         units,
         checks,
     }
+}
+
+const BOOT_MARKER: &str = "self-test-boot";
+const SCHEDULE_MARKER: &str = "self-test-schedule";
+const COMMAND_MARKER: &str = "self-test-command";
+const REQUEST_MARKER: &str = "self-test-request";
+const COMMAND_INTERVAL: time::Duration = time::Duration::minutes(5);
+const SCHEDULE_LEAD: time::Duration = time::Duration::minutes(10);
+
+/// Schedules one report at a time without making heartbeats wait for the compilers.
+pub struct Scheduler {
+    root: PathBuf,
+    queue: Arc<Queue>,
+    stick: StickId,
+    boot: String,
+    window: Option<ContestWindow>,
+    worker: RefCell<Option<JoinHandle<()>>>,
+    health: RefCell<HubChecks>,
+}
+
+#[derive(Clone, Default)]
+struct HubChecks {
+    reply_at: Option<Instant>,
+    clock_offset_ms: Option<i64>,
+    protection: Option<Protection>,
+}
+
+impl Scheduler {
+    pub fn new(
+        root: &Path,
+        queue: &Arc<Queue>,
+        (stick, boot): (&StickId, &str),
+        window: Option<ContestWindow>,
+    ) -> Option<Self> {
+        // A report must belong to a real boot before we can advertise the command.
+        ck_protocol::is_valid_boot_id(boot).then(|| Self {
+            root: root.to_owned(),
+            queue: Arc::clone(queue),
+            stick: stick.clone(),
+            boot: boot.to_owned(),
+            window,
+            worker: RefCell::new(None),
+            health: RefCell::new(HubChecks::default()),
+        })
+    }
+
+    pub fn after_heartbeat(
+        &self,
+        reply: Option<&HeartbeatReply>,
+        protection: Option<Protection>,
+        at: Timestamp,
+    ) {
+        {
+            let mut health = self.health.borrow_mut();
+            if let Some(reply) = reply {
+                health.reply_at = Some(Instant::now());
+                health.clock_offset_ms = reply.hub_time.and_then(|hub| {
+                    let offset = at.as_offset_date_time() - hub.as_offset_date_time();
+                    i64::try_from(offset.whole_milliseconds()).ok()
+                });
+            }
+            health.protection = protection;
+        }
+        if let Err(error) = self.start_due(at) {
+            tracing::warn!("the self-test could not start: {error}");
+        }
+    }
+
+    pub fn request(&self, at: Timestamp) -> Result<(), String> {
+        let last = fs::read_to_string(self.marker(COMMAND_MARKER))
+            .ok()
+            .and_then(|text| text.parse::<Timestamp>().ok());
+        // A burst of commands must not keep compilers busy through the contest.
+        let request = self.marker(REQUEST_MARKER);
+        if request.exists()
+            || last.is_some_and(|last| {
+                at.as_offset_date_time() - last.as_offset_date_time() < COMMAND_INTERVAL
+            })
+        {
+            return Err("a command self-test may run only once in five minutes".to_owned());
+        }
+        write_marker(&request, "")
+            .and_then(|()| self.start_due(at))
+            .map_err(|error| format!("the command self-test could not start: {error}"))
+    }
+
+    fn start_due(&self, at: Timestamp) -> io::Result<()> {
+        let mut worker = self.worker.borrow_mut();
+        if worker.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(());
+        }
+        let request = self.marker(REQUEST_MARKER);
+        let (trigger, marker) = if request.try_exists()? {
+            // Keep a request received during another test through a restart, then record its actual start.
+            write_marker(&request, &at.to_string())?;
+            fs::rename(request, self.marker(COMMAND_MARKER))?;
+            (SelfTestTrigger::Command, None)
+        } else if !self.marked(BOOT_MARKER, &self.boot) {
+            (
+                SelfTestTrigger::Boot,
+                Some((self.marker(BOOT_MARKER), self.boot.clone())),
+            )
+        } else if let Some(window) = self.window
+            && at < window.start
+            && window.start.as_offset_date_time() - at.as_offset_date_time() <= SCHEDULE_LEAD
+            && !self.marked(SCHEDULE_MARKER, &window.start.to_string())
+        {
+            (
+                SelfTestTrigger::Schedule,
+                Some((self.marker(SCHEDULE_MARKER), window.start.to_string())),
+            )
+        } else {
+            return Ok(());
+        };
+        let root = self.root.clone();
+        let queue = Arc::clone(&self.queue);
+        let stick = self.stick.clone();
+        let boot = self.boot.clone();
+        let health = self.health.borrow().clone();
+        *worker = Some(
+            thread::Builder::new()
+                .name("self-test".to_owned())
+                .spawn(move || {
+                    let report = event_report(&root, trigger, &health);
+                    let payload =
+                        serde_json::to_value(report).expect("a self-test always serializes");
+                    if let Err(error) =
+                        queue.push(&stick, &boot, EventKind::SelfTest, payload, now())
+                    {
+                        tracing::warn!("the self-test report cannot be queued: {error}");
+                    } else if let Some((path, value)) = marker
+                        && let Err(error) = write_marker(&path, &value)
+                    {
+                        tracing::warn!("the completed self-test could not be recorded: {error}");
+                    }
+                })?,
+        );
+        Ok(())
+    }
+
+    pub fn finish_once(&self) {
+        self.wait();
+        if self.marker(REQUEST_MARKER).exists() {
+            if let Err(error) = self.start_due(now()) {
+                tracing::warn!("the command self-test could not start: {error}");
+            }
+            self.wait();
+        }
+    }
+
+    fn wait(&self) {
+        if let Some(worker) = self.worker.borrow_mut().take() {
+            let _ = worker.join();
+        }
+    }
+
+    fn marker(&self, name: &str) -> PathBuf {
+        self.root.join(QUEUE_FOLDER).join(name)
+    }
+
+    fn marked(&self, name: &str, value: &str) -> bool {
+        fs::read_to_string(self.marker(name)).is_ok_and(|saved| saved == value)
+    }
+}
+
+fn write_marker(path: &Path, text: &str) -> io::Result<()> {
+    let temp = path.with_extension("tmp");
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(temp, path)
+}
+
+fn event_report(root: &Path, trigger: SelfTestTrigger, health: &HubChecks) -> SelfTestReport {
+    let hub_fresh = health
+        .reply_at
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+    let mut checks = collect(root, &systemctl_state, &hub_commands::capture_for).checks;
+    checks.push(timed("hub".to_owned(), || {
+        if hub_fresh {
+            Ok(())
+        } else {
+            Err("no heartbeat reply in the last minute".to_owned())
+        }
+    }));
+    if let Some(offset) = health.clock_offset_ms {
+        checks.push(timed("clock".to_owned(), || {
+            if offset.unsigned_abs() < 120_000 {
+                Ok(())
+            } else {
+                Err(format!("clock differs from the Hub by {offset} ms"))
+            }
+        }));
+    }
+    if let Some(protection) = health.protection {
+        checks.push(Check {
+            name: "protection".to_owned(),
+            ok: true,
+            detail: Some(format!(
+                "{:?}, secure boot {}, verity {}, signed UKI {}",
+                protection.boot_mode,
+                protection.secure_boot,
+                protection.verity,
+                protection.signed_uki
+            )),
+            duration_ms: 0,
+        });
+    }
+    SelfTestReport {
+        trigger,
+        checks: checks_for_wire(checks),
+    }
+}
+
+fn checks_for_wire(mut checks: Vec<Check>) -> Vec<Check> {
+    for check in &mut checks {
+        if check.is_valid() {
+            continue;
+        }
+        let mut name: String = check
+            .name
+            .bytes()
+            .map(|byte| match byte.to_ascii_lowercase() {
+                byte @ (b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-') => char::from(byte),
+                _ => '-',
+            })
+            .collect();
+        if name.len() > MAX_CHECK_NAME_LENGTH {
+            // Preserve a distinction between long judge names with the same prefix.
+            let hash = ck_crypto::sha256_hex(check.name.as_bytes());
+            name.truncate(MAX_CHECK_NAME_LENGTH - 9);
+            name.push('-');
+            name.push_str(&hash[..8]);
+        }
+        if name.is_empty() {
+            name.push_str("check");
+        }
+        check.name = name;
+        if !check.is_valid() {
+            check.detail = None;
+        }
+    }
+    checks
 }
 
 /// The root-only helper that compiles and runs one language's hello-world as `ck-selftest`.
@@ -447,6 +701,72 @@ fn wallpaper_matches(root: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_judge_hostname_keeps_its_failed_check_on_the_wire() {
+        let dir = scratch_with_domains();
+        let label = "a".repeat(63);
+        let host = format!("{label}.{label}.{label}.example");
+        fs::write(
+            dir.path().join("etc/squid/acl_allowed_domains.txt"),
+            format!(".{host}\n"),
+        )
+        .expect("judge hostname");
+        let replies = [("systemd-run", host.as_str(), Ok("503"))];
+        let serial_checks = checks(dir.path(), &fake(&replies), &[]);
+        let original = find(&serial_checks, &format!("proxy.judge.{host}"));
+        assert!(!original.ok);
+        assert!(!original.is_valid());
+
+        let wire_checks = checks_for_wire(serial_checks);
+        let judge = wire_checks
+            .iter()
+            .find(|check| check.name.starts_with("proxy.judge."))
+            .expect("the failed judge check stays visible");
+        assert!(judge.is_valid());
+        assert!(!judge.ok);
+        assert_eq!(judge.detail.as_deref(), Some("the answer was 503"));
+    }
+
+    #[test]
+    fn runs_the_scheduled_test_once_at_ten_minutes_before_the_contest() {
+        let dir = tempfile::tempdir().expect("dir");
+        let queue = Arc::new(Queue::open(dir.path().join(QUEUE_FOLDER)).expect("queue"));
+        let stick = StickId::parse("stick-1").expect("stick");
+        let window = ContestWindow {
+            start: "2026-12-09T10:00:00Z".parse().expect("start"),
+            end: "2026-12-09T12:00:00Z".parse().expect("end"),
+        };
+        let make = || {
+            Scheduler::new(dir.path(), &queue, (&stick, "boot-1"), Some(window)).expect("scheduler")
+        };
+        let early = "2026-12-09T09:49:59Z".parse().expect("early");
+        let due = "2026-12-09T09:50:00Z".parse().expect("due");
+        let first = make();
+        first.start_due(early).expect("boot");
+        first.wait();
+        let next = make();
+        next.start_due(early).expect("too early for schedule");
+        assert!(next.worker.borrow().is_none());
+        next.start_due(due).expect("scheduled test");
+        next.wait();
+        let last = make();
+        last.start_due(due).expect("already ran this window");
+        assert!(last.worker.borrow().is_none());
+
+        let triggers: Vec<_> = queue
+            .pending()
+            .expect("reports")
+            .into_iter()
+            .map(|(_, event)| {
+                assert_eq!(event.kind, EventKind::SelfTest);
+                serde_json::from_value::<SelfTestReport>(event.payload)
+                    .expect("report")
+                    .trigger
+            })
+            .collect();
+        assert_eq!(triggers, [SelfTestTrigger::Boot, SelfTestTrigger::Schedule]);
+    }
 
     /// A runner that answers from a list of (program, argument) -> answer.
     fn fake<'a>(

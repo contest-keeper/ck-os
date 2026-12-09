@@ -11,9 +11,12 @@ use ck_protocol::Action;
 /// Runs the commands with the system's own tools: `loginctl`, `systemctl` and `notify-send`. Every
 /// argument is passed as an argument, never through a shell, so the text of a message cannot run
 /// anything.
-pub struct SystemExecutor;
+#[derive(Default)]
+pub struct SystemExecutor<'a> {
+    pub self_tests: Option<&'a crate::self_test::Scheduler>,
+}
 
-impl Executor for SystemExecutor {
+impl Executor for SystemExecutor<'_> {
     fn run(&self, action: &Action) -> Result<(), String> {
         match action {
             Action::Message { text } => organiser_message(text),
@@ -32,6 +35,10 @@ impl Executor for SystemExecutor {
             Action::StartRecording => start_recording(Path::new("/")),
             // Until the next start or boot. The recording settings stay as they are.
             Action::StopRecording => run("systemctl", &["--no-ask-password", "stop", RECORDER]),
+            Action::SelfTest => self
+                .self_tests
+                .ok_or_else(|| "the self-test scheduler is unavailable".to_owned())?
+                .request(crate::now()),
             _ => Err("This agent does not recognise that command.".to_owned()),
         }
     }

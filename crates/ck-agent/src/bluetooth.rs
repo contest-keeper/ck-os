@@ -430,7 +430,7 @@ fn report(uplink: &Uplink, queue: &Queue, limiter: &mut Limiter, findings: Vec<F
         let at = Timestamp::from(time::OffsetDateTime::now_utc());
         if let Err(error) = uplink.network_alert(
             queue,
-            &SystemExecutor,
+            &SystemExecutor::default(),
             AlertKind::Bluetooth,
             &finding.what,
             at,
