@@ -246,6 +246,17 @@ impl Queue {
         boot_id: &str,
         range: RangeInclusive<u64>,
     ) -> Result<Vec<RangeInclusive<u64>>, Error> {
+        self.requeue_after_scan(stick_id, boot_id, range, || {})
+    }
+
+    /// `after_scan` runs between the scan and the moves, so a test can remove a scanned file.
+    fn requeue_after_scan(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        range: RangeInclusive<u64>,
+        after_scan: impl FnOnce(),
+    ) -> Result<Vec<RangeInclusive<u64>>, Error> {
         // Refuse before moving anything: the summary gaps below need room, and the Hub cannot retry this command id.
         if self.count_pending()? + MAX_RESEND_GAPS > MAX_PENDING {
             return Err(Error::Queue(
@@ -277,6 +288,7 @@ impl Queue {
                 have.insert(event.seq);
             }
         }
+        after_scan();
         // Move after the scan so renames cannot change which files the directory iterator sees.
         for (path, seq) in archived {
             // Replays use the same ordering and upload budget without taking room from new evidence.
@@ -490,4 +502,37 @@ pub(crate) fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error>
         let _ = fs::remove_file(&temporary);
         queue_error("writing the queue", &e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_archive_pruned_after_the_scan_counts_as_missing_not_as_a_failure() {
+        let dir = tempfile::tempdir().expect("dir");
+        let queue = Queue::open(dir.path()).expect("queue");
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-09T09:00:00Z".parse().expect("time");
+        for n in 0..2 {
+            queue
+                .push(
+                    &stick,
+                    "boot-1",
+                    EventKind::Login,
+                    serde_json::json!({ "n": n }),
+                    now,
+                )
+                .expect("push");
+            queue.archive(n + 1).expect("archive");
+        }
+        let gaps = queue
+            .requeue_after_scan(&stick, "boot-1", 1..=2, || {
+                fs::remove_file(dir.path().join("event-000000000002.sent")).expect("prune");
+            })
+            .expect("a pruned archive is not a failure");
+        assert_eq!(gaps.len(), 1);
+        assert_eq!((*gaps[0].start(), *gaps[0].end()), (2, 2));
+        assert!(dir.path().join("event-000000000001.replay").exists());
+    }
 }
