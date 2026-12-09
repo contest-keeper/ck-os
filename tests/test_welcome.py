@@ -15,16 +15,19 @@ ZENITY = '#!/bin/sh\nfor a; do case "$a" in --filename=*) echo "== window"; cat 
 
 
 class WelcomeTests(unittest.TestCase):
-    def run_welcome(self, conf, welcome=""):
+    def run_welcome(self, conf, welcome="", notice=None, how_to=False):
         with tempfile.TemporaryDirectory(prefix="ck-welcome-test-") as temp:
             base = Path(temp)
             (base / "etc/ck").mkdir(parents=True)
             (base / "etc/ck/recording.conf").write_text(conf)
             (base / "etc/ck/welcome.txt").write_text(welcome)
+            if notice is not None:
+                (base / "etc/ck/privacy-notice.txt").write_text(notice, encoding="utf-8")
             (base / "zenity").write_text(ZENITY)
             (base / "zenity").chmod(0o755)
             env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base))
-            result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8")
+            args = [str(SCRIPT)] if not how_to else [str(SCRIPT.with_name("ck-privacy")), "--how-to"]
+            result = subprocess.run(["bash", *args], env=env, capture_output=True, text=True, encoding="utf-8")
             return result.stdout.split("== window\n")[1:]
 
     def test_the_privacy_notice_shows_even_with_recording_off_and_no_welcome_text(self):
@@ -38,6 +41,13 @@ class WelcomeTests(unittest.TestCase):
         self.assertEqual(len(windows), 2, "closing the notice must not skip the welcome text")
         self.assertIn("records snapshots of the screen during the contest. The recordings are uploaded", windows[0])
         self.assertEqual(windows[1], "Good luck!\n")
+
+    def test_the_same_organisation_notice_is_plain_text_at_login_and_in_how_to(self):
+        notice = "Organiser privacy notice\nA <tag> & a second line.\n"
+        self.assertEqual(self.run_welcome("MODE=off\n", notice=notice), [notice])
+        how_to = self.run_welcome("MODE=off\n", notice=notice, how_to=True)
+        self.assertEqual(len(how_to), 1)
+        self.assertIn(notice, how_to[0])
 
 
 if __name__ == "__main__":

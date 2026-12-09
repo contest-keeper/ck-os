@@ -29,6 +29,30 @@ fn read(dir: &TempDir, path: &str) -> String {
 }
 
 #[test]
+fn publishes_only_the_notice_text_and_removes_it_if_the_settings_drop_it() {
+    let mut settings: serde_json::Value = serde_json::from_str(SETTINGS).expect("settings");
+    let notice = "Organiser privacy notice\nA <tag> & a second line.\n";
+    settings["privacy_notice"] = notice.into();
+    let (dir, root) = stick(&settings.to_string());
+    apply_basics(&root, &load(&root).expect("settings with notice")).expect("apply notice");
+    let path = "etc/ck/privacy-notice.txt";
+    assert_eq!(read(&dir, path), notice);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join(path))
+            .expect("notice mode")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("old settings");
+    apply_basics(&root, &load(&root).expect("settings without notice")).expect("apply settings");
+    assert!(!dir.path().join(path).exists());
+}
+
+#[test]
 fn first_boot_keeps_the_same_private_key_without_putting_it_in_config() {
     let (dir, root) = stick(SETTINGS);
     let config_path = dir.path().join("ck-config");
