@@ -59,7 +59,9 @@ impl Countdown {
             && until_end.is_positive()
             && until_end <= Duration::minutes(15)
         {
-            format!("<span foreground=\"#c0362c\">{mark}{text}</span>")
+            format!(
+                "<span foreground=\"#c0362c\" background=\"#fff5f5\">\u{a0}{mark}{text}\u{a0}</span>"
+            )
         } else {
             format!("{mark}{text}")
         }
@@ -96,11 +98,11 @@ mod tests {
             ("2026-12-09T11:36:15Z", "Ends in 1:23:45"),
             (
                 "2026-12-09T12:45:00Z",
-                "<span foreground=\"#c0362c\">Ends in 0:15:00</span>",
+                "<span foreground=\"#c0362c\" background=\"#fff5f5\">\u{a0}Ends in 0:15:00\u{a0}</span>",
             ),
             (
                 "2026-12-09T12:59:59.9Z",
-                "<span foreground=\"#c0362c\">Ends in 0:00:01</span>",
+                "<span foreground=\"#c0362c\" background=\"#fff5f5\">\u{a0}Ends in 0:00:01\u{a0}</span>",
             ),
             ("2026-12-09T13:00:00Z", "Contest over"),
         ] {

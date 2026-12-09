@@ -18,8 +18,10 @@ pub fn show(line: bool) -> ExitCode {
             }
         };
     }
-    let markup = Countdown::read(Path::new(FILE))
-        .map_or_else(|| " ".to_owned(), |display| display.markup(crate::now()));
+    let markup = Countdown::read(Path::new(FILE)).map_or_else(
+        || " ".to_owned(),
+        |display| format!("\u{a0}{}\u{a0}", display.markup(crate::now())),
+    );
     // This is the panel plugin's output, not an agent log.
     #[allow(clippy::print_stdout)]
     {
