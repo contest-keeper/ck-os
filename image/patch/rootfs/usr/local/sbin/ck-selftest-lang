@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Contest Keeper: self-test of one programming language. Compiles and runs its hello-world as the
 # system user ck-selftest (no home, no network, 1 GiB of memory) in a fresh folder under /run/ck-selftest.
-# Prints ck-selftest-ok when the program printed the expected line. Run by `ck-agent self-test` as root.
+# Prints ck-selftest-ok when the program printed the expected line. Run as root by `ck-agent self-test` and by the self-test scheduler in `ck-agent uplink`.
 set -euo pipefail
 
 lang=${1:-}

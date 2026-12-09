@@ -399,7 +399,10 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
                 let _ = fs::remove_file(refusal_marker(&path));
                 match fs::remove_file(&path) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                    _ => {}
+                    Ok(()) => {
+                        tracing::info!(file = ?path, days, "removed a recording past its retention");
+                    }
+                    Err(_) => {}
                 }
             }
         }

@@ -619,8 +619,9 @@ fn report_uplink(
                 .capabilities
                 .push(ck_protocol::capability::SELF_TEST.to_owned());
         }
+        let sent_at = now();
         let result = uplink.send_heartbeat(url, &heartbeat);
-        let received = now();
+        let received = countdown::midpoint(sent_at, now());
         if let Some(tests) = &self_tests {
             tests.after_heartbeat(result.as_ref().ok(), heartbeat.protection, now());
         }
@@ -665,7 +666,8 @@ fn report_uplink(
                 ExitCode::FAILURE
             };
         }
-        fallback.after_heartbeat(root, uplink.settings(), window, result.as_ref().err());
+        let heard = (result.as_ref().err(), delivered, countdown.offset_ms());
+        fallback.after_heartbeat(root, uplink.settings(), window, heard);
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
             0

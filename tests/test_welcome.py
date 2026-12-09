@@ -42,12 +42,13 @@ class WelcomeTests(unittest.TestCase):
         self.assertIn("records snapshots of the screen during the contest. The recordings are uploaded", windows[0])
         self.assertEqual(windows[1], "Good luck!\n")
 
-    def test_the_same_organisation_notice_is_plain_text_at_login_and_in_how_to(self):
+    def test_the_organisation_notice_follows_the_built_in_one_at_login_and_in_how_to(self):
         notice = "Organiser privacy notice\nA <tag> & a second line.\n"
-        self.assertEqual(self.run_welcome("MODE=off\n", notice=notice), [notice])
-        how_to = self.run_welcome("MODE=off\n", notice=notice, how_to=True)
-        self.assertEqual(len(how_to), 1)
-        self.assertIn(notice, how_to[0])
+        for how_to in (False, True):
+            windows = self.run_welcome("MODE=video\n", notice=notice, how_to=how_to)
+            self.assertEqual(len(windows), 1)
+            self.assertIn("records video of the screen", windows[0])
+            self.assertTrue(windows[0].endswith(notice), "the organiser text follows, as plain text")
 
 
 if __name__ == "__main__":

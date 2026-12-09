@@ -2,7 +2,8 @@
 # Run by icewm-session once the window manager is up. IceWM does not run XDG autostart itself.
 # The recording notice in the corner comes back if it ever stops: a recording must not go unmarked.
 while :; do /usr/local/bin/ck-recording-badge; sleep 2; done &
-/usr/local/bin/ck-countdown &
+# The countdown comes back too if its window dies or the display was not ready yet.
+while :; do /usr/local/bin/ck-countdown; sleep 2; done &
 idesk &
 volumeicon &
 # Only the system's own entries (welcome and privacy notice, messages, wallpaper, reset screen, network menu):

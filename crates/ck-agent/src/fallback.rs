@@ -47,6 +47,15 @@ enum Hub {
 }
 
 impl Hub {
+    /// Events the Hub or its ingress took in the same round count as a reply: they are not heard
+    /// through the heartbeat, but the Hub is there.
+    fn observe(error: Option<&Error>, events_delivered: bool) -> Self {
+        if events_delivered {
+            return Self::Reachable;
+        }
+        Self::from_heartbeat(error)
+    }
+
     fn from_heartbeat(error: Option<&Error>) -> Self {
         match error {
             None | Some(Error::Rejected(_) | Error::IncompleteReply(_)) => Self::Reachable,
@@ -116,7 +125,8 @@ impl Monitor {
         root: &Path,
         settings: &Settings,
         window: Option<ck_protocol::ContestWindow>,
-        error: Option<&Error>,
+        // The heartbeat error, whether events got through, and the stick clock minus the Hub's in ms.
+        (error, events_delivered, clock_offset_ms): (Option<&Error>, bool, Option<i64>),
     ) {
         let delay = settings
             .fallback
@@ -127,8 +137,9 @@ impl Monitor {
             })
             .map(|policy| Duration::from_secs(u64::from(policy.after_s)));
         // A missing contest end gives the fallback no deadline to close by.
-        let contest_over = || window.is_none_or(|window| crate::now() >= window.end);
-        let hub = Hub::from_heartbeat(error);
+        let contest_over =
+            || window.is_none_or(|window| past_end(window.end, crate::now(), clock_offset_ms));
+        let hub = Hub::observe(error, events_delivered);
         let mut inputs = Inputs {
             hub,
             contest_over: contest_over(),
@@ -159,34 +170,76 @@ impl Monitor {
     }
 }
 
-fn all_judges_unreachable(hosts: &[String], mut probe: impl FnMut(&str) -> bool) -> bool {
-    // An empty or malformed judge list cannot establish an outage.
-    !hosts.is_empty()
-        && hosts
-            .iter()
-            .all(|host| is_valid_domain(host) && probe(host.strip_prefix('.').unwrap_or(host)))
+/// Over when either clock says so: a stick clock that runs behind must not keep the window open,
+/// and the Hub's unsigned time can only close it earlier, never extend it.
+fn past_end(
+    end: ck_protocol::Timestamp,
+    now: ck_protocol::Timestamp,
+    clock_offset_ms: Option<i64>,
+) -> bool {
+    let hub_now =
+        now.as_offset_date_time() - time::Duration::milliseconds(clock_offset_ms.unwrap_or(0));
+    now >= end || hub_now >= end.as_offset_date_time()
 }
+
+/// Judges are probed a few at a time: one slow answer each would hold the heartbeat loop for
+/// the sum of their timeouts.
+const PARALLEL_PROBES: usize = 8;
+
+fn all_judges_unreachable(hosts: &[String], probe: impl Fn(&str) -> bool + Sync) -> bool {
+    // An empty or malformed judge list cannot establish an outage.
+    if hosts.is_empty() || !hosts.iter().all(|host| is_valid_domain(host)) {
+        return false;
+    }
+    hosts.chunks(PARALLEL_PROBES).all(|chunk| {
+        std::thread::scope(|scope| {
+            let probes: Vec<_> = chunk
+                .iter()
+                .map(|host| scope.spawn(|| probe(host.strip_prefix('.').unwrap_or(host))))
+                .collect();
+            // A probe that panicked proves nothing.
+            let answers: Vec<bool> = probes
+                .into_iter()
+                .map(|probe| probe.join().unwrap_or(false))
+                .collect();
+            answers.iter().all(|answer| *answer)
+        })
+    })
+}
+
+const PROBE_FORMAT: &str = "%{exitcode} %{http_connect} %{http_code}";
 
 fn judge_unreachable(host: &str) -> bool {
-    let url = format!("https://{host}/");
-    // The uplink is already in cknet.slice, the same network slice as the self-test probe.
-    let Ok(out) = program_output(
-        8,
-        "curl",
-        &judge_probe_args(&url, "%{exitcode} %{http_connect} %{http_code}"),
-    ) else {
+    let Some(output) = probe(&format!("https://{host}/")) else {
         return false;
     };
-    std::str::from_utf8(&out.stdout).is_ok_and(probe_confirms_outage)
+    outage_confirmed(&output, || {
+        // The proxy refuses a host that is not on its list at once, so an answer proves it is up.
+        probe("https://ck-proxy-check.invalid/").is_some_and(|answer| proxy_refused(&answer))
+    })
 }
 
-fn probe_confirms_outage(output: &str) -> bool {
+fn probe(url: &str) -> Option<String> {
+    // The uplink is already in cknet.slice, the same network slice as the self-test probe.
+    let out = program_output(8, "curl", &judge_probe_args(url, PROBE_FORMAT)).ok()?;
+    String::from_utf8(out.stdout).ok()
+}
+
+/// A failed probe through the proxy is an outage only when the proxy itself answered: its tunnel
+/// failed (502 to 504), or curl gave up with no answer at all (28 and nothing) while the proxy is
+/// alive, which is what a WAN that drops packets looks like. Tunnel denial, a dead local proxy and
+/// the judge's own HTTP answers prove nothing.
+fn outage_confirmed(output: &str, proxy_alive: impl FnOnce() -> bool) -> bool {
     let fields: Vec<&str> = output.split_ascii_whitespace().collect();
-    // Tunnel denial, local proxy failure and judge HTTP answers are insufficient evidence.
-    matches!(
-        fields.as_slice(),
-        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"]
-    )
+    match fields.as_slice() {
+        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"] => true,
+        ["28", "000", "000"] => proxy_alive(),
+        _ => false,
+    }
+}
+
+fn proxy_refused(output: &str) -> bool {
+    output.split_ascii_whitespace().eq(["56", "403", "000"])
 }
 
 #[derive(Default)]
@@ -661,6 +714,38 @@ mod tests {
     }
 
     #[test]
+    fn many_judges_are_all_probed_a_few_at_a_time() {
+        let hosts: Vec<String> = (0..20).map(|n| format!("judge{n}.example")).collect();
+        let probed = std::sync::atomic::AtomicUsize::new(0);
+        assert!(all_judges_unreachable(&hosts, |_| {
+            probed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        assert_eq!(probed.into_inner(), 20);
+        assert!(!all_judges_unreachable(&hosts, |host| host != "judge13.example"));
+    }
+
+    #[test]
+    fn events_that_get_through_count_as_a_reachable_hub() {
+        let down = Error::Unreachable("no route".to_owned());
+        assert!(Hub::observe(Some(&down), false) == Hub::Unreachable);
+        assert!(Hub::observe(Some(&down), true) == Hub::Reachable);
+        assert!(Hub::observe(None, false) == Hub::Reachable);
+    }
+
+    #[test]
+    fn the_contest_is_over_when_either_clock_says_so() {
+        let end: ck_protocol::Timestamp = "2026-12-09T12:00:00Z".parse().expect("end");
+        let at = |text: &str| -> ck_protocol::Timestamp { text.parse().expect("time") };
+        // The stick clock is 5 minutes behind the Hub: local 11:57, Hub 12:02.
+        assert!(!past_end(end, at("2026-12-09T11:57:00Z"), None));
+        assert!(past_end(end, at("2026-12-09T11:57:00Z"), Some(-300_000)));
+        assert!(past_end(end, at("2026-12-09T12:00:00Z"), None));
+        // A Hub clock that runs behind cannot keep it open once the stick clock says it is over.
+        assert!(past_end(end, at("2026-12-09T12:01:00Z"), Some(600_000)));
+    }
+
+    #[test]
     fn every_configured_judge_must_be_confirmed_unreachable() {
         let hosts = vec![".a.example".to_owned(), "b.example".to_owned()];
         assert!(all_judges_unreachable(&hosts, |host| matches!(
@@ -674,11 +759,37 @@ mod tests {
             |_| true
         ));
 
-        assert!(probe_confirms_outage("56 503 000"));
-        assert!(probe_confirms_outage("28 200 000"));
-        assert!(!probe_confirms_outage("0 200 403"));
-        assert!(!probe_confirms_outage("0 200 503"));
-        assert!(!probe_confirms_outage("7 000 000"));
-        assert!(!probe_confirms_outage(""));
+        assert!(outage_confirmed("56 503 000", || false));
+        assert!(outage_confirmed("28 200 000", || false));
+        assert!(!outage_confirmed("0 200 403", || true));
+        assert!(!outage_confirmed("0 200 503", || true));
+        assert!(!outage_confirmed("7 000 000", || true));
+        assert!(!outage_confirmed("", || true));
+    }
+
+    #[test]
+    fn a_curl_timeout_is_an_outage_only_while_the_proxy_answers() {
+        // The WAN drops packets: curl waits 5 s for a tunnel the proxy is still trying to open.
+        assert!(outage_confirmed("28 000 000", || true));
+        assert!(
+            !outage_confirmed("28 000 000", || false),
+            "a dead or hung proxy is not the outage"
+        );
+        assert!(proxy_refused("56 403 000"));
+        assert!(!proxy_refused("28 000 000"));
+        assert!(!proxy_refused("0 200 404"));
+    }
+
+    #[test]
+    fn an_http_answer_or_a_tunnel_denial_is_never_an_outage() {
+        for answer in [
+            "0 200 404",
+            "0 200 200",
+            "0 200 000",
+            "56 403 000",
+            "56 000 000",
+        ] {
+            assert!(!outage_confirmed(answer, || true), "{answer}");
+        }
     }
 }
