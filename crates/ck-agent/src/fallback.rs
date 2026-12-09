@@ -47,6 +47,15 @@ enum Hub {
 }
 
 impl Hub {
+    /// Events the Hub or its ingress took in the same round count as a reply: they are not heard
+    /// through the heartbeat, but the Hub is there.
+    fn observe(error: Option<&Error>, events_delivered: bool) -> Self {
+        if events_delivered {
+            return Self::Reachable;
+        }
+        Self::from_heartbeat(error)
+    }
+
     fn from_heartbeat(error: Option<&Error>) -> Self {
         match error {
             None | Some(Error::Rejected(_) | Error::IncompleteReply(_)) => Self::Reachable,
@@ -116,7 +125,8 @@ impl Monitor {
         root: &Path,
         settings: &Settings,
         window: Option<ck_protocol::ContestWindow>,
-        error: Option<&Error>,
+        // The heartbeat error, whether events got through, and the stick clock minus the Hub's in ms.
+        (error, events_delivered, clock_offset_ms): (Option<&Error>, bool, Option<i64>),
     ) {
         let delay = settings
             .fallback
@@ -127,8 +137,9 @@ impl Monitor {
             })
             .map(|policy| Duration::from_secs(u64::from(policy.after_s)));
         // A missing contest end gives the fallback no deadline to close by.
-        let contest_over = || window.is_none_or(|window| crate::now() >= window.end);
-        let hub = Hub::from_heartbeat(error);
+        let contest_over =
+            || window.is_none_or(|window| past_end(window.end, crate::now(), clock_offset_ms));
+        let hub = Hub::observe(error, events_delivered);
         let mut inputs = Inputs {
             hub,
             contest_over: contest_over(),
@@ -159,12 +170,41 @@ impl Monitor {
     }
 }
 
-fn all_judges_unreachable(hosts: &[String], mut probe: impl FnMut(&str) -> bool) -> bool {
+/// Over when either clock says so: a stick clock that runs behind must not keep the window open,
+/// and the Hub's unsigned time can only close it earlier, never extend it.
+fn past_end(
+    end: ck_protocol::Timestamp,
+    now: ck_protocol::Timestamp,
+    clock_offset_ms: Option<i64>,
+) -> bool {
+    let hub_now =
+        now.as_offset_date_time() - time::Duration::milliseconds(clock_offset_ms.unwrap_or(0));
+    now >= end || hub_now >= end.as_offset_date_time()
+}
+
+/// Judges are probed a few at a time: one slow answer each would hold the heartbeat loop for
+/// the sum of their timeouts.
+const PARALLEL_PROBES: usize = 8;
+
+fn all_judges_unreachable(hosts: &[String], probe: impl Fn(&str) -> bool + Sync) -> bool {
     // An empty or malformed judge list cannot establish an outage.
-    !hosts.is_empty()
-        && hosts
-            .iter()
-            .all(|host| is_valid_domain(host) && probe(host.strip_prefix('.').unwrap_or(host)))
+    if hosts.is_empty() || !hosts.iter().all(|host| is_valid_domain(host)) {
+        return false;
+    }
+    hosts.chunks(PARALLEL_PROBES).all(|chunk| {
+        std::thread::scope(|scope| {
+            let probes: Vec<_> = chunk
+                .iter()
+                .map(|host| scope.spawn(|| probe(host.strip_prefix('.').unwrap_or(host))))
+                .collect();
+            // A probe that panicked proves nothing.
+            let answers: Vec<bool> = probes
+                .into_iter()
+                .map(|probe| probe.join().unwrap_or(false))
+                .collect();
+            answers.iter().all(|answer| *answer)
+        })
+    })
 }
 
 const PROBE_FORMAT: &str = "%{exitcode} %{http_connect} %{http_code}";
@@ -671,6 +711,38 @@ mod tests {
         assert_eq!(monitor.venue.sample(Some(&wifi()), &run), Venue::Unverified);
         let run = network("enabled:enabled", WIFI_CONNECTED, Ok(("", 2)));
         assert_eq!(monitor.venue.sample(Some(&wifi()), &run), Venue::Addressed);
+    }
+
+    #[test]
+    fn many_judges_are_all_probed_a_few_at_a_time() {
+        let hosts: Vec<String> = (0..20).map(|n| format!("judge{n}.example")).collect();
+        let probed = std::sync::atomic::AtomicUsize::new(0);
+        assert!(all_judges_unreachable(&hosts, |_| {
+            probed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        assert_eq!(probed.into_inner(), 20);
+        assert!(!all_judges_unreachable(&hosts, |host| host != "judge13.example"));
+    }
+
+    #[test]
+    fn events_that_get_through_count_as_a_reachable_hub() {
+        let down = Error::Unreachable("no route".to_owned());
+        assert!(Hub::observe(Some(&down), false) == Hub::Unreachable);
+        assert!(Hub::observe(Some(&down), true) == Hub::Reachable);
+        assert!(Hub::observe(None, false) == Hub::Reachable);
+    }
+
+    #[test]
+    fn the_contest_is_over_when_either_clock_says_so() {
+        let end: ck_protocol::Timestamp = "2026-12-09T12:00:00Z".parse().expect("end");
+        let at = |text: &str| -> ck_protocol::Timestamp { text.parse().expect("time") };
+        // The stick clock is 5 minutes behind the Hub: local 11:57, Hub 12:02.
+        assert!(!past_end(end, at("2026-12-09T11:57:00Z"), None));
+        assert!(past_end(end, at("2026-12-09T11:57:00Z"), Some(-300_000)));
+        assert!(past_end(end, at("2026-12-09T12:00:00Z"), None));
+        // A Hub clock that runs behind cannot keep it open once the stick clock says it is over.
+        assert!(past_end(end, at("2026-12-09T12:01:00Z"), Some(600_000)));
     }
 
     #[test]

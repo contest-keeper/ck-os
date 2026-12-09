@@ -660,7 +660,8 @@ fn report_uplink(
                 ExitCode::FAILURE
             };
         }
-        fallback.after_heartbeat(root, uplink.settings(), window, result.as_ref().err());
+        let heard = (result.as_ref().err(), delivered, countdown.offset_ms());
+        fallback.after_heartbeat(root, uplink.settings(), window, heard);
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
             0
