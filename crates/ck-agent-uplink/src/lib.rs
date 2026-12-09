@@ -228,6 +228,37 @@ impl Uplink {
         }
     }
 
+    /// Adds the delivery state and capabilities available when the event queue is open.
+    pub fn heartbeat_with_queue(
+        &mut self,
+        now: Timestamp,
+        recorder: RecorderState,
+        queue: Option<&Queue>,
+    ) -> Heartbeat {
+        let mut heartbeat = self.next_heartbeat(now, recorder);
+        if let Some(queue) = queue
+            && let Err(error) = self.report_queue(queue, &mut heartbeat)
+        {
+            tracing::warn!("the queue could not be reported: {error}");
+        }
+        heartbeat
+    }
+
+    fn report_queue(&self, queue: &Queue, heartbeat: &mut Heartbeat) -> Result<(), Error> {
+        let (stick, boot) = self.identity();
+        let (head, mut state) = queue.report(stick, boot, heartbeat.sent_at)?;
+        match self.pending_recordings() {
+            Ok(count) => state.recordings_pending = u32::try_from(count).unwrap_or(u32::MAX),
+            Err(error) => tracing::warn!("recordings could not be counted: {error}"),
+        }
+        heartbeat.event_head = head;
+        heartbeat.queue = Some(state);
+        heartbeat
+            .capabilities
+            .push(ck_protocol::capability::RESEND.to_owned());
+        Ok(())
+    }
+
     /// Signs `heartbeat` with the stick's secret and sends it: [`Error::Rejected`] when the Hub
     /// answers with an error status, [`Error::Unreachable`] when there is no answer.
     pub fn send(&self, url: &str, heartbeat: &Heartbeat) -> Result<(), Error> {

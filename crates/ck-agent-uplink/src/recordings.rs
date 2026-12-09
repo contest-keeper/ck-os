@@ -78,6 +78,15 @@ struct Complete {
 }
 
 impl Uplink {
+    pub(crate) fn pending_recordings(&self) -> io::Result<usize> {
+        let folder = self
+            .root
+            .join(FOLDER)
+            .join(READY)
+            .join(self.config.stick_id.as_str());
+        closed_files(&folder).map(|files| files.len())
+    }
+
     /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
     /// so the recording upload setting does not apply.
     pub fn upload_screenshot(&self, command_id: &str, jpeg: &[u8]) -> Result<(), RecordingError> {

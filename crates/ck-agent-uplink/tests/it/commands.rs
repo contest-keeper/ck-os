@@ -131,6 +131,48 @@ fn a_valid_command_runs_once_and_is_acknowledged() {
 }
 
 #[test]
+fn a_forged_or_malformed_resend_leaves_the_archive_alone() {
+    let stick = stick();
+    let uplink = stick.uplink();
+    let (stick_id, boot_id) = uplink.identity();
+    stick
+        .queue
+        .push(
+            stick_id,
+            boot_id,
+            EventKind::Login,
+            serde_json::json!({}),
+            now(),
+        )
+        .expect("event");
+    stick.queue.archive(1).expect("archive");
+    let action = |from_seq| Action::Resend {
+        boot_id: boot_id.to_owned(),
+        from_seq,
+        to_seq: 1,
+    };
+    let forged = ck_crypto::sign_command(
+        &Token::new("other-key"),
+        command("resend-forged", action(1)),
+    );
+    let malformed = signed(command("resend-bad-range", action(0)));
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[forged, malformed], now(), &executor),
+        0
+    );
+    let waiting = stick.queue.pending().expect("pending");
+    assert_eq!(waiting.len(), 2);
+    assert!(
+        waiting
+            .iter()
+            .all(|(_, event)| event.kind == EventKind::CommandAck)
+    );
+    assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Malformed));
+    assert_eq!(executor.actions(), []);
+}
+
+#[test]
 fn a_replayed_command_is_refused_even_after_a_reboot() {
     let stick = stick();
     let executor = FakeExecutor::default();

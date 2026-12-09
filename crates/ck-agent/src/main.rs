@@ -568,10 +568,8 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     let mut notice = offline::Notice::default();
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
-        let mut heartbeat = uplink.next_heartbeat(
-            now(),
-            recorder_state(root, uplink.recording_mode(), running),
-        );
+        let recorder = recorder_state(root, uplink.recording_mode(), running);
+        let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_ref());
         heartbeat.connectivity = Some(connectivity.collect());
         let result = uplink.send_heartbeat(&url, &heartbeat);
         // Say it once when reporting starts to fail and once when it works again, not every 15 s.

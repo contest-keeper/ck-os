@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use ck_agent_config::Root;
 use ck_protocol::{
-    AckResult, Action, CommandAck, EventKind, NetworkAlert, Refusal, SignedCommand, Timestamp,
+    AckResult, Action, CommandAck, EventKind, GapCause, NetworkAlert, QueueGap, Refusal,
+    SignedCommand, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,7 +111,7 @@ impl Uplink {
         for signed in commands.iter().take(MAX_PER_REPLY) {
             // An upload before this command may have taken long: it is checked against the time it runs.
             let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
-            let Some(ack) = self.run_command(signed, at, executor, &mut pictured) else {
+            let Some(ack) = self.run_command(queue, signed, at, executor, &mut pictured) else {
                 continue;
             };
             if ack.result == AckResult::Ok {
@@ -127,6 +128,7 @@ impl Uplink {
 
     fn run_command(
         &self,
+        queue: &Queue,
         signed: &SignedCommand,
         now: Timestamp,
         executor: &dyn Executor,
@@ -213,6 +215,13 @@ impl Uplink {
             Action::SetIdentityRequired { mode } => {
                 keep_identity_required(&self.root, *mode).map_err(|error| error.to_string())
             }
+            Action::Resend {
+                boot_id,
+                from_seq,
+                to_seq,
+            } => self
+                .resend(queue, boot_id, *from_seq..=*to_seq, now)
+                .map_err(|error| error.to_string()),
             action => executor.run(action),
         };
         Some(match outcome {
@@ -230,6 +239,27 @@ impl Uplink {
 }
 
 impl Uplink {
+    fn resend(
+        &self,
+        queue: &Queue,
+        boot_id: &str,
+        range: std::ops::RangeInclusive<u64>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let (stick, boot) = self.identity();
+        for missing in queue.requeue(stick, boot_id, range)? {
+            let gap = QueueGap {
+                boot_id: (boot != boot_id).then(|| boot_id.to_owned()),
+                from_seq: *missing.start(),
+                to_seq: *missing.end(),
+                cause: GapCause::ResendMissing,
+            };
+            let payload = serde_json::to_value(gap).expect("a gap always serializes");
+            queue.push(stick, boot, EventKind::QueueGap, payload, now)?;
+        }
+        Ok(())
+    }
+
     /// Reports that the firewall blocked `what`: takes a picture of the screen at once, uploads it and queues a
     /// `network_alert` event that names the picture. The event is queued even when the picture could not be taken
     /// or sent (no screen, the Hub is away), without the picture, so the alert itself is never lost.
@@ -285,6 +315,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
         Action::ResetAllowedSites => "reset_allowed_sites",
         Action::SetIdentityRequired { .. } => "set_identity_required",
+        Action::Resend { .. } => "resend",
         _ => "unknown",
     }
 }
