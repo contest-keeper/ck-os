@@ -93,6 +93,8 @@ const COMMAND_MARKER: &str = "self-test-command";
 const REQUEST_MARKER: &str = "self-test-request";
 const COMMAND_INTERVAL: time::Duration = time::Duration::minutes(5);
 const SCHEDULE_LEAD: time::Duration = time::Duration::minutes(10);
+/// The recorder, the desktop units and the proxy need this long after boot, or a boot report shows false failures.
+const BOOT_SETTLE_S: f64 = 120.0;
 
 /// Schedules one report at a time without making heartbeats wait for the compilers.
 pub struct Scheduler {
@@ -161,11 +163,18 @@ impl Scheduler {
         let last = fs::read_to_string(self.marker(COMMAND_MARKER))
             .ok()
             .and_then(|text| text.parse::<Timestamp>().ok());
+        // The compilers must not take the contestant's CPU while they code.
+        if self.in_window(at) {
+            return Err("a self-test cannot run during the contest".to_owned());
+        }
         // A burst of commands must not keep compilers busy through the contest.
+        // A saved time in the future (the clock was ahead) is expired, or every command would be
+        // refused until the clock catches up.
         let request = self.marker(REQUEST_MARKER);
         if request.exists()
             || last.is_some_and(|last| {
-                at.as_offset_date_time() - last.as_offset_date_time() < COMMAND_INTERVAL
+                let since = at.as_offset_date_time() - last.as_offset_date_time();
+                !since.is_negative() && since < COMMAND_INTERVAL
             })
         {
             return Err("a command self-test may run only once in five minutes".to_owned());
@@ -180,20 +189,28 @@ impl Scheduler {
         if worker.as_ref().is_some_and(|job| !job.is_finished()) {
             return Ok(());
         }
+        // A restart in the middle of a contest must not start the compilers: the request and the
+        // boot marker stay until the window is over.
+        if self.in_window(at) {
+            return Ok(());
+        }
         let request = self.marker(REQUEST_MARKER);
         let (trigger, marker) = if request.try_exists()? {
             // Keep a request received during another test through a restart, then record its actual start.
             write_marker(&request, &at.to_string())?;
             fs::rename(request, self.marker(COMMAND_MARKER))?;
             (SelfTestTrigger::Command, None)
-        } else if !self.marked(BOOT_MARKER, &self.boot) {
+        } else if !self.marked(BOOT_MARKER, &self.boot)
+            && uptime_known(&self.root).is_none_or(|up| up >= BOOT_SETTLE_S)
+        {
             (
                 SelfTestTrigger::Boot,
                 Some((self.marker(BOOT_MARKER), self.boot.clone())),
             )
         } else if let Some(window) = self.window.get()
-            && at < window.start
-            && window.start.as_offset_date_time() - at.as_offset_date_time() <= SCHEDULE_LEAD
+            && let hub_now = self.hub_time(at)
+            && hub_now < window.start
+            && window.start.as_offset_date_time() - hub_now.as_offset_date_time() <= SCHEDULE_LEAD
             && !self.marked(SCHEDULE_MARKER, &window.start.to_string())
         {
             (
@@ -203,6 +220,11 @@ impl Scheduler {
         } else {
             return Ok(());
         };
+        // Recorded before the worker starts, so a report that cannot be queued is not retried
+        // (and the compilers not run again) on every heartbeat.
+        if let Some((path, value)) = &marker {
+            write_marker(path, value)?;
+        }
         let root = self.root.clone();
         let queue = Arc::clone(&self.queue);
         let stick = self.stick.clone();
@@ -219,10 +241,6 @@ impl Scheduler {
                         queue.push(&stick, &boot, EventKind::SelfTest, payload, now())
                     {
                         tracing::warn!("the self-test report cannot be queued: {error}");
-                    } else if let Some((path, value)) = marker
-                        && let Err(error) = write_marker(&path, &value)
-                    {
-                        tracing::warn!("the completed self-test could not be recorded: {error}");
                     }
                 })?,
         );
@@ -243,6 +261,22 @@ impl Scheduler {
         if let Some(worker) = self.worker.borrow_mut().take() {
             let _ = worker.join();
         }
+    }
+
+    /// The Hub's clock when it is known. It is unsigned, so callers also check the local clock.
+    fn hub_time(&self, at: Timestamp) -> Timestamp {
+        let offset = self.health.borrow().clock_offset_ms.unwrap_or(0);
+        Timestamp::from(at.as_offset_date_time() - time::Duration::milliseconds(offset))
+    }
+
+    /// True when either clock says the contest is running: a wrong stick clock or a wrong Hub
+    /// time must not let the compilers start in the middle of it.
+    fn in_window(&self, at: Timestamp) -> bool {
+        self.window.get().is_some_and(|window| {
+            [at, self.hub_time(at)]
+                .iter()
+                .any(|time| window.start <= *time && *time < window.end)
+        })
     }
 
     fn marker(&self, name: &str) -> PathBuf {
@@ -501,10 +535,12 @@ fn systemctl(question: &str, unit: &str) -> String {
     }
 }
 
+fn uptime_known(root: &Path) -> Option<f64> {
+    read_trimmed(root, "proc/uptime").and_then(|text| text.split_whitespace().next()?.parse().ok())
+}
+
 fn uptime(root: &Path) -> f64 {
-    read_trimmed(root, "proc/uptime")
-        .and_then(|text| text.split_whitespace().next()?.parse().ok())
-        .unwrap_or(0.0)
+    uptime_known(root).unwrap_or(0.0)
 }
 
 fn applied(root: &Path) -> Applied {
@@ -769,6 +805,103 @@ mod tests {
             })
             .collect();
         assert_eq!(triggers, [SelfTestTrigger::Boot, SelfTestTrigger::Schedule]);
+    }
+
+    fn scheduler(dir: &Path, window: Option<ContestWindow>) -> Scheduler {
+        let queue = Arc::new(Queue::open(dir.join(QUEUE_FOLDER)).expect("queue"));
+        let stick = StickId::parse("stick-1").expect("stick");
+        Scheduler::new(dir, &queue, (&stick, "boot-1"), window).expect("scheduler")
+    }
+
+    fn contest() -> ContestWindow {
+        ContestWindow {
+            start: "2026-12-09T10:00:00Z".parse().expect("start"),
+            end: "2026-12-09T12:00:00Z".parse().expect("end"),
+        }
+    }
+
+    #[test]
+    fn no_test_starts_during_the_contest_and_the_boot_test_waits_for_its_end() {
+        let dir = tempfile::tempdir().expect("dir");
+        let tests = scheduler(dir.path(), Some(contest()));
+        let during = "2026-12-09T11:00:00Z".parse().expect("during");
+        tests.start_due(during).expect("restart mid-contest");
+        assert!(tests.worker.borrow().is_none());
+        assert!(tests.request(during).is_err(), "a command is refused too");
+        assert!(!tests.marker(BOOT_MARKER).exists());
+        tests
+            .start_due("2026-12-09T12:00:00Z".parse().expect("end"))
+            .expect("after the end");
+        assert!(tests.worker.borrow().is_some());
+        tests.wait();
+    }
+
+    #[test]
+    fn a_hub_clock_inside_the_contest_also_holds_the_test_back() {
+        let dir = tempfile::tempdir().expect("dir");
+        let tests = scheduler(dir.path(), Some(contest()));
+        // The stick clock is 2 hours behind the Hub: local 09:00, Hub 11:00.
+        tests.health.borrow_mut().clock_offset_ms = Some(-2 * 3_600_000);
+        tests
+            .start_due("2026-12-09T09:00:00Z".parse().expect("local"))
+            .expect("start");
+        assert!(tests.worker.borrow().is_none());
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_queued_is_not_retried_on_every_heartbeat() {
+        let dir = tempfile::tempdir().expect("dir");
+        let tests = scheduler(dir.path(), None);
+        for n in 0..ck_agent_uplink::MAX_PENDING {
+            fs::write(
+                dir.path()
+                    .join(QUEUE_FOLDER)
+                    .join(format!("event-{n:012}.json")),
+                b"{}",
+            )
+            .expect("fill");
+        }
+        let at = "2026-12-09T09:00:00Z".parse().expect("at");
+        tests.start_due(at).expect("first try");
+        tests.wait();
+        tests.start_due(at).expect("second heartbeat");
+        assert!(
+            tests.worker.borrow().is_none(),
+            "the failed boot test must not run again"
+        );
+    }
+
+    #[test]
+    fn a_command_time_in_the_future_does_not_block_commands() {
+        let dir = tempfile::tempdir().expect("dir");
+        let tests = scheduler(dir.path(), None);
+        let at: Timestamp = "2026-12-09T09:00:00Z".parse().expect("at");
+        write_marker(
+            &tests.marker(COMMAND_MARKER),
+            &"2026-12-10T09:00:00Z"
+                .parse::<Timestamp>()
+                .expect("later")
+                .to_string(),
+        )
+        .expect("marker");
+        tests.request(at).expect("the saved time is in the future");
+        tests.wait();
+    }
+
+    #[test]
+    fn the_boot_test_waits_until_the_machine_has_settled() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("proc")).expect("proc");
+        fs::write(dir.path().join("proc/uptime"), "30.5 100.0\n").expect("uptime");
+        let tests = scheduler(dir.path(), None);
+        let at = "2026-12-09T09:00:00Z".parse().expect("at");
+        tests.start_due(at).expect("too early");
+        assert!(tests.worker.borrow().is_none());
+        assert!(!tests.marker(BOOT_MARKER).exists());
+        fs::write(dir.path().join("proc/uptime"), "121.0 100.0\n").expect("uptime");
+        tests.start_due(at).expect("settled");
+        assert!(tests.worker.borrow().is_some());
+        tests.wait();
     }
 
     /// A runner that answers from a list of (program, argument) -> answer.
