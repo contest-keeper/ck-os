@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -289,11 +289,7 @@ impl Scheduler {
 }
 
 fn write_marker(path: &Path, text: &str) -> io::Result<()> {
-    let temp = path.with_extension("tmp");
-    let mut file = fs::File::create(&temp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(temp, path)
+    ck_agent_uplink::write_atomically(path, text.as_bytes()).map_err(io::Error::other)
 }
 
 fn event_report(root: &Path, trigger: SelfTestTrigger, health: &HubChecks) -> SelfTestReport {

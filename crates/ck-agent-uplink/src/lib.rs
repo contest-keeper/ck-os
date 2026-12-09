@@ -18,7 +18,7 @@ pub use messages::serve as serve_messages;
 pub use messages::{
     Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
 };
-pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
+pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue, write_atomically};
 pub use recordings::RecordingError;
 
 use std::collections::hash_map::RandomState;
@@ -580,7 +580,7 @@ fn save_sequence(root: &Path, boot_id: &str, seq: u64) -> Result<(), Error> {
         boot_id: boot_id.to_owned(),
         seq,
     };
-    queue::write_atomically(
+    write_atomically(
         &path,
         &serde_json::to_vec(&saved).expect("a sequence serializes"),
     )
