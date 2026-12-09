@@ -68,7 +68,10 @@ pub fn fingerprint(root: &Path) -> String {
             let dir = net.join(name);
             let is_wifi = dir.join("wireless").exists();
             // A physical device has a `device` link; bridges, tunnels and `lo` have none.
-            let physical = dir.join("device").exists();
+            // A USB adapter plugged in mid-contest must not change the laptop's fingerprint.
+            let usb = fs::read_link(dir.join("device"))
+                .is_ok_and(|l| l.to_string_lossy().contains("/usb"));
+            let physical = dir.join("device").exists() && !usb;
             (physical && is_wifi == wifi).then(|| read_trimmed(&dir, "address"))?
         })
     };
@@ -143,8 +146,10 @@ pub fn report_boot(
     };
     // Queued before it is saved: a stop in between repeats the event, which is harmless.
     let saved = serde_json::json!({ "boot_id": boot_id }).to_string();
-    if let Err(error) = fs::write(&state, saved) {
+    if let Err(error) = crate::queue::write_atomically(&state, saved.as_bytes()) {
+        // The marker stays, so the repeated report at the next start still says the same.
         tracing::warn!("the boot cannot be noted: {error}");
+        return Some(event);
     }
     // The marker belongs to the boot that just ended; the next shutdown writes a new one.
     let _ = fs::remove_file(root.join(CLEAN_MARKER));
@@ -257,6 +262,18 @@ mod tests {
             b"AA:BB:CC:00:00:02\n",
         );
         put(dir.path(), "sys/class/net/eno1/device/x", b"");
+        // A USB adapter that sorts first must not count either.
+        fs::create_dir_all(dir.path().join("sys/devices/usb1/1-1")).expect("usb");
+        put(
+            dir.path(),
+            "sys/class/net/enx0/address",
+            b"AA:BB:CC:00:00:07\n",
+        );
+        std::os::unix::fs::symlink(
+            "../../../devices/usb1/1-1",
+            dir.path().join("sys/class/net/enx0/device"),
+        )
+        .expect("link");
         // A bridge has no `device`: it must not count.
         put(
             dir.path(),
