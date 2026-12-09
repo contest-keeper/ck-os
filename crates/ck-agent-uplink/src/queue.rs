@@ -5,11 +5,16 @@
 //! power cut never leaves half an event. The chain state (the sequence number and the hash of the
 //! last event) is kept next to them, so a restarted agent carries on the same chain.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use ck_protocol::{Event, EventKind, FIRST_PREV_HASH, StickId, Timestamp};
+use ck_protocol::{
+    Event, EventHead, EventKind, FIRST_PREV_HASH, GapCause, QueueGap, QueueState, StickId,
+    Timestamp,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -45,6 +50,10 @@ struct State {
     /// A sequence number was already left out for the reports refused since the last one taken.
     #[serde(default)]
     gap: bool,
+    #[serde(default)]
+    full_since: Option<Timestamp>,
+    #[serde(default)]
+    pending_full_gap: Option<u64>,
 }
 
 pub struct Queue {
@@ -82,24 +91,32 @@ impl Queue {
         } else {
             MAX_PENDING
         };
-        let full = self.count_pending()? >= room;
-
+        let mut pending = self.count_pending()?;
         let mut state = self.state()?;
-        if state.boot_id != boot_id {
-            boot_id.clone_into(&mut state.boot_id);
-            state.last_seq = 0;
-            state.gap = false;
-            FIRST_PREV_HASH.clone_into(&mut state.last_hash);
+        if pending < MAX_PENDING && self.note_full_gap(stick_id, &mut state, now)? {
+            pending += 1;
         }
-        if full {
+        if pending >= room {
+            let mut changed = state.full_since.is_none();
+            state.full_since.get_or_insert(now);
             // A number is left out, so the Hub sees that a report is missing. Once until the next
             // one is taken: a caller may try the same report again every few seconds.
             // Not for network reports: the proxy log's reader keeps a refused one and sends it later.
-            if kind != EventKind::Network && !state.gap {
+            // While the queue is still full, keep an older boot's unsent notice intact.
+            if kind != EventKind::Network
+                && state.pending_full_gap.is_none()
+                && (state.boot_id != boot_id || !state.gap)
+            {
+                state.start_boot(boot_id);
                 state.last_seq += 1;
                 state.gap = true;
-                if let Err(error) = self.save_state(&state) {
-                    tracing::warn!("the lost report cannot be noted: {error}");
+                state.pending_full_gap = Some(state.last_seq);
+                changed = true;
+            }
+            if changed {
+                self.save_state(&state)?;
+                if pending < MAX_PENDING {
+                    self.note_full_gap(stick_id, &mut state, now)?;
                 }
             }
             return Err(Error::Queue(format!(
@@ -107,10 +124,47 @@ impl Queue {
             )));
         }
 
+        state.start_boot(boot_id);
         state.gap = false;
+        if pending < MAX_PENDING - KEPT_FOR_EVIDENCE {
+            state.full_since = None;
+        }
+        self.append(stick_id, &mut state, kind, payload, now)
+    }
+
+    fn note_full_gap(
+        &self,
+        stick_id: &StickId,
+        state: &mut State,
+        now: Timestamp,
+    ) -> Result<bool, Error> {
+        let Some(seq) = state.pending_full_gap else {
+            return Ok(false);
+        };
+        let gap = QueueGap {
+            boot_id: None,
+            from_seq: seq,
+            to_seq: seq,
+            cause: GapCause::Full,
+        };
+        let payload = serde_json::to_value(gap).expect("a gap always serializes");
+        self.append(stick_id, state, EventKind::QueueGap, payload, now)?;
+        state.pending_full_gap = None;
+        self.save_state(state)?;
+        Ok(true)
+    }
+
+    fn append(
+        &self,
+        stick_id: &StickId,
+        state: &mut State,
+        kind: EventKind,
+        payload: Value,
+        now: Timestamp,
+    ) -> Result<Event, Error> {
         let event = Event {
             stick_id: stick_id.clone(),
-            boot_id: boot_id.to_owned(),
+            boot_id: state.boot_id.clone(),
             seq: state.last_seq + 1,
             prev_hash: state.last_hash.clone(),
             sent_at: now,
@@ -124,12 +178,111 @@ impl Queue {
         // The state first, then the event. A crash between the two leaves a gap in the sequence,
         // which the Hub shows as a warning. The other order would reuse the counter and the
         // sequence for a different event, and one of the two would be lost without a trace.
-        self.save_state(&state)?;
+        self.save_state(state)?;
         write_atomically(
             &self.dir.join(event_file(state.counter)),
             &serde_json::to_vec(&event).expect("an event always serializes"),
         )?;
         Ok(event)
+    }
+
+    pub(crate) fn report(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        now: Timestamp,
+    ) -> Result<(Option<EventHead>, QueueState), Error> {
+        let state = {
+            let _lock = self.lock()?;
+            let mut state = self.state()?;
+            let mut pending = self.count_pending()?;
+            if pending < MAX_PENDING && self.note_full_gap(stick_id, &mut state, now)? {
+                pending += 1;
+            }
+            if pending < MAX_PENDING - KEPT_FOR_EVIDENCE && state.full_since.take().is_some() {
+                self.save_state(&state)?;
+            }
+            state
+        };
+        // A reserved sequence has no hash. Report the last real event in this boot.
+        let seq = state.last_seq - u64::from(state.pending_full_gap == Some(state.last_seq));
+        let head = (state.boot_id == boot_id && seq > 0).then_some(EventHead {
+            seq,
+            hash: state.last_hash,
+        });
+        // shortcut: the lowest sequence needs a scan across boots, add an index if the outage rehearsal needs it.
+        let mut pending = 0_u32;
+        let mut oldest_pending_seq = None::<u64>;
+        for (_, event) in self.waiting()? {
+            pending = pending.saturating_add(1);
+            oldest_pending_seq =
+                Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
+        }
+        let disk_free_mb = rustix::fs::statvfs(&self.dir)
+            .map(|stat| stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024))
+            .map_err(|error| queue_error("checking free space", &error.into()))?;
+        Ok((
+            head,
+            QueueState {
+                pending,
+                oldest_pending_seq,
+                disk_free_mb,
+                full_since: state.full_since,
+                ..QueueState::default()
+            },
+        ))
+    }
+
+    pub(crate) fn requeue(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        range: RangeInclusive<u64>,
+    ) -> Result<Vec<RangeInclusive<u64>>, Error> {
+        // Only the uplink moves archived files. Producers can keep adding new events during the scan.
+        let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
+        let mut have = BTreeSet::new();
+        let mut archived = Vec::new();
+        for entry in entries {
+            let path = entry
+                .map_err(|e| queue_error("reading the queue", &e))?
+                .path();
+            let is_sent = path.extension().is_some_and(|ext| ext == "sent");
+            if !(is_sent && event_counter(&path).is_some()) && pending_counter(&path).is_none() {
+                continue;
+            }
+            let bytes =
+                fs::read(&path).map_err(|e| queue_error("reading an event for resend", &e))?;
+            let Ok(event) = serde_json::from_slice::<Event>(&bytes) else {
+                continue;
+            };
+            if &event.stick_id == stick_id && event.boot_id == boot_id && range.contains(&event.seq)
+            {
+                if is_sent {
+                    archived.push(path);
+                }
+                have.insert(event.seq);
+            }
+        }
+        // Move after the scan so renames cannot change which files the directory iterator sees.
+        for path in archived {
+            // Replays use the same ordering and upload budget without taking room from new evidence.
+            fs::rename(&path, path.with_extension("replay"))
+                .map_err(|e| queue_error("putting a sent event back in the queue", &e))?;
+        }
+        let mut missing = range.filter(|seq| !have.contains(seq)).peekable();
+        let mut gaps = Vec::new();
+        while let Some(first) = missing.next() {
+            let mut last = first;
+            while missing
+                .peek()
+                .is_some_and(|next| last.checked_add(1) == Some(*next))
+            {
+                last = missing.next().expect("checked above");
+            }
+            gaps.push(first..=last);
+        }
+        Ok(gaps)
     }
 
     /// Waits for the other processes that add events to be done. Each call opens its own handle, so
@@ -162,38 +315,35 @@ impl Queue {
     /// The waiting events, oldest first, each with the number of its file. A file that cannot be
     /// read is set aside as `.bad` so it does not block the ones after it.
     pub fn pending(&self) -> Result<Vec<(u64, Event)>, Error> {
-        let mut found = Vec::new();
-        let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(counter) = name
-                .strip_prefix("event-")
-                .and_then(|rest| rest.strip_suffix(".json"))
-                .and_then(|digits| digits.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let event = fs::read(entry.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Event>(&bytes).ok());
-            if let Some(event) = event {
-                found.push((counter, event));
-            } else {
-                tracing::warn!("the queued file {name} is not an event; setting it aside");
-                let _ = fs::rename(entry.path(), entry.path().with_extension("bad"));
-            }
-        }
-        // Once per read, not once per refusal: a long backlog would scan the folder for each.
+        let mut found: Vec<_> = self.waiting()?.collect();
+        // Once per flush, not once per refusal: a long backlog would scan the folder for each.
         self.prune_aside();
         found.sort_by_key(|(counter, _)| *counter);
         Ok(found)
     }
 
+    fn waiting(&self) -> Result<impl Iterator<Item = (u64, Event)>, Error> {
+        let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
+        Ok(entries.flatten().filter_map(|entry| {
+            let path = entry.path();
+            let counter = pending_counter(&path)?;
+            let event = fs::read(&path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Event>(&bytes).ok());
+            if let Some(event) = event {
+                Some((counter, event))
+            } else {
+                tracing::warn!(file = ?entry.file_name(), "the queued file is not an event; setting it aside");
+                let _ = fs::rename(&path, path.with_extension("bad"));
+                None
+            }
+        }))
+    }
+
     /// Takes a sent event out of the sending order but keeps it as `.sent`, the stick's own copy.
     /// One that is already gone is fine.
     pub fn archive(&self, counter: u64) -> Result<(), Error> {
-        let path = self.dir.join(event_file(counter));
-        match fs::rename(&path, path.with_extension("sent")) {
+        match self.finish(counter, "sent") {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(queue_error("keeping a sent event", &e)),
@@ -202,9 +352,19 @@ impl Queue {
 
     /// Keeps an event the Hub refuses for good out of the sending order, next to the queue.
     pub fn set_aside(&self, counter: u64) -> Result<(), Error> {
-        let path = self.dir.join(event_file(counter));
-        fs::rename(&path, path.with_extension("refused"))
+        self.finish(counter, "refused")
             .map_err(|e| queue_error("setting a refused event aside", &e))
+    }
+
+    fn finish(&self, counter: u64, extension: &str) -> std::io::Result<()> {
+        let path = self.dir.join(event_file(counter));
+        let target = path.with_extension(extension);
+        match fs::rename(&path, &target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::rename(path.with_extension("replay"), target)
+            }
+            result => result,
+        }
     }
 
     /// Keeps the newest `MAX_ASIDE` files of the kinds that are no longer sent (`.refused`, `.bad`)
@@ -246,6 +406,32 @@ impl Queue {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
             Err(e) => Err(queue_error("reading the queue state", &e)),
         }
+    }
+}
+
+impl State {
+    fn start_boot(&mut self, boot_id: &str) {
+        if self.boot_id != boot_id {
+            boot_id.clone_into(&mut self.boot_id);
+            self.last_seq = 0;
+            self.gap = false;
+            FIRST_PREV_HASH.clone_into(&mut self.last_hash);
+        }
+    }
+}
+
+fn event_counter(path: &Path) -> Option<u64> {
+    path.file_stem()?
+        .to_str()?
+        .strip_prefix("event-")?
+        .parse()
+        .ok()
+}
+
+fn pending_counter(path: &Path) -> Option<u64> {
+    match path.extension()?.to_str()? {
+        "json" | "replay" => event_counter(path),
+        _ => None,
     }
 }
 

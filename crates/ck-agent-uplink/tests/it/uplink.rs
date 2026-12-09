@@ -763,8 +763,75 @@ fn network_reports_leave_room_in_a_filling_queue_for_logins_and_submissions() {
     assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
     assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
     let next = add(EventKind::Submission).expect("a submission still fits");
-    assert_eq!(next.seq, 4, "the Hub sees that a report is missing");
-    assert_eq!(add(EventKind::Login).expect("a login still fits").seq, 5);
+    assert_eq!(next.seq, 5, "one missing report and one gap notice");
+    let tail = add(EventKind::Login).expect("a login still fits");
+    assert_eq!(tail.seq, 6);
+    let mut uplink = uplink;
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.capabilities, [ck_protocol::capability::RESEND]);
+    assert_eq!(heartbeat.event_head, Some(tail.head(sha)));
+    let status = heartbeat.queue.expect("reported queue");
+    assert_eq!(status.pending, 5);
+    assert_eq!(status.oldest_pending_seq, Some(1));
+    assert_eq!(status.full_since, Some(time()));
+    let gap = &queue.pending().expect("pending")[2].1;
+    assert_eq!(gap.kind, EventKind::QueueGap);
+    assert_eq!(
+        gap.payload,
+        json!({"from_seq": 3, "to_seq": 3, "cause": "full"})
+    );
+}
+
+#[test]
+fn a_hard_full_gap_survives_reboot_and_is_reported_when_space_returns() {
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), "http://127.0.0.1:1");
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("queue");
+    let queue = Queue::open(&queue_dir).expect("open");
+    let (stick, boot) = uplink.identity();
+    let boot = boot.to_owned();
+    let tail = push(&queue, &uplink, "ana");
+    let recordings = dir
+        .path()
+        .join("var/lib/ck/recordings/upload-ready")
+        .join(stick.as_str());
+    fs::create_dir_all(&recordings).expect("recordings");
+    fs::write(recordings.join("screen-clip.mkv"), b"closed").expect("closed clip");
+    fs::write(recordings.join("screen-clip.mkv.tmp"), b"writing").expect("open clip");
+    for n in 1..ck_agent_uplink::MAX_PENDING {
+        File::create(queue_dir.join(format!("event-{:012}.json", 1_000_000 + n))).expect("file");
+    }
+    let result = queue.push(stick, &boot, EventKind::Submission, json!({}), time());
+    assert!(matches!(result, Err(Error::Queue(_))));
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.event_head, Some(tail.head(sha)));
+    assert_eq!(
+        heartbeat.queue.as_ref().expect("state").full_since,
+        Some(time())
+    );
+    assert_eq!(heartbeat.queue.expect("state").recordings_pending, 1);
+
+    fs::write(
+        dir.path().join("proc/sys/kernel/random/boot_id"),
+        "later-boot\n",
+    )
+    .expect("reboot");
+    let mut uplink = Uplink::load(dir.path()).expect("reload");
+    let queue = Queue::open(&queue_dir).expect("reopen");
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.event_head, None);
+    assert_eq!(heartbeat.queue.expect("state").full_since, None);
+    let waiting = queue.pending().expect("waiting");
+    let gap = &waiting[1].1;
+    assert_eq!(
+        (gap.boot_id.as_str(), gap.seq, gap.kind),
+        (boot.as_str(), 3, EventKind::QueueGap)
+    );
+    assert_eq!(
+        gap.payload,
+        json!({"from_seq": 2, "to_seq": 2, "cause": "full"})
+    );
 }
 
 #[test]
@@ -849,6 +916,16 @@ fn queued_events_form_a_chain_that_carries_on_after_a_restart_and_starts_again_e
         4,
         "the old boot's events wait too"
     );
+    queue.archive(1).expect("old boot's first event was sent");
+    let mut uplink = uplink;
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    let status = heartbeat.queue.expect("reported queue");
+    assert_eq!(status.pending, 3);
+    assert_eq!(
+        status.oldest_pending_seq,
+        Some(1),
+        "the lowest sequence can be in a later boot"
+    );
 }
 
 #[test]
@@ -885,6 +962,65 @@ fn events_are_sent_in_order_signed_and_taken_out_of_the_queue() {
             signature
         ));
     }
+}
+
+#[test]
+fn resend_replays_an_older_boot_with_the_original_bytes_and_signatures() {
+    let hub = fake_hub(vec![202; 8]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let old = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    let (_, boot_id) = old.identity();
+    for user in ["ana", "bob", "cris"] {
+        push(&queue, &old, user);
+    }
+    let url = old.events_url().expect("url");
+    assert_eq!(old.flush(&queue, &url).expect("initial flush"), 3);
+    fs::remove_file(queue_dir.join("event-000000000002.sent")).expect("expire one event");
+    let pending = push(&queue, &old, "dan");
+    fs::write(
+        dir.path().join("proc/sys/kernel/random/boot_id"),
+        "later-boot\n",
+    )
+    .expect("reboot");
+    let uplink = Uplink::load(dir.path()).expect("reopen");
+    let (stick_id, _) = uplink.identity();
+    let command = ck_crypto::sign_command(
+        &Token::new(TOKEN),
+        Command {
+            id: "repair-1".to_owned(),
+            stick_id: stick_id.clone(),
+            issued_at: time(),
+            expires_at: Timestamp::from(time().as_offset_date_time() + Duration::from_secs(60)),
+            action: Action::Resend {
+                boot_id: boot_id.to_owned(),
+                from_seq: 1,
+                to_seq: 4,
+            },
+        },
+    );
+    assert_eq!(
+        uplink.process_commands(&queue, &[command], time(), &Camera),
+        1
+    );
+    assert_eq!(uplink.flush(&queue, &url).expect("replay flush"), 5);
+    let requests = hub.requests.lock().expect("requests");
+    for (original, replay) in [(0, 3), (2, 4)] {
+        assert_eq!(requests[replay].body, requests[original].body);
+        assert_eq!(
+            requests[replay].header("X-CK-Signature"),
+            requests[original].header("X-CK-Signature")
+        );
+    }
+    assert_eq!(requests[5].body, pending.canonical_bytes());
+    let missing: ck_protocol::Event = serde_json::from_slice(&requests[6].body).expect("gap event");
+    assert_eq!(missing.kind, EventKind::QueueGap);
+    assert_eq!(
+        missing.payload,
+        json!({"boot_id": boot_id, "from_seq": 2, "to_seq": 2, "cause": "resend_missing"})
+    );
 }
 
 #[test]
