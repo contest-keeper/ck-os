@@ -149,7 +149,11 @@ impl Uplink {
             refusal: None,
         };
 
-        if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
+        let signature = match &self.session {
+            Some(session) => session.verify_command(signed),
+            None => ck_crypto::verify_command(&self.config.token, signed),
+        };
+        if let Err(reason) = signature {
             return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {

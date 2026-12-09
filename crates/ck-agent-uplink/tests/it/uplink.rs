@@ -141,15 +141,280 @@ fn time() -> Timestamp {
 }
 
 #[test]
-fn an_enrolment_retry_keeps_its_proof_across_a_restart() {
+fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SESSION_PATH,
+        SESSION_SIGNATURE_DOMAIN, SIGNATURE_HEADER, SessionReply, SessionRequest,
+    };
+
+    let next_secret = ck_crypto::generate_stick_token();
+    let nonce = ck_crypto::generate_boot_nonce();
+    let reply = SessionReply {
+        next_secret: next_secret.clone(),
+        next_secret_id: "next".to_owned(),
+        boot_nonce: nonce.clone(),
+        hub_time: time(),
+    };
     let hub = fake_hub_replies(vec![
-        (307, Vec::new()),
-        recording_reply(200, &json!({"stick_id":"03c9f556"})),
+        (429, Vec::new()),
+        (200, Vec::new()),
+        (200, serde_json::to_vec(&reply).expect("reply")),
+        (200, Vec::new()),
+        (200, Vec::new()),
     ]);
     let dir = TempDir::new().expect("machine files");
-    machine(dir.path(), &hub.base);
+    let root = dir.path();
+    machine(root, &hub.base);
+    let config_file = root.join("etc/ck/config.json");
+    let config = fs::read(&config_file).expect("settings");
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let attempt = std::time::Instant::now();
+    assert!(matches!(
+        uplink.maintain_session(Some(&queue), time(), attempt),
+        Err(Error::Rejected(429))
+    ));
+    let offline = uplink.next_heartbeat(time(), RecorderState::Off);
+    let url = uplink.url().expect("url");
+    uplink.send(&url, &offline).expect("offline report");
+    uplink
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(59))
+        .expect("wait for the retry");
+    uplink
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(60))
+        .expect("session");
+    let online = uplink.next_heartbeat(time(), RecorderState::Off);
+    uplink.send(&url, &online).expect("online report");
+
+    let mut restarted = Uplink::load(root).expect("same boot after process restart");
+    restarted
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(120))
+        .expect("has already rotated");
+    let resumed = restarted.next_heartbeat(time(), RecorderState::Off);
+    restarted
+        .send(&url, &resumed)
+        .expect("online after restart");
+    assert_eq!(fs::read(config_file).expect("settings"), config);
+
+    let requests = hub.requests.lock().expect("requests");
+    let (stick, boot) = uplink.identity();
+    let starting = Token::new(TOKEN);
+    let offline_key = ck_crypto::offline_boot_key(&starting, stick, boot);
+    let online_key = ck_crypto::boot_key(&starting, &nonce, stick, boot).expect("boot key");
+    for request in [&requests[0], &requests[2]] {
+        assert_eq!(request.path, SESSION_PATH);
+        let body: SessionRequest = serde_json::from_slice(&request.body).expect("session body");
+        assert_eq!(body.secret_id, ENROL_SECRET_ID);
+        assert!(ck_crypto::verify_tagged(
+            SESSION_SIGNATURE_DOMAIN,
+            starting.expose().as_bytes(),
+            &request.body,
+            request.header(SIGNATURE_HEADER).expect("session signature")
+        ));
+    }
+    for (index, mode, key) in [
+        (1, KEY_OFFLINE, &offline_key),
+        (3, KEY_ONLINE, &online_key),
+        (4, KEY_ONLINE, &online_key),
+    ] {
+        let request = &requests[index];
+        assert_eq!(request.header(KEY_HEADER), Some(mode));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        let heartbeat: Heartbeat = serde_json::from_slice(&request.body).expect("heartbeat");
+        assert!(
+            heartbeat
+                .capabilities
+                .iter()
+                .any(|name| name == ck_protocol::capability::SESSION)
+        );
+        assert!(ck_crypto::verify_tagged(
+            b"",
+            key.expose(),
+            &request.body,
+            request
+                .header(SIGNATURE_HEADER)
+                .expect("heartbeat signature")
+        ));
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Trace one credential across two boots and a separate uploader.
+fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SIGNATURE_HEADER,
+        SessionReply, SessionRequest,
+    };
+
+    let next = ck_crypto::generate_stick_token();
+    let nonce = ck_crypto::generate_boot_nonce();
+    let hub = fake_hub_replies(vec![
+        recording_reply(200, &json!({"stick_id":"03c9f556"})),
+        (503, Vec::new()),
+        (
+            200,
+            serde_json::to_vec(&SessionReply {
+                next_secret: next.clone(),
+                next_secret_id: "second".to_owned(),
+                boot_nonce: nonce.clone(),
+                hub_time: time(),
+            })
+            .expect("session response"),
+        ),
+        (200, Vec::new()),
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 1024, "next_chunk": 1, "complete": true}),
+        ),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    apply_enrolment(root);
+    let config_file = root.join("ck-config/config.json");
+    let config = fs::read(&config_file).expect("settings");
+    let hash = ck_crypto::sha256_hex(&config);
+    let secret_file = ck_agent_config::boot_secret_path(&ck_agent_config::Root::new(root), &hash);
+    let (_, starting) = ck_agent_config::read_boot_secret(&secret_file).expect("bootstrap token");
+
+    let attempt = std::time::Instant::now();
+    let queue = Queue::open_system(root).expect("queue");
+    let mut first = Uplink::load(root).expect("enrolment");
+    first.claim_enrolment().expect("claim");
+    assert!(matches!(
+        first.maintain_session(Some(&queue), time(), attempt),
+        Err(Error::Rejected(503))
+    ));
+    let (stick, first_boot) = first.identity();
+    let event = queue
+        .push(
+            stick,
+            first_boot,
+            EventKind::Message,
+            json!({"text":"test"}),
+            time(),
+        )
+        .expect("queued during first boot");
+    let offline = ck_crypto::offline_boot_key(&starting, stick, first_boot);
+
+    fs::remove_dir_all(root.join("run/ck-session")).expect("a reboot clears runtime state");
+    fs::write(root.join("proc/sys/kernel/random/boot_id"), "another-boot")
+        .expect("new kernel boot");
+    let mut second = Uplink::load(root).expect("next boot");
+    second
+        .maintain_session(Some(&queue), time(), attempt)
+        .expect("rotation");
+    let url = second.events_url().expect("events URL");
+    assert_eq!(second.flush(&queue, &url).expect("offline event"), 1);
+
+    // The timer starts another process which reads its signer from /run.
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("recordings");
+    fs::write(pending.join("screen-1.mkv"), b"fixture").expect("test clip");
+    assert_eq!(
+        Uplink::load(root)
+            .expect("uploader")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+
+    assert_eq!(fs::read(config_file).expect("ckconfig bytes"), config);
+    assert_eq!(
+        fs::read(root.join("etc/ck/config.json")).expect("applied config bytes"),
+        config
+    );
+    assert_eq!(
+        ck_agent_config::read_boot_secret(&secret_file).expect("next credential"),
+        ("second".to_owned(), next)
+    );
+    for folder in [
+        root.join("var/lib/ck/enrolment"),
+        root.join("run/ck-session"),
+    ] {
+        for entry in fs::read_dir(folder).expect("state files") {
+            let bytes = fs::read(entry.expect("entry").path()).expect("state contents");
+            for forbidden in [starting.expose(), &nonce] {
+                assert!(
+                    !bytes
+                        .windows(forbidden.len())
+                        .any(|part| part == forbidden.as_bytes())
+                );
+            }
+        }
+    }
+
+    let requests = hub.requests.lock().expect("requests");
+    let rotation: SessionRequest = serde_json::from_slice(&requests[2].body).expect("session");
+    assert_eq!(rotation.offline_boots, vec![first_boot]);
+    let (stick, second_boot) = second.identity();
+    let online = ck_crypto::boot_key(&starting, &nonce, stick, second_boot).expect("online key");
+    for (request, mode, key) in [
+        (&requests[3], KEY_OFFLINE, &offline),
+        (&requests[4], KEY_ONLINE, &online),
+    ] {
+        assert_eq!(request.header(KEY_HEADER), Some(mode));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        assert!(ck_crypto::verify_tagged(
+            b"",
+            key.expose(),
+            &request.body,
+            request.header(SIGNATURE_HEADER).expect("signature"),
+        ));
+    }
+    assert_eq!(requests[3].body, event.canonical_bytes());
+    assert_eq!(requests[4].path, "/api/v1/recordings");
+}
+
+#[test]
+fn refused_or_invalid_sessions_keep_using_the_same_offline_credential() {
+    use ck_protocol::{ENROL_SECRET_ID, SessionReply, SessionRequest};
+    let bad_reply = SessionReply {
+        next_secret: ck_crypto::generate_stick_token(),
+        next_secret_id: "next".to_owned(),
+        boot_nonce: "invalid-nonce".to_owned(),
+        hub_time: time(),
+    };
+    let hub = fake_hub_replies(vec![
+        (401, Vec::new()),
+        (409, Vec::new()),
+        (429, Vec::new()),
+        (
+            200,
+            serde_json::to_vec(&bad_reply).expect("malformed success"),
+        ),
+    ]);
+    let dir = TempDir::new().expect("machine");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let config = fs::read(root.join("etc/ck/config.json")).expect("settings");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let attempt = std::time::Instant::now();
+    for (minute, status) in [(0, 401), (1, 409), (2, 429), (3, 200)] {
+        let result =
+            uplink.maintain_session(None, time(), attempt + Duration::from_secs(minute * 60));
+        if status == 200 {
+            assert!(matches!(result, Err(Error::SessionReply)));
+        } else {
+            assert!(matches!(result, Err(Error::Rejected(actual)) if actual == status));
+        }
+    }
+    let path = ck_agent_config::boot_secret_path(
+        &ck_agent_config::Root::new(root),
+        &ck_crypto::sha256_hex(&config),
+    );
+    assert!(!path.exists());
+    let requests = hub.requests.lock().expect("requests");
+    for request in &*requests {
+        let rotation: SessionRequest = serde_json::from_slice(&request.body).expect("rotation");
+        assert_eq!(rotation.secret_id, ENROL_SECRET_ID);
+    }
+}
+
+fn apply_enrolment(root: &Path) {
     let mut config: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.path().join("etc/ck/config.json")).expect("config"))
+        serde_json::from_slice(&fs::read(root.join("etc/ck/config.json")).expect("config"))
             .expect("settings");
     config["schema"] = json!(3);
     config["enrolment_code"] = json!("ABCD-EFGH-JKLM-NPQR-STUV");
@@ -157,15 +422,35 @@ fn an_enrolment_retry_keeps_its_proof_across_a_restart() {
         .as_object_mut()
         .expect("settings object")
         .remove("token");
-    fs::create_dir_all(dir.path().join("ck-config")).expect("ckconfig folder");
+    fs::create_dir_all(root.join("ck-config")).expect("ckconfig folder");
+    let secret = ck_crypto::ConfigSigningKey::generate();
     fs::write(
-        dir.path().join("ck-config/config.json"),
-        serde_json::to_vec(&config).expect("settings JSON"),
+        root.join("etc/ck/config-public-keys"),
+        secret.verifying_key().to_base64(),
     )
-    .expect("enrolment settings");
-    let root = ck_agent_config::Root::new(dir.path());
+    .expect("config verification key");
+    let file = root.join("ck-config/config.json");
+    let config = serde_json::to_vec(&config).expect("settings JSON");
+    fs::write(&file, &config).expect("enrolment settings");
+    fs::write(
+        file.with_extension("json.sig"),
+        secret.sign(&config).to_file_text(),
+    )
+    .expect("signed enrolment settings");
+    let root = ck_agent_config::Root::new(root);
     let settings = ck_agent_config::load(&root).expect("first boot");
     ck_agent_config::apply_basics(&root, &settings).expect("apply settings");
+}
+
+#[test]
+fn an_enrolment_retry_keeps_its_proof_across_a_restart() {
+    let hub = fake_hub_replies(vec![
+        (307, Vec::new()),
+        recording_reply(200, &json!({"stick_id":"03c9f556"})),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    machine(dir.path(), &hub.base);
+    apply_enrolment(dir.path());
 
     let first = Uplink::load(dir.path()).expect("load first boot");
     assert!(first.enrolment_pending().expect("pending state"));

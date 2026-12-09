@@ -94,9 +94,8 @@ pub fn watch(root: &Path, log: &Path, runs: &Path) {
     let root = root.to_owned();
     let log = log.to_owned();
     let runs = runs.to_owned();
-    let queue = root.join(crate::QUEUE_FOLDER);
     let spawned = std::thread::Builder::new().spawn(move || {
-        let (Ok(uplink), Ok(queue)) = (Uplink::load(&root), Queue::open(queue)) else {
+        let (Ok(uplink), Ok(queue)) = (Uplink::load(&root), Queue::open_system(&root)) else {
             tracing::warn!(
                 "blocked sites will not be reported: the settings or the queue cannot be read"
             );

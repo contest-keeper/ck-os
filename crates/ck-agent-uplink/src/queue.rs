@@ -18,7 +18,7 @@ use ck_protocol::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::Error;
+use crate::{BootSigner, Error, ReportSignature, Uplink};
 
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
@@ -56,8 +56,17 @@ struct State {
     pending_full_gap: Option<u64>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct StoredEvent {
+    #[serde(flatten)]
+    event: Event,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature: Option<ReportSignature>,
+}
+
 pub struct Queue {
     dir: PathBuf,
+    root: Option<PathBuf>,
 }
 
 impl Queue {
@@ -65,7 +74,13 @@ impl Queue {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|e| queue_error("creating the queue folder", &e))?;
-        Ok(Self { dir })
+        Ok(Self { dir, root: None })
+    }
+
+    pub fn open_system(root: &Path) -> Result<Self, Error> {
+        let mut queue = Self::open(root.join("var/lib/ck/queue"))?;
+        queue.root = Some(root.to_path_buf());
+        Ok(queue)
     }
 
     /// Adds an event to the end of the chain of this boot and returns it. A new boot starts a new
@@ -179,9 +194,15 @@ impl Queue {
         // which the Hub shows as a warning. The other order would reuse the counter and the
         // sequence for a different event, and one of the two would be lost without a trace.
         self.save_state(state)?;
-        write_atomically(
+        let signature = self
+            .root
+            .as_ref()
+            .and_then(|root| BootSigner::load(root, stick_id, &event.boot_id))
+            .map(|session| session.sign(&event.canonical_bytes()));
+        Self::write_event(
             &self.dir.join(event_file(state.counter)),
-            &serde_json::to_vec(&event).expect("an event always serializes"),
+            &event,
+            signature.as_ref(),
         )?;
         Ok(event)
     }
@@ -213,7 +234,7 @@ impl Queue {
         // shortcut: the lowest sequence needs a scan across boots, add an index if the outage rehearsal needs it.
         let mut pending = 0_u32;
         let mut oldest_pending_seq = None::<u64>;
-        for (_, event) in self.waiting()? {
+        for (_, event, _) in self.waiting()? {
             pending = pending.saturating_add(1);
             oldest_pending_seq =
                 Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
@@ -287,7 +308,7 @@ impl Queue {
 
     /// Waits for the other processes that add events to be done. Each call opens its own handle, so
     /// two `Queue` values in one process exclude each other as well.
-    fn lock(&self) -> Result<File, Error> {
+    pub(crate) fn lock(&self) -> Result<File, Error> {
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -315,29 +336,111 @@ impl Queue {
     /// The waiting events, oldest first, each with the number of its file. A file that cannot be
     /// read is set aside as `.bad` so it does not block the ones after it.
     pub fn pending(&self) -> Result<Vec<(u64, Event)>, Error> {
+        Ok(self
+            .signed_pending()?
+            .into_iter()
+            .map(|(counter, event, _)| (counter, event))
+            .collect())
+    }
+
+    pub(crate) fn signed_pending(
+        &self,
+    ) -> Result<Vec<(u64, Event, Option<ReportSignature>)>, Error> {
         let mut found: Vec<_> = self.waiting()?.collect();
         // Once per flush, not once per refusal: a long backlog would scan the folder for each.
         self.prune_aside();
-        found.sort_by_key(|(counter, _)| *counter);
+        found.sort_by_key(|(counter, _, _)| *counter);
         Ok(found)
     }
 
-    fn waiting(&self) -> Result<impl Iterator<Item = (u64, Event)>, Error> {
+    fn waiting(
+        &self,
+    ) -> Result<impl Iterator<Item = (u64, Event, Option<ReportSignature>)>, Error> {
         let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
         Ok(entries.flatten().filter_map(|entry| {
             let path = entry.path();
             let counter = pending_counter(&path)?;
             let event = fs::read(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Event>(&bytes).ok());
-            if let Some(event) = event {
-                Some((counter, event))
+                .and_then(|bytes| serde_json::from_slice::<StoredEvent>(&bytes).ok());
+            if let Some(stored) = event {
+                Some((counter, stored.event, stored.signature))
             } else {
                 tracing::warn!(file = ?entry.file_name(), "the queued file is not an event; setting it aside");
                 let _ = fs::rename(&path, path.with_extension("bad"));
                 None
             }
         }))
+    }
+
+    pub(crate) fn offline_boots(&self, uplink: &Uplink) -> Result<Vec<String>, Error> {
+        let (stick, current_boot) = uplink.identity();
+        let unique: BTreeSet<_> = self
+            .waiting()?
+            .filter(|(_, event, signature)| {
+                &event.stick_id == stick
+                    && event.boot_id != current_boot
+                    && ck_protocol::is_valid_boot_id(&event.boot_id)
+                    && signature
+                        .as_ref()
+                        .is_none_or(|sig| sig.secret_id == uplink.session_secret_id)
+            })
+            .map(|(_, event, _)| event.boot_id)
+            .collect();
+        Ok(unique.into_iter().collect())
+    }
+
+    pub(crate) fn sign_before_rotation(&self, uplink: &Uplink) -> Result<(), Error> {
+        let (stick, _) = uplink.identity();
+        for (counter, event, signature) in self.waiting()? {
+            if signature.is_none()
+                && &event.stick_id == stick
+                && ck_protocol::is_valid_boot_id(&event.boot_id)
+            {
+                let signature = uplink
+                    .offline_signer(&event.boot_id)
+                    .sign(&event.canonical_bytes());
+                self.keep_signature(counter, &event, &signature)?;
+            }
+        }
+        // Every queued signature must survive a reboot once its starting secret is replaced.
+        #[cfg(unix)]
+        File::open(&self.dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| queue_error("committing offline event signatures", &e))?;
+        Ok(())
+    }
+
+    pub(crate) fn keep_signature(
+        &self,
+        counter: u64,
+        event: &Event,
+        signature: &ReportSignature,
+    ) -> Result<(), Error> {
+        let path = self.dir.join(event_file(counter));
+        let path = if path.exists() {
+            path
+        } else {
+            path.with_extension("replay")
+        };
+        Self::write_event(&path, event, Some(signature))
+    }
+
+    fn write_event(
+        path: &Path,
+        event: &Event,
+        signature: Option<&ReportSignature>,
+    ) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            #[serde(flatten)]
+            event: &'a Event,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            signature: Option<&'a ReportSignature>,
+        }
+        let bytes =
+            serde_json::to_vec(&Entry { event, signature }).expect("an event always serializes");
+        write_atomically(path, &bytes)
     }
 
     /// Takes a sent event out of the sending order but keeps it as `.sent`, the stick's own copy.

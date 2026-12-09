@@ -435,7 +435,7 @@ struct LazyEvents {
 impl LazyEvents {
     fn open(&self) -> Result<QueuedEvents, String> {
         let uplink = Uplink::load(&self.root).map_err(|e| e.to_string())?;
-        let queue = Queue::open(self.root.join(QUEUE_FOLDER)).map_err(|e| e.to_string())?;
+        let queue = Queue::open_system(&self.root).map_err(|e| e.to_string())?;
         let (stick, boot) = uplink.identity();
         Ok(QueuedEvents {
             queue,
@@ -563,6 +563,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     report_uplink(root, once, uplink, &url, countdown)
 }
 
+#[allow(clippy::too_many_lines)] // A report round orders the session, heartbeat, commands and events.
 fn report_uplink(
     root: &std::path::Path,
     once: bool,
@@ -571,7 +572,7 @@ fn report_uplink(
     mut countdown: countdown::Display<'_>,
 ) -> ExitCode {
     tracing::info!(%url, "reporting to the Hub");
-    let queue = match Queue::open(root.join(QUEUE_FOLDER)) {
+    let queue = match Queue::open_system(root) {
         Ok(queue) => Some(std::sync::Arc::new(queue)),
         Err(error) => {
             tracing::warn!("events cannot be queued, only heartbeats are sent: {error}");
@@ -598,6 +599,11 @@ fn report_uplink(
     let mut notice = offline::Notice::default();
     let mut fallback = fallback::Monitor::default();
     loop {
+        if let Err(error) =
+            uplink.maintain_session(queue.as_deref(), now(), std::time::Instant::now())
+        {
+            tracing::warn!("the stick session will retry: {error}");
+        }
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let recorder = recorder_state(root, uplink.recording_mode(), running);
         let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_deref());
@@ -675,7 +681,9 @@ fn report_uplink(
                 hub_commands::tell_contestant,
             );
         }
-        std::thread::sleep(uplink.wait_after(stuck));
+        std::thread::sleep(
+            uplink.session_wait(std::time::Instant::now(), uplink.wait_after(stuck)),
+        );
     }
 }
 
@@ -739,7 +747,7 @@ fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
         if !socket.parent().is_some_and(std::path::Path::is_dir) {
             return;
         }
-        let served = Queue::open(root.join(QUEUE_FOLDER))
+        let served = Queue::open_system(root)
             .map_err(|e| e.to_string())
             .and_then(|queue| {
                 ck_agent_uplink::serve_messages(&socket, contestant_group(root), uplink.desk(queue))
@@ -770,7 +778,7 @@ fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
         }
     };
     let result = Uplink::load(root).and_then(|uplink| {
-        let queue = Queue::open(root.join(QUEUE_FOLDER))?;
+        let queue = Queue::open_system(root)?;
         let (stick, boot) = uplink.identity();
         queue.push(stick, boot, kind, payload, now())
     });

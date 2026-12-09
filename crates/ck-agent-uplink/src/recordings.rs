@@ -5,12 +5,12 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode, screenshot_file};
+use ck_protocol::{ENROL_SECRET_ID, LocalDateTime, STICK_HEADER, UploadMode, screenshot_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use ureq::http::{Method, Request};
 
-use crate::{MAX_ANSWER_BYTES, Uplink};
+use crate::{BootSigner, MAX_ANSWER_BYTES, Uplink};
 
 const FOLDER: &str = "var/lib/ck/recordings";
 const READY: &str = "upload-ready";
@@ -47,6 +47,8 @@ pub enum RecordingError {
     Enrolment(#[source] crate::Error),
     #[error("The stick has not completed enrolment yet.")]
     EnrolmentPending,
+    #[error("The uplink has not prepared this boot's signing key yet.")]
+    SessionPending,
 }
 
 #[derive(Serialize)]
@@ -514,12 +516,23 @@ impl<'a> RecordingHub<'a> {
         signed: &[u8],
         chunk: Option<&str>,
     ) -> Result<T, RecordingError> {
-        let signature = ck_crypto::sign(&self.stick.config.token, signed);
-        let mut builder = Request::builder()
+        let _rotation = self
+            .stick
+            .lock_upload()
+            .map_err(|_| RecordingError::SessionPending)?;
+        let (stick, boot) = self.stick.identity();
+        let session = BootSigner::load(&self.stick.root, stick, boot)
+            .filter(|signer| signer.matches_config(&self.stick.settings_sha256));
+        let auth = session.as_ref().map(|session| session.sign(signed));
+        // A rotating stick never uses its next credential as an upload key.
+        if auth.is_none() && self.stick.session_secret_id != ENROL_SECRET_ID {
+            return Err(RecordingError::SessionPending);
+        }
+        let builder = Request::builder()
             .method(method)
             .uri(format!("{}{suffix}", self.base))
-            .header(STICK_HEADER, self.stick.config.stick_id.as_str())
-            .header(SIGNATURE_HEADER, signature);
+            .header(STICK_HEADER, stick.as_str());
+        let mut builder = self.stick.report_headers(builder, signed, auth.as_ref());
         if let Some(chunk) = chunk {
             builder = builder
                 .header("x-ck-chunk-sha256", chunk)
