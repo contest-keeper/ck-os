@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use ck_agent_config::read_trimmed;
 use ck_agent_uplink::Queue;
+use ck_protocol::event::MAX_CHECK_NAME_LENGTH;
 use ck_protocol::{
     Check, ContestWindow, EventKind, HeartbeatReply, Protection, SelfTestReport, SelfTestTrigger,
     StickId, Timestamp,
@@ -292,9 +293,41 @@ fn event_report(root: &Path, trigger: SelfTestTrigger, health: &HubChecks) -> Se
             duration_ms: 0,
         });
     }
-    // The local serial report can describe names that are too long for the wire format.
-    checks.retain(Check::is_valid);
-    SelfTestReport { trigger, checks }
+    SelfTestReport {
+        trigger,
+        checks: checks_for_wire(checks),
+    }
+}
+
+fn checks_for_wire(mut checks: Vec<Check>) -> Vec<Check> {
+    for check in &mut checks {
+        if check.is_valid() {
+            continue;
+        }
+        let mut name: String = check
+            .name
+            .bytes()
+            .map(|byte| match byte.to_ascii_lowercase() {
+                byte @ (b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-') => char::from(byte),
+                _ => '-',
+            })
+            .collect();
+        if name.len() > MAX_CHECK_NAME_LENGTH {
+            // Preserve a distinction between long judge names with the same prefix.
+            let hash = ck_crypto::sha256_hex(check.name.as_bytes());
+            name.truncate(MAX_CHECK_NAME_LENGTH - 9);
+            name.push('-');
+            name.push_str(&hash[..8]);
+        }
+        if name.is_empty() {
+            name.push_str("check");
+        }
+        check.name = name;
+        if !check.is_valid() {
+            check.detail = None;
+        }
+    }
+    checks
 }
 
 /// The root-only helper that compiles and runs one language's hello-world as `ck-selftest`.
@@ -668,6 +701,32 @@ fn wallpaper_matches(root: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_judge_hostname_keeps_its_failed_check_on_the_wire() {
+        let dir = scratch_with_domains();
+        let label = "a".repeat(63);
+        let host = format!("{label}.{label}.{label}.example");
+        fs::write(
+            dir.path().join("etc/squid/acl_allowed_domains.txt"),
+            format!(".{host}\n"),
+        )
+        .expect("judge hostname");
+        let replies = [("systemd-run", host.as_str(), Ok("503"))];
+        let serial_checks = checks(dir.path(), &fake(&replies), &[]);
+        let original = find(&serial_checks, &format!("proxy.judge.{host}"));
+        assert!(!original.ok);
+        assert!(!original.is_valid());
+
+        let wire_checks = checks_for_wire(serial_checks);
+        let judge = wire_checks
+            .iter()
+            .find(|check| check.name.starts_with("proxy.judge."))
+            .expect("the failed judge check stays visible");
+        assert!(judge.is_valid());
+        assert!(!judge.ok);
+        assert_eq!(judge.detail.as_deref(), Some("the answer was 503"));
+    }
 
     #[test]
     fn runs_the_scheduled_test_once_at_ten_minutes_before_the_contest() {
