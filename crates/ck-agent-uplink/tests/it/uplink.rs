@@ -1073,6 +1073,123 @@ fn resend_replays_an_older_boot_with_the_original_bytes_and_signatures() {
     );
 }
 
+fn resend_command(uplink: &Uplink, id: &str, from_seq: u64, to_seq: u64) -> SignedCommand {
+    let (stick_id, boot_id) = uplink.identity();
+    ck_crypto::sign_command(
+        &Token::new(TOKEN),
+        Command {
+            id: id.to_owned(),
+            stick_id: stick_id.clone(),
+            issued_at: time(),
+            expires_at: Timestamp::from(time().as_offset_date_time() + Duration::from_secs(60)),
+            action: Action::Resend {
+                boot_id: boot_id.to_owned(),
+                from_seq,
+                to_seq,
+            },
+        },
+    )
+}
+
+#[test]
+fn a_sparse_resend_queues_a_few_gaps_with_the_last_one_covering_the_rest() {
+    let hub = fake_hub(vec![202; 40]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    for n in 0..40 {
+        push(&queue, &uplink, &format!("user{n}"));
+    }
+    let url = uplink.events_url().expect("url");
+    // One flush sends a bounded number.
+    let sent =
+        uplink.flush(&queue, &url).expect("flush") + uplink.flush(&queue, &url).expect("flush");
+    assert_eq!(sent, 40);
+    // Every other event has expired: 20 separate missing numbers.
+    for counter in (1..=40).step_by(2) {
+        fs::remove_file(queue_dir.join(format!("event-{counter:012}.sent"))).expect("expire");
+    }
+    let command = resend_command(&uplink, "repair-sparse", 1, 40);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    let gaps: Vec<_> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.kind == EventKind::QueueGap)
+        .collect();
+    assert_eq!(gaps.len(), 16);
+    let last = &gaps[15].1.payload;
+    assert_eq!(
+        (last["from_seq"].as_u64(), last["to_seq"].as_u64()),
+        (Some(31), Some(39))
+    );
+}
+
+#[test]
+fn a_resend_into_a_nearly_full_queue_is_refused_before_anything_moves() {
+    let hub = fake_hub(vec![202]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    push(&queue, &uplink, "ana");
+    let url = uplink.events_url().expect("url");
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 1);
+    for n in 1..ck_agent_uplink::MAX_PENDING {
+        File::create(queue_dir.join(format!("event-{:012}.json", 1_000_000 + n))).expect("file");
+    }
+    let command = resend_command(&uplink, "repair-full", 1, 3);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    assert!(queue_dir.join("event-000000000001.sent").exists());
+    assert!(!queue_dir.join("event-000000000001.replay").exists());
+}
+
+#[test]
+fn a_resend_of_a_number_left_out_because_the_queue_was_full_reports_it_as_missing() {
+    let hub = fake_hub(vec![202; 4]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    let (stick, boot) = uplink.identity();
+    push(&queue, &uplink, "ana");
+    let junk: Vec<_> = (1..ck_agent_uplink::MAX_PENDING)
+        .map(|n| queue_dir.join(format!("event-{:012}.json", 1_000_000 + n)))
+        .collect();
+    for path in &junk {
+        File::create(path).expect("file");
+    }
+    assert!(
+        queue
+            .push(stick, boot, EventKind::Submission, json!({}), time())
+            .is_err()
+    );
+    for path in &junk {
+        fs::remove_file(path).expect("space returns");
+    }
+    // Number 2 was left out and announced as a `full` gap, which took number 3.
+    let url = uplink.events_url().expect("url");
+    uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 2);
+    let command = resend_command(&uplink, "repair-gap", 1, 3);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    let payloads: Vec<_> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.payload["cause"] == "resend_missing")
+        .map(|(_, event)| event.payload)
+        .collect();
+    assert_eq!(
+        payloads,
+        [json!({"from_seq": 2, "to_seq": 2, "cause": "resend_missing"})]
+    );
+}
+
 #[test]
 fn a_failure_keeps_the_rest_in_order_and_a_later_flush_sends_them() {
     let hub = fake_hub(vec![200, 500, 200, 200]);
