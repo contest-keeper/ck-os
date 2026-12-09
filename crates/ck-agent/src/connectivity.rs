@@ -129,7 +129,7 @@ fn local_overrides(root: &Path) -> Vec<String> {
 }
 
 /// Splits a line of `nmcli -t` at the colons that are not escaped, and undoes the escapes (`\:` and `\\`).
-fn terse_fields(line: &str) -> Vec<String> {
+pub(crate) fn terse_fields(line: &str) -> Vec<String> {
     let mut fields = vec![String::new()];
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
@@ -153,18 +153,21 @@ fn something(text: &str) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Interface {
-    name: String,
-    kind: String,
-    state: String,
-    connection: String,
-    addresses: Vec<String>,
+pub(crate) struct Interface {
+    pub(crate) name: String,
+    pub(crate) bus_path: String,
+    pub(crate) kind: String,
+    pub(crate) state: String,
+    pub(crate) connection: String,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) reason: Option<u16>,
+    pub(crate) carrier: String,
     gateway: Option<String>,
     dns: Vec<String>,
 }
 
 /// The interfaces of `nmcli -t -f ... device show`, one block each, a block starting at its `GENERAL.DEVICE`.
-fn parse_interfaces(text: &str) -> Vec<Interface> {
+pub(crate) fn parse_interfaces(text: &str) -> Vec<Interface> {
     let mut all: Vec<Interface> = Vec::new();
     for line in text.lines() {
         // `device show` is multiline output: a value may hold colons (IPv6), and the first colon ends the key.
@@ -188,8 +191,16 @@ fn parse_interfaces(text: &str) -> Vec<Interface> {
         };
         match key {
             "GENERAL.TYPE" => current.kind = value,
+            "GENERAL.DBUS-PATH" => current.bus_path = value,
             "GENERAL.STATE" => current.state = value,
+            "GENERAL.REASON" => {
+                current.reason = value
+                    .split_ascii_whitespace()
+                    .next()
+                    .and_then(|code| code.parse().ok());
+            }
             "GENERAL.CONNECTION" => current.connection = value,
+            "WIRED-PROPERTIES.CARRIER" => current.carrier = value,
             // Link-local addresses say nothing a person looks for.
             "IP4.ADDRESS" | "IP6.ADDRESS" if !value.starts_with("fe80:") => {
                 current.addresses.push(value);

@@ -162,13 +162,7 @@ pub(crate) fn capture_for(
     program: &str,
     arguments: &[&str],
 ) -> Result<String, String> {
-    let output = Command::new("timeout")
-        .args(["-k", "1", &seconds.to_string(), program])
-        .args(arguments)
-        .env("LC_ALL", "C")
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("The program {program} could not be run: {e}"))?;
+    let output = program_output(seconds, program, arguments)?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -177,6 +171,20 @@ pub(crate) fn capture_for(
             output.status
         ))
     }
+}
+
+pub(crate) fn program_output(
+    seconds: u64,
+    program: &str,
+    arguments: &[&str],
+) -> Result<std::process::Output, String> {
+    Command::new("timeout")
+        .args(["-k", "1", &seconds.to_string(), program])
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("The program {program} could not be run: {e}"))
 }
 
 /// Shows a notice of the agent itself, not a message an organiser wrote.
