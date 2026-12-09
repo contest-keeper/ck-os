@@ -4,6 +4,7 @@
 
 mod apply;
 mod branding;
+mod contest_window;
 mod enrolment;
 mod error;
 mod files;
@@ -18,6 +19,7 @@ pub use apply::{
     bluetooth_unblock_needed, bluetooth_unblock_pending, finish_bluetooth_unblock,
 };
 pub use branding::apply_branding;
+pub use contest_window::{effective_contest_window, keep_contest_window, publish_countdown};
 pub use enrolment::{PendingEnrolment, read_applied_config};
 pub use error::Error;
 pub use files::apply_files;

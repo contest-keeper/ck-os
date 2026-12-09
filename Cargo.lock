@@ -137,6 +137,7 @@ dependencies = [
  "ck-agent-config",
  "ck-agent-uplink",
  "ck-capture",
+ "ck-countdown",
  "ck-crypto",
  "ck-protocol",
  "ck-selftest",
@@ -153,6 +154,7 @@ name = "ck-agent-config"
 version = "0.1.0"
 dependencies = [
  "ck-agent-config",
+ "ck-countdown",
  "ck-crypto",
  "ck-protocol",
  "hex",
@@ -193,6 +195,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "ck-countdown"
+version = "0.1.0"
+dependencies = [
+ "ck-protocol",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

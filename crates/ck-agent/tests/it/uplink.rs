@@ -98,6 +98,93 @@ fn sends_one_signed_heartbeat_and_ignores_the_proxy_settings() {
 }
 
 #[test]
+fn publishes_the_hub_clock_for_the_desktop_and_preserves_it_without_a_new_sample() {
+    let reply = br#"{"hub_time":"2026-12-09T10:00:00Z"}"#.to_vec();
+    let (url, received) = one_shot_hub(200, reply);
+    let dir = TempDir::new().expect("temp dir");
+    stick(dir.path(), &url);
+    let settings = dir.path().join("etc/ck/config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings).expect("config")).expect("settings JSON");
+    let window = serde_json::json!({"start":"2026-12-09T09:30:00Z","end":"2026-12-09T11:00:00Z"});
+    config["contest_window"] = window.clone();
+    fs::write(&settings, config.to_string()).expect("contest settings");
+
+    assert!(uplink(dir.path(), None).status.success());
+    let request = received.recv().expect("heartbeat");
+    let (_, body) = request.split_once("\r\n\r\n").expect("request body");
+    let heartbeat: ck_protocol::Heartbeat = serde_json::from_str(body).expect("heartbeat JSON");
+    assert!(
+        heartbeat
+            .capabilities
+            .iter()
+            .any(|name| name == ck_protocol::capability::COUNTDOWN)
+    );
+    let path = dir.path().join("run/ck/countdown.json");
+    let countdown = ck_countdown::Countdown::read(&path).expect("countdown");
+    assert_eq!(
+        serde_json::to_value(countdown.window).expect("window JSON"),
+        window
+    );
+    assert!(!countdown.approx);
+    let corrected = countdown.time(heartbeat.sent_at);
+    let hub = "2026-12-09T10:00:00Z"
+        .parse::<ck_protocol::Timestamp>()
+        .expect("hub time");
+    assert!((corrected - hub.as_offset_date_time()).abs() < time::Duration::seconds(2));
+
+    let (url, received) = one_shot_hub(200, Vec::new());
+    config["api"]["url"] = url.into();
+    fs::write(&settings, config.to_string()).expect("next Hub answer");
+    assert!(uplink(dir.path(), None).status.success());
+    let request = received.recv().expect("next heartbeat");
+    let (_, body) = request.split_once("\r\n\r\n").expect("request body");
+    let heartbeat: ck_protocol::Heartbeat = serde_json::from_str(body).expect("heartbeat JSON");
+    assert_eq!(heartbeat.clock_offset_ms, Some(-countdown.offset_ms));
+    assert_eq!(ck_countdown::Countdown::read(&path), Some(countdown));
+}
+
+#[test]
+fn unsigned_hub_time_does_not_make_an_expired_contest_window_command_current() {
+    use ck_protocol::{
+        Action, Command, CommandAck, EventKind, HeartbeatReply, Refusal, StickId, Token,
+    };
+
+    let signed = ck_crypto::sign_command(
+        &Token::new("the-secret"),
+        Command {
+            id: "expired-window".to_owned(),
+            stick_id: StickId::parse("03c9f556").expect("stick"),
+            issued_at: "2024-12-09T10:00:00Z".parse().expect("issued"),
+            expires_at: "2024-12-09T10:05:00Z".parse().expect("expiry"),
+            action: Action::SetContestWindow {
+                start: "2024-12-09T09:00:00Z".parse().expect("start"),
+                end: "2024-12-09T12:00:00Z".parse().expect("end"),
+            },
+        },
+    );
+    let reply = HeartbeatReply {
+        commands: vec![signed],
+        hub_time: Some("2024-12-09T10:02:00Z".parse().expect("Hub clock")),
+    };
+    let (url, received) = one_shot_hub(200, serde_json::to_vec(&reply).expect("reply"));
+    let dir = TempDir::new().expect("temp dir");
+    stick(dir.path(), &url);
+    assert!(uplink(dir.path(), None).status.success());
+    received.recv().expect("heartbeat");
+    assert!(!dir.path().join("run/ck/countdown.json").exists());
+    let queue = ck_agent_uplink::Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
+    let ack = queue
+        .pending()
+        .expect("queued ack")
+        .into_iter()
+        .find(|(_, event)| event.kind == EventKind::CommandAck)
+        .expect("ack");
+    let ack: CommandAck = serde_json::from_value(ack.1.payload).expect("ack JSON");
+    assert_eq!(ack.refusal, Some(Refusal::Expired));
+}
+
+#[test]
 fn announces_self_test_and_queues_the_boot_result() {
     let (url, received) = one_shot_hub(200, Vec::new());
     let dir = TempDir::new().expect("temp dir");

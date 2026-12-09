@@ -222,6 +222,9 @@ impl Uplink {
             } => self
                 .resend(queue, boot_id, *from_seq..=*to_seq, now)
                 .map_err(|error| error.to_string()),
+            Action::SetContestWindow { start, end } => {
+                self.update_contest_window(*start, *end, command.issued_at)
+            }
             action => executor.run(action),
         };
         Some(match outcome {
@@ -235,6 +238,21 @@ impl Uplink {
                 failed()
             }
         })
+    }
+
+    fn update_contest_window(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+        issued_at: Timestamp,
+    ) -> Result<(), String> {
+        ck_agent_config::keep_contest_window(
+            &Root::new(&self.root),
+            &self.settings_sha256,
+            issued_at,
+            ck_protocol::ContestWindow { start, end },
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -317,6 +335,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::SetIdentityRequired { .. } => "set_identity_required",
         Action::Resend { .. } => "resend",
         Action::SelfTest => "self_test",
+        Action::SetContestWindow { .. } => "set_contest_window",
         _ => "unknown",
     }
 }

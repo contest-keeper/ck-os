@@ -117,6 +117,7 @@ pub fn recording_control_supported(root: &Path) -> bool {
 pub struct Uplink {
     root: PathBuf,
     config: StickConfig,
+    settings_sha256: String,
     enrolment: Option<PendingEnrolment>,
     boot_id: String,
     seq: u64,
@@ -146,6 +147,7 @@ impl Uplink {
         Ok(Self {
             root: root.to_path_buf(),
             config,
+            settings_sha256: ck_crypto::sha256_hex(&bytes),
             enrolment,
             boot_id,
             seq,
@@ -190,7 +192,11 @@ impl Uplink {
 
     #[must_use]
     pub fn contest_window(&self) -> Option<ck_protocol::ContestWindow> {
-        self.config.settings.contest_window
+        ck_agent_config::effective_contest_window(
+            &Root::new(&self.root),
+            &self.settings_sha256,
+            self.config.settings.contest_window,
+        )
     }
 
     #[must_use]
@@ -233,7 +239,7 @@ impl Uplink {
             // Filled in by the agent, which knows the network and Bluetooth tools.
             connectivity: None,
             capabilities: Vec::new(),
-            contest_window_sha256: None,
+            contest_window_sha256: self.contest_window().map(|window| window.sha256()),
             queue: None,
             protection: Some(boot::protection(&self.root)),
             clock_offset_ms: None,

@@ -133,7 +133,7 @@ payload_file_mode() {
     /grub/grub.cfg | /grub/custom.cfg | /boot/grub/grub.cfg | /boot/grub/custom.cfg)
       printf '0100600\n'
       ;;
-    /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-welcome | /usr/local/bin/ck-identity | /usr/local/bin/ck-recording-indicator | /usr/local/bin/ck-screenshot | /usr/local/sbin/ck-squid-ca)
+    /usr/local/bin/ck-recorder | /usr/local/bin/ck-agent | /usr/local/bin/ck-countdown | /usr/local/bin/ck-welcome | /usr/local/bin/ck-identity | /usr/local/bin/ck-recording-indicator | /usr/local/bin/ck-screenshot | /usr/local/sbin/ck-squid-ca)
       printf '0100755\n'
       ;;
     *)
