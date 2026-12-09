@@ -100,7 +100,7 @@ pub struct Scheduler {
     queue: Arc<Queue>,
     stick: StickId,
     boot: String,
-    window: Option<ContestWindow>,
+    window: std::cell::Cell<Option<ContestWindow>>,
     worker: RefCell<Option<JoinHandle<()>>>,
     health: RefCell<HubChecks>,
 }
@@ -125,10 +125,14 @@ impl Scheduler {
             queue: Arc::clone(queue),
             stick: stick.clone(),
             boot: boot.to_owned(),
-            window,
+            window: std::cell::Cell::new(window),
             worker: RefCell::new(None),
             health: RefCell::new(HubChecks::default()),
         })
+    }
+
+    pub fn set_window(&self, window: Option<ContestWindow>) {
+        self.window.set(window);
     }
 
     pub fn after_heartbeat(
@@ -187,7 +191,7 @@ impl Scheduler {
                 SelfTestTrigger::Boot,
                 Some((self.marker(BOOT_MARKER), self.boot.clone())),
             )
-        } else if let Some(window) = self.window
+        } else if let Some(window) = self.window.get()
             && at < window.start
             && window.start.as_offset_date_time() - at.as_offset_date_time() <= SCHEDULE_LEAD
             && !self.marked(SCHEDULE_MARKER, &window.start.to_string())

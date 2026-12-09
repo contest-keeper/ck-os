@@ -244,11 +244,11 @@ jobs:
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
           sudo env CK_SCREENSHOT="$RUNNER_TEMP/desktop.jpg" tools/qemu-smoke "$image" checks 900
-      # The booted desktop of the light image, to look at.
+      # The booted contestant desktops, including the countdown.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: matrix.checks && matrix.profile == 'debian-light'
+        if: matrix.checks
         with:
-          name: desktop-debian-light
+          name: desktop-${{ matrix.profile }}
           path: ${{ runner.temp }}/desktop*.jpg
           if-no-files-found: error
       # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a

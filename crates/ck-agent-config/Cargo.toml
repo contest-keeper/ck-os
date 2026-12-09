@@ -15,6 +15,7 @@ workspace = true
 unsigned-dev = []
 
 [dependencies]
+ck-countdown = { path = "../ck-countdown", version = "0.1.0" }
 ck-crypto.workspace = true
 ck-protocol.workspace = true
 hex = "0.4.3"
