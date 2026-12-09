@@ -23,6 +23,8 @@ use crate::Error;
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
 pub const MAX_PENDING: usize = 10_000;
+/// At most this many gap events answer one resend, so a sparse range cannot fill the queue.
+const MAX_RESEND_GAPS: usize = 16;
 /// Places in the queue that network reports and the contestant's messages may not take. Both can be
 /// made at will, and would otherwise leave no room for a login or a submission late in a long outage.
 const KEPT_FOR_EVIDENCE: usize = 2_000;
@@ -218,9 +220,14 @@ impl Queue {
             oldest_pending_seq =
                 Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
         }
-        let disk_free_mb = rustix::fs::statvfs(&self.dir)
-            .map(|stat| stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024))
-            .map_err(|error| queue_error("checking free space", &error.into()))?;
+        // A failing disk call must not hide the queue state or the resend capability from the Hub.
+        let disk_free_mb = match rustix::fs::statvfs(&self.dir) {
+            Ok(stat) => stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024),
+            Err(error) => {
+                tracing::warn!("checking free space failed: {error}");
+                0
+            }
+        };
         Ok((
             head,
             QueueState {
@@ -239,6 +246,12 @@ impl Queue {
         boot_id: &str,
         range: RangeInclusive<u64>,
     ) -> Result<Vec<RangeInclusive<u64>>, Error> {
+        // Refuse before moving anything: the summary gaps below need room, and the Hub cannot retry this command id.
+        if self.count_pending()? + MAX_RESEND_GAPS > MAX_PENDING {
+            return Err(Error::Queue(
+                "too many events are waiting to take a resend".to_owned(),
+            ));
+        }
         // Only the uplink moves archived files. Producers can keep adding new events during the scan.
         let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
         let mut have = BTreeSet::new();
@@ -259,16 +272,27 @@ impl Queue {
             if &event.stick_id == stick_id && event.boot_id == boot_id && range.contains(&event.seq)
             {
                 if is_sent {
-                    archived.push(path);
+                    archived.push((path, event.seq));
                 }
                 have.insert(event.seq);
             }
         }
         // Move after the scan so renames cannot change which files the directory iterator sees.
-        for path in archived {
+        for (path, seq) in archived {
             // Replays use the same ordering and upload budget without taking room from new evidence.
-            fs::rename(&path, path.with_extension("replay"))
-                .map_err(|e| queue_error("putting a sent event back in the queue", &e))?;
+            match fs::rename(&path, path.with_extension("replay")) {
+                Ok(()) => {}
+                // The pruning of old copies removed it after the scan: it is missing, not a failure.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    have.remove(&seq);
+                }
+                Err(error) => {
+                    return Err(queue_error(
+                        "putting a sent event back in the queue",
+                        &error,
+                    ));
+                }
+            }
         }
         let mut missing = range.filter(|seq| !have.contains(seq)).peekable();
         let mut gaps = Vec::new();
@@ -281,6 +305,13 @@ impl Queue {
                 last = missing.next().expect("checked above");
             }
             gaps.push(first..=last);
+        }
+        // A sparse range must not need thousands of gap events: the last one covers the rest.
+        if gaps.len() > MAX_RESEND_GAPS {
+            let end = *gaps[gaps.len() - 1].end();
+            gaps.truncate(MAX_RESEND_GAPS);
+            let last = gaps.last_mut().expect("the cap is not zero");
+            *last = *last.start()..=end;
         }
         Ok(gaps)
     }
