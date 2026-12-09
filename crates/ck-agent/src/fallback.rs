@@ -145,7 +145,17 @@ impl Monitor {
             inputs.venue = self.venue.sample(settings.wifi.as_ref(), &capture_for);
             inputs.contest_over = contest_over();
         }
-        self.state = self.state.advance(Instant::now(), delay, inputs);
+        self.advance_state(Instant::now(), delay, inputs);
+    }
+
+    fn advance_state(&mut self, now: Instant, delay: Option<Duration>, inputs: Inputs) {
+        let before = self.state;
+        self.state = before.advance(now, delay, inputs);
+        // No sampling happens while Open, so a Wi-Fi switch-off during it is not seen. After it closes,
+        // a missing venue must first be seen addressed again before it can count.
+        if matches!(self.state, State::Closing) && !matches!(before, State::Closing) {
+            self.venue.user_disconnected = true;
+        }
     }
 }
 
@@ -191,13 +201,8 @@ impl VenueMonitor {
     }
 
     fn read(&mut self, wifi: Option<&Wifi>, run: Runner) -> Option<Venue> {
-        let devices = run(4, "nmcli", &[
-            "-t", "-f",
-            "GENERAL.DEVICE,GENERAL.DBUS-PATH,GENERAL.TYPE,GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION,IP4.ADDRESS,IP6.ADDRESS,WIRED-PROPERTIES.CARRIER",
-            "device", "show",
-        ]).ok()?;
-        let devices = parse_interfaces(&devices);
         let kind = if wifi.is_some() { "wifi" } else { "ethernet" };
+        let devices = device_snapshot(run)?;
         let relevant: Vec<&Interface> = devices
             .iter()
             .filter(|device| device.kind == kind)
@@ -206,24 +211,31 @@ impl VenueMonitor {
             Some(wifi) => wifi_venue(wifi, &relevant, run),
             None => self.wired_venue(&relevant),
         };
-        let radio = run(
-            4,
-            "nmcli",
-            &["-t", "-f", "WIFI-HW,WIFI", "general", "status"],
-        )
-        .ok()?;
-        // Remember deliberate disconnects even if NetworkManager later replaces the reason code.
-        if radio.trim().ends_with(":disabled")
-            || relevant
+        let user_requested = |devices: &[Interface]| {
+            devices
                 .iter()
-                .any(|device| device.reason == Some(USER_REQUESTED))
-        {
-            self.user_disconnected = true;
-            return None;
+                .any(|device| device.kind == kind && device.reason == Some(USER_REQUESTED))
+        };
+        let mut user_disconnect = user_requested(&devices);
+        if wifi.is_some() {
+            // The rescan above can take seconds: a disconnect made during it is seen in a fresh read.
+            user_disconnect |= user_requested(&device_snapshot(run)?);
+            let radio = run(
+                4,
+                "nmcli",
+                &["-t", "-f", "WIFI-HW,WIFI", "general", "status"],
+            )
+            .ok()?;
+            user_disconnect |= radio.trim().ends_with(":disabled");
+            // A hardware kill or an unknown radio state proves nothing. Only a Wi-Fi venue depends on
+            // the radio: a wired venue works with it off, or with no Wi-Fi hardware at all.
+            if !user_disconnect && radio.trim() != "enabled:enabled" {
+                return None;
+            }
         }
-        if radio.trim() != "enabled:enabled"
-            && !(wifi.is_none() && radio.trim() == "missing:enabled")
-        {
+        // Remember deliberate disconnects even if NetworkManager later replaces the reason code.
+        if user_disconnect {
+            self.user_disconnected = true;
             return None;
         }
         if venue == Venue::Addressed {
@@ -251,6 +263,15 @@ impl VenueMonitor {
         }
         Venue::Unverified
     }
+}
+
+fn device_snapshot(run: Runner) -> Option<Vec<Interface>> {
+    let devices = run(4, "nmcli", &[
+        "-t", "-f",
+        "GENERAL.DEVICE,GENERAL.DBUS-PATH,GENERAL.TYPE,GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION,IP4.ADDRESS,IP6.ADDRESS,WIRED-PROPERTIES.CARRIER",
+        "device", "show",
+    ]).ok()?;
+    Some(parse_interfaces(&devices))
 }
 
 fn wifi_venue(wifi: &Wifi, devices: &[&Interface], run: Runner) -> Venue {
@@ -550,8 +571,93 @@ mod tests {
         assert_eq!(monitor.sample(None, &run), Venue::Addressed);
         let run = network("enabled:enabled", lost, Ok(("", 2)));
         assert_eq!(monitor.sample(None, &run), Venue::Missing);
+        // The Wi-Fi radio has no say on a cabled venue.
         let run = network("enabled:disabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Missing);
+    }
+
+    const ETH_CONNECTED: &str = "GENERAL.DEVICE:eth0\nGENERAL.TYPE:ethernet\nGENERAL.STATE:100 (connected)\nGENERAL.REASON:0 (No reason given)\nWIRED-PROPERTIES.CARRIER:on\nIP4.ADDRESS[1]:192.0.2.3/24";
+
+    #[test]
+    fn a_cabled_venue_counts_with_wifi_switched_off_or_missing() {
+        for radio in [
+            "enabled:disabled",
+            "missing:disabled",
+            "disabled:enabled",
+            "missing:enabled",
+        ] {
+            let mut monitor = VenueMonitor::default();
+            let run = network(radio, ETH_CONNECTED, Ok(("", 2)));
+            assert_eq!(monitor.sample(None, &run), Venue::Addressed, "{radio}");
+        }
+    }
+
+    #[test]
+    fn a_user_disconnect_on_a_cabled_venue_holds_until_it_is_addressed_again() {
+        let mut monitor = VenueMonitor::default();
+        let lost = "GENERAL.DEVICE:eth0\nGENERAL.TYPE:ethernet\nGENERAL.STATE:20 (unavailable)\nGENERAL.REASON:40 (Carrier/link changed)\nWIRED-PROPERTIES.CARRIER:off";
+        let user = ETH_CONNECTED
+            .replace("100 (connected)", "30 (disconnected)")
+            .replace("0 (No reason given)", "39 (User requested)");
+        let run = network("enabled:enabled", ETH_CONNECTED, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Addressed);
+        let run = network("enabled:enabled", &user, Ok(("", 2)));
         assert_eq!(monitor.sample(None, &run), Venue::Unverified);
+        let run = network("enabled:enabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Unverified);
+        let run = network("enabled:enabled", ETH_CONNECTED, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Addressed);
+        let run = network("enabled:enabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Missing);
+    }
+
+    #[test]
+    fn a_wifi_hardware_kill_never_opens() {
+        let mut monitor = VenueMonitor::default();
+        let run = network("disabled:enabled", WIFI_IDLE, Ok(("", 2)));
+        assert_eq!(monitor.sample(Some(&wifi()), &run), Venue::Unverified);
+    }
+
+    #[test]
+    fn a_disconnect_during_the_rescan_is_seen_and_never_opens() {
+        let mut monitor = VenueMonitor::default();
+        let user = WIFI_IDLE.replace("0 (No reason given)", "39 (User requested)");
+        let reads = Cell::new(0);
+        let inner = network("enabled:enabled", WIFI_IDLE, Ok(("", 2)));
+        let run = |timeout: u64, program: &str, args: &[&str]| {
+            if args.last().copied() == Some("show") {
+                reads.set(reads.get() + 1);
+                // The first read is before the rescan, the second after it.
+                return Ok(if reads.get() == 1 {
+                    WIFI_IDLE.to_owned()
+                } else {
+                    user.clone()
+                });
+            }
+            inner(timeout, program, args)
+        };
+        assert_eq!(monitor.sample(Some(&wifi()), &run), Venue::Unverified);
+        assert!(monitor.user_disconnected);
+    }
+
+    #[test]
+    fn after_an_open_window_closes_a_missing_venue_must_be_seen_addressed_first() {
+        let mut monitor = Monitor::default();
+        let start = Instant::now();
+        monitor.state = State::Open { since: start };
+        monitor.advance_state(
+            start,
+            Some(DELAY),
+            Inputs {
+                hub: Hub::Reachable,
+                ..OUTAGE
+            },
+        );
+        assert_eq!(monitor.state, State::Closing);
+        let run = network("enabled:enabled", WIFI_IDLE, Ok(("", 2)));
+        assert_eq!(monitor.venue.sample(Some(&wifi()), &run), Venue::Unverified);
+        let run = network("enabled:enabled", WIFI_CONNECTED, Ok(("", 2)));
+        assert_eq!(monitor.venue.sample(Some(&wifi()), &run), Venue::Addressed);
     }
 
     #[test]
