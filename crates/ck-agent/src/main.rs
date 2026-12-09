@@ -638,6 +638,7 @@ fn report_uplink(
         if let (Ok(reply), Some(queue)) = (&result, &queue)
             && !reply.commands.is_empty()
         {
+            // Unsigned Hub time corrects the display only, never command freshness.
             let ran = uplink.process_commands(queue, &reply.commands, now(), &executor);
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }

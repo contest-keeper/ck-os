@@ -145,6 +145,46 @@ fn publishes_the_hub_clock_for_the_desktop_and_preserves_it_without_a_new_sample
 }
 
 #[test]
+fn unsigned_hub_time_does_not_make_an_expired_contest_window_command_current() {
+    use ck_protocol::{
+        Action, Command, CommandAck, EventKind, HeartbeatReply, Refusal, StickId, Token,
+    };
+
+    let signed = ck_crypto::sign_command(
+        &Token::new("the-secret"),
+        Command {
+            id: "expired-window".to_owned(),
+            stick_id: StickId::parse("03c9f556").expect("stick"),
+            issued_at: "2024-12-09T10:00:00Z".parse().expect("issued"),
+            expires_at: "2024-12-09T10:05:00Z".parse().expect("expiry"),
+            action: Action::SetContestWindow {
+                start: "2024-12-09T09:00:00Z".parse().expect("start"),
+                end: "2024-12-09T12:00:00Z".parse().expect("end"),
+            },
+        },
+    );
+    let reply = HeartbeatReply {
+        commands: vec![signed],
+        hub_time: Some("2024-12-09T10:02:00Z".parse().expect("Hub clock")),
+    };
+    let (url, received) = one_shot_hub(200, serde_json::to_vec(&reply).expect("reply"));
+    let dir = TempDir::new().expect("temp dir");
+    stick(dir.path(), &url);
+    assert!(uplink(dir.path(), None).status.success());
+    received.recv().expect("heartbeat");
+    assert!(!dir.path().join("run/ck/countdown.json").exists());
+    let queue = ck_agent_uplink::Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
+    let ack = queue
+        .pending()
+        .expect("queued ack")
+        .into_iter()
+        .find(|(_, event)| event.kind == EventKind::CommandAck)
+        .expect("ack");
+    let ack: CommandAck = serde_json::from_value(ack.1.payload).expect("ack JSON");
+    assert_eq!(ack.refusal, Some(Refusal::Expired));
+}
+
+#[test]
 fn announces_self_test_and_queues_the_boot_result() {
     let (url, received) = one_shot_hub(200, Vec::new());
     let dir = TempDir::new().expect("temp dir");
