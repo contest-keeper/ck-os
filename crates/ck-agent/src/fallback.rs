@@ -167,26 +167,39 @@ fn all_judges_unreachable(hosts: &[String], mut probe: impl FnMut(&str) -> bool)
             .all(|host| is_valid_domain(host) && probe(host.strip_prefix('.').unwrap_or(host)))
 }
 
+const PROBE_FORMAT: &str = "%{exitcode} %{http_connect} %{http_code}";
+
 fn judge_unreachable(host: &str) -> bool {
-    let url = format!("https://{host}/");
-    // The uplink is already in cknet.slice, the same network slice as the self-test probe.
-    let Ok(out) = program_output(
-        8,
-        "curl",
-        &judge_probe_args(&url, "%{exitcode} %{http_connect} %{http_code}"),
-    ) else {
+    let Some(output) = probe(&format!("https://{host}/")) else {
         return false;
     };
-    std::str::from_utf8(&out.stdout).is_ok_and(probe_confirms_outage)
+    outage_confirmed(&output, || {
+        // The proxy refuses a host that is not on its list at once, so an answer proves it is up.
+        probe("https://ck-proxy-check.invalid/").is_some_and(|answer| proxy_refused(&answer))
+    })
 }
 
-fn probe_confirms_outage(output: &str) -> bool {
+fn probe(url: &str) -> Option<String> {
+    // The uplink is already in cknet.slice, the same network slice as the self-test probe.
+    let out = program_output(8, "curl", &judge_probe_args(url, PROBE_FORMAT)).ok()?;
+    String::from_utf8(out.stdout).ok()
+}
+
+/// A failed probe through the proxy is an outage only when the proxy itself answered: its tunnel
+/// failed (502 to 504), or curl gave up with no answer at all (28 and nothing) while the proxy is
+/// alive, which is what a WAN that drops packets looks like. Tunnel denial, a dead local proxy and
+/// the judge's own HTTP answers prove nothing.
+fn outage_confirmed(output: &str, proxy_alive: impl FnOnce() -> bool) -> bool {
     let fields: Vec<&str> = output.split_ascii_whitespace().collect();
-    // Tunnel denial, local proxy failure and judge HTTP answers are insufficient evidence.
-    matches!(
-        fields.as_slice(),
-        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"]
-    )
+    match fields.as_slice() {
+        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"] => true,
+        ["28", "000", "000"] => proxy_alive(),
+        _ => false,
+    }
+}
+
+fn proxy_refused(output: &str) -> bool {
+    output.split_ascii_whitespace().eq(["56", "403", "000"])
 }
 
 #[derive(Default)]
@@ -674,11 +687,37 @@ mod tests {
             |_| true
         ));
 
-        assert!(probe_confirms_outage("56 503 000"));
-        assert!(probe_confirms_outage("28 200 000"));
-        assert!(!probe_confirms_outage("0 200 403"));
-        assert!(!probe_confirms_outage("0 200 503"));
-        assert!(!probe_confirms_outage("7 000 000"));
-        assert!(!probe_confirms_outage(""));
+        assert!(outage_confirmed("56 503 000", || false));
+        assert!(outage_confirmed("28 200 000", || false));
+        assert!(!outage_confirmed("0 200 403", || true));
+        assert!(!outage_confirmed("0 200 503", || true));
+        assert!(!outage_confirmed("7 000 000", || true));
+        assert!(!outage_confirmed("", || true));
+    }
+
+    #[test]
+    fn a_curl_timeout_is_an_outage_only_while_the_proxy_answers() {
+        // The WAN drops packets: curl waits 5 s for a tunnel the proxy is still trying to open.
+        assert!(outage_confirmed("28 000 000", || true));
+        assert!(
+            !outage_confirmed("28 000 000", || false),
+            "a dead or hung proxy is not the outage"
+        );
+        assert!(proxy_refused("56 403 000"));
+        assert!(!proxy_refused("28 000 000"));
+        assert!(!proxy_refused("0 200 404"));
+    }
+
+    #[test]
+    fn an_http_answer_or_a_tunnel_denial_is_never_an_outage() {
+        for answer in [
+            "0 200 404",
+            "0 200 200",
+            "0 200 000",
+            "56 403 000",
+            "56 000 000",
+        ] {
+            assert!(!outage_confirmed(answer, || true), "{answer}");
+        }
     }
 }
