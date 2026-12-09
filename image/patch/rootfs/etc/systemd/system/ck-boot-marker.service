@@ -1,5 +1,7 @@
 [Unit]
 Description=Keeper OS: note an orderly shutdown for the next boot's report
+# The state partition must still be mounted when this stops.
+RequiresMountsFor=/var/lib/ck
 
 [Service]
 Type=oneshot

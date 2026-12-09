@@ -243,6 +243,10 @@ mod tests {
         assert!(protection(dir.path()).verity);
     }
 
+    fn real_usb(root: &Path) -> std::path::PathBuf {
+        root.join("sys/devices/pci0/usb2/2-1/2-1:1.0")
+    }
+
     #[test]
     fn the_fingerprint_is_stable_ignores_order_and_changes_with_the_laptop() {
         let dir = TempDir::new().expect("temp dir");
@@ -263,17 +267,17 @@ mod tests {
         );
         put(dir.path(), "sys/class/net/eno1/device/x", b"");
         // A USB adapter that sorts first must not count either.
-        fs::create_dir_all(dir.path().join("sys/devices/usb1/1-1")).expect("usb");
-        put(
-            dir.path(),
-            "sys/class/net/enx0/address",
-            b"AA:BB:CC:00:00:07\n",
-        );
+        // As on a real machine: the interface is a link into the USB tree, and `device` a short relative link.
+        let real = real_usb(dir.path());
+        fs::create_dir_all(real.join("net/aenx0")).expect("usb tree");
+        fs::write(real.join("net/aenx0/address"), b"AA:BB:CC:00:00:07\n").expect("address");
+        std::os::unix::fs::symlink("../../../2-1:1.0", real.join("net/aenx0/device"))
+            .expect("device link");
         std::os::unix::fs::symlink(
-            "../../../devices/usb1/1-1",
-            dir.path().join("sys/class/net/enx0/device"),
+            real.join("net/aenx0"),
+            dir.path().join("sys/class/net/aenx0"),
         )
-        .expect("link");
+        .expect("class link");
         // A bridge has no `device`: it must not count.
         put(
             dir.path(),
