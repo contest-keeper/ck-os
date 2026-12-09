@@ -75,6 +75,8 @@ pub enum Error {
     InsecureAddress,
     #[error("The Hub could not be reached: {0}")]
     Unreachable(String),
+    #[error("The Hub answered but its reply could not be read: {0}")]
+    IncompleteReply(String),
     #[error("The event queue reported a problem: {0}")]
     Queue(String),
     #[error("The Hub address must use HTTPS for enrolment.")]
@@ -179,6 +181,11 @@ impl Uplink {
     #[must_use]
     pub fn contest(&self) -> &Contest {
         &self.config.settings.contest
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &ck_protocol::Settings {
+        &self.config.settings
     }
 
     #[must_use]
@@ -426,7 +433,7 @@ impl Uplink {
                 .with_config()
                 .limit(MAX_ANSWER_BYTES)
                 .read_to_vec()
-                .map_err(|e| Error::Unreachable(e.to_string())),
+                .map_err(|e| Error::IncompleteReply(e.to_string())),
             Ok(response) => Err(Error::Rejected(response.status().as_u16())),
             Err(ureq::Error::StatusCode(status)) => Err(Error::Rejected(status)),
             Err(other) => Err(Error::Unreachable(other.to_string())),

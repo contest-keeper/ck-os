@@ -421,34 +421,33 @@ fn timed(name: String, check: impl FnOnce() -> Result<(), String>) -> Check {
 /// A HEAD request through the proxy from the network slice, with a header the capture ignores.
 fn judge_answers(run: Runner, site: &str) -> Result<(), String> {
     let url = format!("https://{site}/");
-    let code = run(
-        8,
-        "systemd-run",
-        &[
-            "--quiet",
-            "--wait",
-            "--pipe",
-            "--slice=cknet.slice",
-            "curl",
-            "-s",
-            "-I",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            "-x",
-            PROXY,
-            "-H",
-            "X-CK-Selftest: 1",
-            "--max-time",
-            "5",
-            &url,
-        ],
-    )?;
+    let mut args = vec!["--quiet", "--wait", "--pipe", "--slice=cknet.slice", "curl"];
+    args.extend(judge_probe_args(&url, "%{http_code}"));
+    let code = run(8, "systemd-run", &args)?;
     match code.trim().chars().next() {
         Some('2' | '3') => Ok(()),
         _ => Err(format!("the answer was {}", code.trim())),
     }
+}
+
+pub(crate) fn judge_probe_args<'a>(url: &'a str, write_out: &'a str) -> [&'a str; 15] {
+    [
+        "-s",
+        "-I",
+        "-o",
+        "/dev/null",
+        "-w",
+        write_out,
+        "-x",
+        PROXY,
+        "--noproxy",
+        "",
+        "-H",
+        "X-CK-Selftest: 1",
+        "--max-time",
+        "5",
+        url,
+    ]
 }
 
 fn recorder_is_recording(root: &Path) -> Result<(), String> {
@@ -650,7 +649,7 @@ fn recording_mode(root: &Path) -> Option<String> {
     None
 }
 
-fn allowed_domains(root: &Path) -> Vec<String> {
+pub(crate) fn allowed_domains(root: &Path) -> Vec<String> {
     let Ok(text) = fs::read_to_string(root.join("etc/squid/acl_allowed_domains.txt")) else {
         return Vec::new();
     };

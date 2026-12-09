@@ -1,0 +1,581 @@
+//! Observe the conditions for the network fallback from within the uplink.
+
+use std::net::IpAddr;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ck_agent_uplink::Error;
+use ck_protocol::Settings;
+use ck_protocol::fallback::{MAX_FALLBACK_AFTER_S, MIN_FALLBACK_AFTER_S};
+use ck_protocol::network::is_valid_domain;
+use ck_protocol::wifi::Wifi;
+
+use crate::connectivity::{Interface, parse_interfaces, terse_fields};
+use crate::hub_commands::{capture_for, program_output};
+use crate::self_test::{Runner, allowed_domains, judge_probe_args};
+
+const USER_REQUESTED: u16 = 39;
+const CARRIER_CHANGED: u16 = 40;
+const SSID_NOT_FOUND: u16 = 53;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum State {
+    #[default]
+    Normal,
+    Suspect {
+        since: Instant,
+        venue: Venue,
+    },
+    Open {
+        since: Instant,
+    },
+    Closing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Venue {
+    Unverified,
+    Addressed,
+    Missing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hub {
+    Unknown,
+    Reachable,
+    Unreachable,
+}
+
+impl Hub {
+    fn from_heartbeat(error: Option<&Error>) -> Self {
+        match error {
+            None | Some(Error::Rejected(_) | Error::IncompleteReply(_)) => Self::Reachable,
+            Some(Error::Unreachable(_)) => Self::Unreachable,
+            Some(_) => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Inputs {
+    hub: Hub,
+    judges_unreachable: bool,
+    venue: Venue,
+    contest_over: bool,
+}
+
+impl State {
+    fn advance(self, now: Instant, delay: Option<Duration>, inputs: Inputs) -> Self {
+        match self {
+            Self::Open { .. }
+                if inputs.contest_over || inputs.hub == Hub::Reachable || delay.is_none() =>
+            {
+                Self::Closing
+            }
+            Self::Open { .. } => self,
+            Self::Closing => Self::Normal,
+            _ => {
+                // Unknown evidence cannot authorize relaxing the network policy.
+                let Some(delay) = delay.filter(|_| {
+                    !inputs.contest_over
+                        && inputs.hub == Hub::Unreachable
+                        && inputs.judges_unreachable
+                        && inputs.venue != Venue::Unverified
+                }) else {
+                    return Self::Normal;
+                };
+                match self {
+                    Self::Suspect { since, venue } if venue == inputs.venue => {
+                        if now.saturating_duration_since(since) >= delay {
+                            Self::Open { since: now }
+                        } else {
+                            self
+                        }
+                    }
+                    // A change in the venue evidence starts a fresh interval, so a newly missing
+                    // SSID cannot inherit the earlier time spent connected.
+                    _ => Self::Suspect {
+                        since: now,
+                        venue: inputs.venue,
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Monitor {
+    state: State,
+    venue: VenueMonitor,
+}
+
+impl Monitor {
+    pub(crate) fn after_heartbeat(
+        &mut self,
+        root: &Path,
+        settings: &Settings,
+        error: Option<&Error>,
+    ) {
+        let delay = settings
+            .fallback
+            .as_ref()
+            .filter(|policy| {
+                policy.enabled
+                    && (MIN_FALLBACK_AFTER_S..=MAX_FALLBACK_AFTER_S).contains(&policy.after_s)
+            })
+            .map(|policy| Duration::from_secs(u64::from(policy.after_s)));
+        // A missing contest end gives the fallback no deadline to close by.
+        let contest_over = || {
+            settings
+                .contest_window
+                .is_none_or(|window| crate::now() >= window.end)
+        };
+        let hub = Hub::from_heartbeat(error);
+        let mut inputs = Inputs {
+            hub,
+            contest_over: contest_over(),
+            judges_unreachable: false,
+            venue: Venue::Unverified,
+        };
+        if delay.is_some()
+            && !inputs.contest_over
+            && matches!(self.state, State::Normal | State::Suspect { .. })
+        {
+            inputs.judges_unreachable = hub == Hub::Unreachable
+                && all_judges_unreachable(&allowed_domains(root), judge_unreachable);
+            // Read the venue after the probes so a user switch during a probe is still seen.
+            inputs.venue = self.venue.sample(settings.wifi.as_ref(), &capture_for);
+            inputs.contest_over = contest_over();
+        }
+        self.state = self.state.advance(Instant::now(), delay, inputs);
+    }
+}
+
+fn all_judges_unreachable(hosts: &[String], mut probe: impl FnMut(&str) -> bool) -> bool {
+    // An empty or malformed judge list cannot establish an outage.
+    !hosts.is_empty()
+        && hosts
+            .iter()
+            .all(|host| is_valid_domain(host) && probe(host.strip_prefix('.').unwrap_or(host)))
+}
+
+fn judge_unreachable(host: &str) -> bool {
+    let url = format!("https://{host}/");
+    // The uplink is already in cknet.slice, the same network slice as the self-test probe.
+    let Ok(out) = program_output(
+        8,
+        "curl",
+        &judge_probe_args(&url, "%{exitcode} %{http_connect} %{http_code}"),
+    ) else {
+        return false;
+    };
+    std::str::from_utf8(&out.stdout).is_ok_and(probe_confirms_outage)
+}
+
+fn probe_confirms_outage(output: &str) -> bool {
+    let fields: Vec<&str> = output.split_ascii_whitespace().collect();
+    // Tunnel denial, local proxy failure and judge HTTP answers are insufficient evidence.
+    matches!(
+        fields.as_slice(),
+        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"]
+    )
+}
+
+#[derive(Default)]
+struct VenueMonitor {
+    user_disconnected: bool,
+    wired_device: Option<String>,
+}
+
+impl VenueMonitor {
+    fn sample(&mut self, wifi: Option<&Wifi>, run: Runner) -> Venue {
+        self.read(wifi, run).unwrap_or(Venue::Unverified)
+    }
+
+    fn read(&mut self, wifi: Option<&Wifi>, run: Runner) -> Option<Venue> {
+        let devices = run(4, "nmcli", &[
+            "-t", "-f",
+            "GENERAL.DEVICE,GENERAL.DBUS-PATH,GENERAL.TYPE,GENERAL.STATE,GENERAL.REASON,GENERAL.CONNECTION,IP4.ADDRESS,IP6.ADDRESS,WIRED-PROPERTIES.CARRIER",
+            "device", "show",
+        ]).ok()?;
+        let devices = parse_interfaces(&devices);
+        let kind = if wifi.is_some() { "wifi" } else { "ethernet" };
+        let relevant: Vec<&Interface> = devices
+            .iter()
+            .filter(|device| device.kind == kind)
+            .collect();
+        let mut venue = match wifi {
+            Some(wifi) => wifi_venue(wifi, &relevant, run),
+            None => self.wired_venue(&relevant),
+        };
+        let radio = run(
+            4,
+            "nmcli",
+            &["-t", "-f", "WIFI-HW,WIFI", "general", "status"],
+        )
+        .ok()?;
+        // Remember deliberate disconnects even if NetworkManager later replaces the reason code.
+        if radio.trim().ends_with(":disabled")
+            || relevant
+                .iter()
+                .any(|device| device.reason == Some(USER_REQUESTED))
+        {
+            self.user_disconnected = true;
+            return None;
+        }
+        if radio.trim() != "enabled:enabled"
+            && !(wifi.is_none() && radio.trim() == "missing:enabled")
+        {
+            return None;
+        }
+        if venue == Venue::Addressed {
+            self.user_disconnected = false;
+        }
+        if self.user_disconnected {
+            venue = Venue::Unverified;
+        }
+        Some(venue)
+    }
+
+    fn wired_venue(&mut self, devices: &[&Interface]) -> Venue {
+        if let Some(device) = devices.iter().find(|device| addressed(device)) {
+            self.wired_device = Some(device.name.clone());
+            return Venue::Addressed;
+        }
+        // An empty Ethernet socket is not evidence that the venue's cable disappeared.
+        if devices.iter().any(|device| {
+            Some(&device.name) == self.wired_device.as_ref()
+                && state_is(device, "20")
+                && device.carrier == "off"
+                && device.reason == Some(CARRIER_CHANGED)
+        }) {
+            return Venue::Missing;
+        }
+        Venue::Unverified
+    }
+}
+
+fn wifi_venue(wifi: &Wifi, devices: &[&Interface], run: Runner) -> Venue {
+    if devices
+        .iter()
+        .any(|device| device.connection == "ck-wifi" && addressed(device))
+    {
+        return Venue::Addressed;
+    }
+    // A hidden SSID or an unfinished scan cannot prove the venue disappeared.
+    if wifi.hidden
+        || devices.is_empty()
+        || !devices.iter().all(|device| {
+            state_is(device, "30") && matches!(device.reason, Some(0 | SSID_NOT_FOUND))
+        })
+    {
+        return Venue::Unverified;
+    }
+    let before: Option<Vec<_>> = devices
+        .iter()
+        .map(|device| last_scan(device, run))
+        .collect();
+    let Some(before) = before else {
+        return Venue::Unverified;
+    };
+    match run(
+        10,
+        "nmcli",
+        &[
+            "--wait", "8", "-t", "-f", "SSID", "device", "wifi", "list", "--rescan", "yes",
+        ],
+    ) {
+        Ok(scan)
+            // nmcli may print cached results when a rescan fails. Require LastScan to advance.
+            if devices.iter().zip(before).all(|(device, before)| {
+                last_scan(device, run).is_some_and(|after| after > before)
+            }) && scan.lines().all(
+                |line| matches!(terse_fields(line).as_slice(), [name] if name != &wifi.ssid),
+            ) =>
+        {
+            Venue::Missing
+        }
+        Ok(_) | Err(_) => Venue::Unverified,
+    }
+}
+
+fn last_scan(device: &Interface, run: Runner) -> Option<i64> {
+    if device.bus_path.is_empty() {
+        return None;
+    }
+    let value = run(
+        2,
+        "busctl",
+        &[
+            "--system",
+            "get-property",
+            "org.freedesktop.NetworkManager",
+            &device.bus_path,
+            "org.freedesktop.NetworkManager.Device.Wireless",
+            "LastScan",
+        ],
+    )
+    .ok()?;
+    value.trim().strip_prefix("x ")?.parse().ok()
+}
+
+fn addressed(device: &Interface) -> bool {
+    state_is(device, "100")
+        && device.reason == Some(0)
+        && device.addresses.iter().any(|address| {
+            let Some((address, _)) = address.split_once('/') else {
+                return false;
+            };
+            match address.parse::<IpAddr>() {
+                Ok(IpAddr::V4(address)) => {
+                    !address.is_unspecified() && !address.is_loopback() && !address.is_link_local()
+                }
+                Ok(IpAddr::V6(address)) => {
+                    !address.is_unspecified()
+                        && !address.is_loopback()
+                        && !address.is_unicast_link_local()
+                }
+                Err(_) => false,
+            }
+        })
+}
+
+fn state_is(device: &Interface, state: &str) -> bool {
+    device.state.split_ascii_whitespace().next() == Some(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    const DELAY: Duration = Duration::from_secs(120);
+    const OUTAGE: Inputs = Inputs {
+        hub: Hub::Unreachable,
+        judges_unreachable: true,
+        venue: Venue::Addressed,
+        contest_over: false,
+    };
+
+    #[test]
+    fn an_addressed_venue_opens_only_at_the_configured_delay() {
+        let start = Instant::now();
+        let suspect = State::Normal.advance(start, Some(DELAY), OUTAGE);
+        assert_eq!(
+            suspect,
+            State::Suspect {
+                since: start,
+                venue: Venue::Addressed
+            }
+        );
+        assert_eq!(
+            suspect.advance(start + Duration::from_secs(119), Some(DELAY), OUTAGE),
+            suspect
+        );
+        assert_eq!(
+            suspect.advance(start + DELAY, Some(DELAY), OUTAGE),
+            State::Open {
+                since: start + DELAY
+            }
+        );
+    }
+
+    #[test]
+    fn uncertain_or_reachable_inputs_cancel_the_outage() {
+        let start = Instant::now();
+        let suspect = State::Normal.advance(start, Some(DELAY), OUTAGE);
+        for inputs in [
+            Inputs {
+                hub: Hub::Reachable,
+                ..OUTAGE
+            },
+            Inputs {
+                hub: Hub::Unknown,
+                ..OUTAGE
+            },
+            Inputs {
+                judges_unreachable: false,
+                ..OUTAGE
+            },
+            Inputs {
+                venue: Venue::Unverified,
+                ..OUTAGE
+            },
+            Inputs {
+                contest_over: true,
+                ..OUTAGE
+            },
+        ] {
+            assert_eq!(
+                suspect.advance(start + DELAY, Some(DELAY), inputs),
+                State::Normal
+            );
+        }
+        assert_eq!(suspect.advance(start + DELAY, None, OUTAGE), State::Normal);
+    }
+
+    #[test]
+    fn a_missing_venue_needs_the_entire_delay_since_it_was_last_seen() {
+        let start = Instant::now();
+        let suspect = State::Normal.advance(start, Some(DELAY), OUTAGE);
+        let gone = Inputs {
+            venue: Venue::Missing,
+            ..OUTAGE
+        };
+        let missing = suspect.advance(start + DELAY, Some(DELAY), gone);
+        assert_eq!(
+            missing,
+            State::Suspect {
+                since: start + DELAY,
+                venue: Venue::Missing
+            }
+        );
+        assert_eq!(
+            missing.advance(start + DELAY * 2, Some(DELAY), gone),
+            State::Open {
+                since: start + DELAY * 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_hub_reply_or_contest_end_closes_the_window() {
+        let start = Instant::now();
+        let open = State::Open { since: start };
+        for inputs in [
+            Inputs {
+                hub: Hub::Reachable,
+                ..OUTAGE
+            },
+            Inputs {
+                contest_over: true,
+                ..OUTAGE
+            },
+        ] {
+            let closing = open.advance(start, Some(DELAY), inputs);
+            assert_eq!(closing, State::Closing);
+            assert_eq!(closing.advance(start, Some(DELAY), inputs), State::Normal);
+        }
+        assert_eq!(open.advance(start, Some(DELAY), OUTAGE), open);
+    }
+
+    fn wifi() -> Wifi {
+        Wifi {
+            ssid: "venue:main".to_owned(),
+            password: None,
+            security: None,
+            hidden: false,
+        }
+    }
+
+    fn network<'a>(
+        switch: &'a str,
+        devices: &'a str,
+        scan: Result<(&'a str, i64), &'a str>,
+    ) -> impl Fn(u64, &str, &[&str]) -> Result<String, String> + 'a {
+        let last_scan = Cell::new(1);
+        move |_, program, args| {
+            if program == "busctl" {
+                assert_eq!(args.last().copied(), Some("LastScan"));
+                return Ok(format!("x {}", last_scan.get()));
+            }
+            assert_eq!(program, "nmcli");
+            match args.last().copied() {
+                Some("status") => Ok(switch.to_owned()),
+                Some("show") => Ok(devices.to_owned()),
+                Some("yes") => scan
+                    .map(|(ssid, stamp)| {
+                        last_scan.set(stamp);
+                        ssid.to_owned()
+                    })
+                    .map_err(str::to_owned),
+                _ => panic!("unexpected nmcli arguments"),
+            }
+        }
+    }
+
+    const WIFI_IDLE: &str = "GENERAL.DEVICE:wlan0\nGENERAL.DBUS-PATH:/org/freedesktop/NetworkManager/Devices/2\nGENERAL.TYPE:wifi\nGENERAL.STATE:30 (disconnected)\nGENERAL.REASON:0 (No reason given)";
+    const WIFI_CONNECTED: &str = "GENERAL.DEVICE:wlan0\nGENERAL.TYPE:wifi\nGENERAL.STATE:100 (connected)\nGENERAL.REASON:0 (No reason given)\nGENERAL.CONNECTION:ck-wifi\nIP4.ADDRESS[1]:192.0.2.3/24";
+
+    #[test]
+    fn switching_off_wifi_or_disconnecting_it_never_opens() {
+        let wifi = wifi();
+        let user_disconnect = WIFI_IDLE.replace("0 (No reason given)", "39 (User requested)");
+        for (radio, device) in [
+            ("enabled:disabled", WIFI_IDLE),
+            ("enabled:enabled", &user_disconnect),
+        ] {
+            let mut network_monitor = VenueMonitor::default();
+            let start = Instant::now();
+            let suspect = State::Normal.advance(start, Some(DELAY), OUTAGE);
+            let run = network(radio, device, Ok(("", 2)));
+            let venue = network_monitor.sample(Some(&wifi), &run);
+            let normal = suspect.advance(start + DELAY, Some(DELAY), Inputs { venue, ..OUTAGE });
+            assert_eq!(normal, State::Normal);
+
+            let run = network("enabled:enabled", WIFI_IDLE, Ok(("", 2)));
+            assert_eq!(network_monitor.sample(Some(&wifi), &run), Venue::Unverified);
+            let run = network("enabled:enabled", WIFI_CONNECTED, Ok(("", 2)));
+            assert_eq!(network_monitor.sample(Some(&wifi), &run), Venue::Addressed);
+            let run = network("enabled:enabled", WIFI_IDLE, Ok(("", 2)));
+            assert_eq!(network_monitor.sample(Some(&wifi), &run), Venue::Missing);
+        }
+    }
+
+    #[test]
+    fn only_a_fresh_scan_proves_a_visible_venue_has_disappeared() {
+        let mut monitor = VenueMonitor::default();
+        let mut wifi = wifi();
+        for (scan, expected) in [
+            (Ok((r"venue\:main", 2)), Venue::Unverified),
+            (Err("scan failed"), Venue::Unverified),
+            (Ok(("replacement", 1)), Venue::Unverified),
+            (Ok(("replacement", 2)), Venue::Missing),
+        ] {
+            let run = network("enabled:enabled", WIFI_IDLE, scan);
+            assert_eq!(monitor.sample(Some(&wifi), &run), expected);
+        }
+        wifi.hidden = true;
+        let run = network("enabled:enabled", WIFI_IDLE, Ok(("", 2)));
+        assert_eq!(monitor.sample(Some(&wifi), &run), Venue::Unverified);
+    }
+
+    #[test]
+    fn only_a_previously_addressed_wired_venue_can_go_missing() {
+        let mut monitor = VenueMonitor::default();
+        let connected = "GENERAL.DEVICE:eth0\nGENERAL.TYPE:ethernet\nGENERAL.STATE:100 (connected)\nGENERAL.REASON:0 (No reason given)\nWIRED-PROPERTIES.CARRIER:on\nIP4.ADDRESS[1]:192.0.2.3/24";
+        let lost = "GENERAL.DEVICE:eth0\nGENERAL.TYPE:ethernet\nGENERAL.STATE:20 (unavailable)\nGENERAL.REASON:40 (Carrier/link changed)\nWIRED-PROPERTIES.CARRIER:off";
+        let run = network("enabled:enabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Unverified);
+        let run = network("enabled:enabled", connected, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Addressed);
+        let run = network("enabled:enabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Missing);
+        let run = network("enabled:disabled", lost, Ok(("", 2)));
+        assert_eq!(monitor.sample(None, &run), Venue::Unverified);
+    }
+
+    #[test]
+    fn every_configured_judge_must_be_confirmed_unreachable() {
+        let hosts = vec![".a.example".to_owned(), "b.example".to_owned()];
+        assert!(all_judges_unreachable(&hosts, |host| matches!(
+            host,
+            "a.example" | "b.example"
+        )));
+        assert!(!all_judges_unreachable(&hosts, |host| host == "a.example"));
+        assert!(!all_judges_unreachable(&[], |_| true));
+        assert!(!all_judges_unreachable(
+            &["https://a.example".to_owned()],
+            |_| true
+        ));
+
+        assert!(probe_confirms_outage("56 503 000"));
+        assert!(probe_confirms_outage("28 200 000"));
+        assert!(!probe_confirms_outage("0 200 403"));
+        assert!(!probe_confirms_outage("0 200 503"));
+        assert!(!probe_confirms_outage("7 000 000"));
+        assert!(!probe_confirms_outage(""));
+    }
+}

@@ -619,6 +619,19 @@ fn a_refusal_and_an_unreachable_hub_are_different_errors() {
 }
 
 #[test]
+fn an_unreadable_heartbeat_body_still_counts_as_a_reply() {
+    let hub = fake_hub_replies(vec![(200, vec![b'x'; 1024 * 1024 + 1])]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let heartbeat = uplink.next_heartbeat(time(), RecorderState::Waiting);
+    assert!(matches!(
+        uplink.send(&uplink.url().expect("url"), &heartbeat),
+        Err(Error::IncompleteReply(_))
+    ));
+}
+
+#[test]
 fn a_trailing_slash_in_the_server_address_is_not_doubled() {
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), "https://hub.example.org/");

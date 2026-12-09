@@ -18,6 +18,7 @@ mod admin_account;
 mod alerts;
 mod bluetooth;
 mod connectivity;
+mod fallback;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -572,6 +573,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     // Rounds in a row in which neither the heartbeat nor any event got through.
     let mut stuck = 0_u32;
     let mut notice = offline::Notice::default();
+    let mut fallback = fallback::Monitor::default();
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let recorder = recorder_state(root, uplink.recording_mode(), running);
@@ -620,6 +622,7 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
                 ExitCode::FAILURE
             };
         }
+        fallback.after_heartbeat(root, uplink.settings(), result.as_ref().err());
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
             0
