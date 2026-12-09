@@ -1,0 +1,21 @@
+[Unit]
+Description=Keeper OS: note an orderly shutdown for the next boot's report
+# The state partition must still be mounted when this stops.
+RequiresMountsFor=/var/lib/ck
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# Runs only on an orderly stop (shutdown, reboot), never after a crash or a pulled stick. The uplink
+# compares this id with the previous boot's and clears the file.
+ExecStop=/bin/sh -c 'cat /proc/sys/kernel/random/boot_id > /var/lib/ck/queue/clean-shutdown && sync -f /var/lib/ck/queue/clean-shutdown'
+ProtectSystem=strict
+# The uplink's queue folder, made here too so this unit never depends on the order of the two.
+StateDirectory=ck/queue
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target
