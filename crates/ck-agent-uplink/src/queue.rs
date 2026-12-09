@@ -23,6 +23,8 @@ use crate::{BootSigner, Error, ReportSignature, Uplink};
 /// More than this many waiting events means the Hub has been out of reach for a very long time.
 /// New events are refused then, so the older ones, which are the evidence, stay whole.
 pub const MAX_PENDING: usize = 10_000;
+/// At most this many gap events answer one resend, so a sparse range cannot fill the queue.
+const MAX_RESEND_GAPS: usize = 16;
 /// Places in the queue that network reports and the contestant's messages may not take. Both can be
 /// made at will, and would otherwise leave no room for a login or a submission late in a long outage.
 const KEPT_FOR_EVIDENCE: usize = 2_000;
@@ -239,9 +241,14 @@ impl Queue {
             oldest_pending_seq =
                 Some(oldest_pending_seq.map_or(event.seq, |seq| seq.min(event.seq)));
         }
-        let disk_free_mb = rustix::fs::statvfs(&self.dir)
-            .map(|stat| stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024))
-            .map_err(|error| queue_error("checking free space", &error.into()))?;
+        // A failing disk call must not hide the queue state or the resend capability from the Hub.
+        let disk_free_mb = match rustix::fs::statvfs(&self.dir) {
+            Ok(stat) => stat.f_bfree.saturating_mul(stat.f_frsize) / (1024 * 1024),
+            Err(error) => {
+                tracing::warn!("checking free space failed: {error}");
+                0
+            }
+        };
         Ok((
             head,
             QueueState {
@@ -259,7 +266,26 @@ impl Queue {
         stick_id: &StickId,
         boot_id: &str,
         range: RangeInclusive<u64>,
+        require_signature: bool,
     ) -> Result<Vec<RangeInclusive<u64>>, Error> {
+        self.requeue_after_scan(stick_id, boot_id, range, require_signature, || {})
+    }
+
+    /// `after_scan` runs between the scan and the moves, so a test can remove a scanned file.
+    fn requeue_after_scan(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        range: RangeInclusive<u64>,
+        require_signature: bool,
+        after_scan: impl FnOnce(),
+    ) -> Result<Vec<RangeInclusive<u64>>, Error> {
+        // Refuse before moving anything: the summary gaps below need room, and the Hub cannot retry this command id.
+        if self.count_pending()? + MAX_RESEND_GAPS > MAX_PENDING {
+            return Err(Error::Queue(
+                "too many events are waiting to take a resend".to_owned(),
+            ));
+        }
         // Only the uplink moves archived files. Producers can keep adding new events during the scan.
         let entries = fs::read_dir(&self.dir).map_err(|e| queue_error("reading the queue", &e))?;
         let mut have = BTreeSet::new();
@@ -274,22 +300,38 @@ impl Queue {
             }
             let bytes =
                 fs::read(&path).map_err(|e| queue_error("reading an event for resend", &e))?;
-            let Ok(event) = serde_json::from_slice::<Event>(&bytes) else {
+            let Ok(StoredEvent { event, signature }) = serde_json::from_slice(&bytes) else {
                 continue;
             };
+            // Once rotated, a pre-upgrade archive has no usable signature for an older boot.
+            if require_signature && is_sent && signature.is_none() {
+                continue;
+            }
             if &event.stick_id == stick_id && event.boot_id == boot_id && range.contains(&event.seq)
             {
                 if is_sent {
-                    archived.push(path);
+                    archived.push((path, event.seq));
                 }
                 have.insert(event.seq);
             }
         }
+        after_scan();
         // Move after the scan so renames cannot change which files the directory iterator sees.
-        for path in archived {
+        for (path, seq) in archived {
             // Replays use the same ordering and upload budget without taking room from new evidence.
-            fs::rename(&path, path.with_extension("replay"))
-                .map_err(|e| queue_error("putting a sent event back in the queue", &e))?;
+            match fs::rename(&path, path.with_extension("replay")) {
+                Ok(()) => {}
+                // The pruning of old copies removed it after the scan: it is missing, not a failure.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    have.remove(&seq);
+                }
+                Err(error) => {
+                    return Err(queue_error(
+                        "putting a sent event back in the queue",
+                        &error,
+                    ));
+                }
+            }
         }
         let mut missing = range.filter(|seq| !have.contains(seq)).peekable();
         let mut gaps = Vec::new();
@@ -302,6 +344,13 @@ impl Queue {
                 last = missing.next().expect("checked above");
             }
             gaps.push(first..=last);
+        }
+        // A sparse range must not need thousands of gap events: the last one covers the rest.
+        if gaps.len() > MAX_RESEND_GAPS {
+            let end = *gaps[gaps.len() - 1].end();
+            gaps.truncate(MAX_RESEND_GAPS);
+            let last = gaps.last_mut().expect("the cap is not zero");
+            *last = *last.start()..=end;
         }
         Ok(gaps)
     }
@@ -562,4 +611,61 @@ pub(crate) fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error>
         let _ = fs::remove_file(&temporary);
         queue_error("writing the queue", &e)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archived_events_without_a_boot_signature_report_a_gap_after_rotation() {
+        let dir = tempfile::tempdir().expect("queue folder");
+        let queue = Queue::open(dir.path()).expect("queue");
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now = "2026-12-09T09:00:00Z".parse().expect("time");
+        queue
+            .push(
+                &stick,
+                "old-boot",
+                EventKind::Login,
+                serde_json::json!({}),
+                now,
+            )
+            .expect("legacy event");
+        queue.archive(1).expect("sent with the legacy token");
+        let missing = queue
+            .requeue(&stick, "old-boot", 1..=1, true)
+            .expect("resend");
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0], 1..=1);
+        assert!(dir.path().join("event-000000000001.sent").exists());
+    }
+
+    #[test]
+    fn an_archive_pruned_after_the_scan_counts_as_missing_not_as_a_failure() {
+        let dir = tempfile::tempdir().expect("dir");
+        let queue = Queue::open(dir.path()).expect("queue");
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-09T09:00:00Z".parse().expect("time");
+        for n in 0..2 {
+            queue
+                .push(
+                    &stick,
+                    "boot-1",
+                    EventKind::Login,
+                    serde_json::json!({ "n": n }),
+                    now,
+                )
+                .expect("push");
+            queue.archive(n + 1).expect("archive");
+        }
+        let gaps = queue
+            .requeue_after_scan(&stick, "boot-1", 1..=2, false, || {
+                fs::remove_file(dir.path().join("event-000000000002.sent")).expect("prune");
+            })
+            .expect("a pruned archive is not a failure");
+        assert_eq!(gaps.len(), 1);
+        assert_eq!((*gaps[0].start(), *gaps[0].end()), (2, 2));
+        assert!(dir.path().join("event-000000000001.replay").exists());
+    }
 }
