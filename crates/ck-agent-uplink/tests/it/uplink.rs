@@ -368,6 +368,139 @@ fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Exercise the HTTP and archive sides of one migration.
+fn rotation_binds_overflow_boots_and_replays_a_retained_legacy_archive() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, MAX_OFFLINE_BOOTS, SECRET_ID_HEADER,
+        SESSION_PATH, SIGNATURE_HEADER, SessionReply, SessionRequest,
+    };
+
+    let nonce = ck_crypto::generate_boot_nonce();
+    let hub = fake_hub_replies(vec![
+        (202, b"{}".to_vec()),
+        (409, b"another conflict".to_vec()),
+        (409, b"event 1 was already received".to_vec()),
+        (
+            200,
+            serde_json::to_vec(&SessionReply {
+                next_secret: ck_crypto::generate_stick_token(),
+                next_secret_id: "new".to_owned(),
+                boot_nonce: nonce.clone(),
+                hub_time: time(),
+            })
+            .expect("session response"),
+        ),
+        (200, Vec::new()),
+        (200, Vec::new()),
+    ]);
+    let dir = TempDir::new().expect("machine");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let (stick, _) = uplink.identity();
+    let original = queue
+        .push(
+            stick,
+            "archived-00",
+            EventKind::Login,
+            json!({"handle":"test"}),
+            time(),
+        )
+        .expect("legacy event");
+    queue.archive(1).expect("legacy ingress receipt");
+    for i in 1..=MAX_OFFLINE_BOOTS {
+        queue
+            .push(
+                stick,
+                &format!("archived-{i:02}"),
+                EventKind::Login,
+                json!({"handle":"test"}),
+                time(),
+            )
+            .expect("legacy event");
+        queue
+            .archive((i + 1) as u64)
+            .expect("legacy ingress receipt");
+    }
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        uplink.maintain_session(Some(&queue), time(), started),
+        Err(Error::SessionBacklog)
+    ));
+    uplink
+        .maintain_session(Some(&queue), time(), started + Duration::from_secs(60))
+        .expect("rotation");
+
+    let reopened = Uplink::load(root).expect("service restart after rotation");
+    let (stick, boot) = reopened.identity();
+    let starting = Token::new(TOKEN);
+    let online = ck_crypto::boot_key(&starting, &nonce, stick, boot).expect("online key");
+    let resend = ck_crypto::sign_command_with_boot_key(
+        &online,
+        Command {
+            id: "resend-legacy".to_owned(),
+            stick_id: stick.clone(),
+            issued_at: time(),
+            expires_at: "2026-11-12T10:01:00Z".parse().expect("expiry"),
+            action: Action::Resend {
+                boot_id: "archived-00".to_owned(),
+                from_seq: 1,
+                to_seq: 1,
+            },
+        },
+    );
+    assert_eq!(
+        reopened.process_commands(&queue, &[resend], time(), &Camera),
+        1
+    );
+    assert!(
+        root.join("var/lib/ck/queue/event-000000000001.replay")
+            .is_file()
+    );
+    assert_eq!(
+        reopened
+            .flush(&queue, &reopened.events_url().expect("events"))
+            .expect("replay and ack"),
+        2
+    );
+    assert!(
+        root.join("var/lib/ck/queue/event-000000000001.sent")
+            .is_file()
+    );
+
+    let requests = hub.requests.lock().expect("requests");
+    for (index, boot_id) in [
+        (0, "archived-00"),
+        (1, "archived-01"),
+        (2, "archived-02"),
+        (4, "archived-00"),
+    ] {
+        let request = &requests[index];
+        assert_eq!(request.path, "/api/v1/events");
+        let event: ck_protocol::Event = serde_json::from_slice(&request.body).expect("event");
+        assert_eq!(event.boot_id, boot_id);
+        let expected_key = ck_crypto::offline_boot_key(&starting, stick, boot_id);
+        assert_eq!(request.header(KEY_HEADER), Some(KEY_OFFLINE));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        assert!(ck_crypto::verify_tagged(
+            b"",
+            expected_key.expose(),
+            &request.body,
+            request.header(SIGNATURE_HEADER).expect("signature"),
+        ));
+    }
+    assert_eq!(requests[0].body, original.canonical_bytes());
+    assert_eq!(requests[4].body, requests[0].body);
+    assert_eq!(requests[3].path, SESSION_PATH);
+    let rotation: SessionRequest =
+        serde_json::from_slice(&requests[3].body).expect("session request");
+    assert_eq!(rotation.offline_boots.len(), MAX_OFFLINE_BOOTS);
+    assert!(rotation.offline_boots.contains(&original.boot_id));
+    assert!(!rotation.offline_boots.iter().any(|id| id == "archived-02"));
+}
+
+#[test]
 fn refused_or_invalid_sessions_keep_using_the_same_offline_credential() {
     use ck_protocol::{ENROL_SECRET_ID, SessionReply, SessionRequest};
     let bad_reply = SessionReply {

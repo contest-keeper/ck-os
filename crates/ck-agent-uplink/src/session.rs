@@ -15,6 +15,7 @@ use ureq::http::request::Builder;
 use crate::{Error, Queue, Uplink, boot};
 
 const RETRY: Duration = Duration::from_secs(60);
+const MAX_BOOT_PROBES: usize = 2;
 const RUNTIME_DIR: &str = "run/ck-session";
 
 /// Keys shared with the upload service and kept across uplink restarts by /run.
@@ -157,19 +158,10 @@ impl Uplink {
         }
         // A queue producer could otherwise create a historical gap during the snapshot.
         let _queue_lock = queue.map(Queue::lock).transpose()?;
-        let offline_boots = queue
-            .map(|queue| queue.offline_boots(self))
-            .transpose()?
-            .unwrap_or_default();
-        let reply = if offline_boots.len() <= MAX_OFFLINE_BOOTS {
-            self.request_session(&url, now, offline_boots)
-        } else {
-            // Bind the oldest queued boots by delivering them before rotating their credential.
-            Err(Error::SessionBacklog)
-        };
+        let reply = self.rotate_with_history(queue, &url, now);
         match reply {
             Ok(reply) => {
-                let result = self.install_session(queue, reply);
+                let result = self.install_session(reply);
                 if result.is_err() {
                     self.use_offline_key()?;
                 }
@@ -236,6 +228,67 @@ impl Uplink {
         }
     }
 
+    fn rotate_with_history(
+        &mut self,
+        queue: Option<&Queue>,
+        url: &str,
+        now: Timestamp,
+    ) -> Result<SessionReply, Error> {
+        let mut boots = queue
+            .map(|queue| queue.offline_boots(self))
+            .transpose()?
+            .unwrap_or_default();
+        for _ in 0..MAX_BOOT_PROBES {
+            if boots.len() <= MAX_OFFLINE_BOOTS {
+                break;
+            }
+            let index = self.boot_probe_cursor % boots.len();
+            self.boot_probe_cursor = self.boot_probe_cursor.wrapping_add(1);
+            let Some((id, (_, path))) = boots.iter().nth(index) else {
+                break;
+            };
+            if self.confirm_boot_binding(path) {
+                let id = id.clone();
+                self.bound_boots.insert(id.clone());
+                boots.remove(&id);
+            }
+        }
+        // An ingress receipt alone cannot guarantee that an old boot will survive rotation.
+        if boots.len() > MAX_OFFLINE_BOOTS {
+            return Err(Error::SessionBacklog);
+        }
+        if let Some(queue) = queue {
+            queue.sign_before_rotation(self)?;
+        }
+        self.request_session(url, now, boots.into_keys().collect())
+    }
+
+    fn confirm_boot_binding(&self, path: &Path) -> bool {
+        let Some(event) = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ck_protocol::Event>(&bytes).ok())
+        else {
+            return false;
+        };
+        let Some(url) = self.events_url() else {
+            return false;
+        };
+        let body = event.canonical_bytes();
+        let auth = self.offline_signer(&event.boot_id).sign(&body);
+        let Ok((status, answer)) = self.post_response(&url, &body, auth.headers(Builder::new()))
+        else {
+            return false;
+        };
+        match status {
+            ureq::http::StatusCode::OK => serde_json::from_slice::<serde_json::Value>(&answer)
+                .is_ok_and(|reply| reply["accepted"].as_u64() == Some(event.seq)),
+            ureq::http::StatusCode::CONFLICT => {
+                answer == format!("event {} was already received", event.seq).as_bytes()
+            }
+            _ => false,
+        }
+    }
+
     fn request_session(
         &self,
         url: &str,
@@ -274,7 +327,7 @@ impl Uplink {
         Ok(reply)
     }
 
-    fn install_session(&mut self, queue: Option<&Queue>, reply: SessionReply) -> Result<(), Error> {
+    fn install_session(&mut self, reply: SessionReply) -> Result<(), Error> {
         let key = ck_crypto::boot_key(
             &self.config.token,
             &reply.boot_nonce,
@@ -289,9 +342,6 @@ impl Uplink {
             boot_id: self.boot_id.clone(),
             key: *key.expose(),
         };
-        if let Some(queue) = queue {
-            queue.sign_before_rotation(self)?;
-        }
         // If stopped on either side of the credential rename, load can select the right signer.
         signer
             .save(&self.root, &self.config.stick_id)

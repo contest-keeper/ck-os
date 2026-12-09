@@ -5,7 +5,7 @@
 //! power cut never leaves half an event. The chain state (the sequence number and the hash of the
 //! last event) is kept next to them, so a restarted agent carries on the same chain.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::ops::RangeInclusive;
@@ -422,26 +422,59 @@ impl Queue {
         }))
     }
 
-    pub(crate) fn offline_boots(&self, uplink: &Uplink) -> Result<Vec<String>, Error> {
+    fn retained(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(PathBuf, StoredEvent), Error>>, Error> {
+        let entries =
+            fs::read_dir(&self.dir).map_err(|e| queue_error("reading event history", &e))?;
+        Ok(entries.filter_map(|entry| {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => return Some(Err(queue_error("reading event history", &error))),
+            };
+            let archived = path.extension().is_some_and(|ext| ext == "sent");
+            if pending_counter(&path).is_none() && !(archived && event_counter(&path).is_some()) {
+                return None;
+            }
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => return Some(Err(queue_error("reading a retained event", &error))),
+            };
+            Some(Ok((path, serde_json::from_slice(&bytes).ok()?)))
+        }))
+    }
+
+    pub(crate) fn offline_boots(
+        &self,
+        uplink: &Uplink,
+    ) -> Result<BTreeMap<String, (u64, PathBuf)>, Error> {
         let (stick, current_boot) = uplink.identity();
-        let unique: BTreeSet<_> = self
-            .waiting()?
-            .filter(|(_, event, signature)| {
-                &event.stick_id == stick
-                    && event.boot_id != current_boot
-                    && ck_protocol::is_valid_boot_id(&event.boot_id)
-                    && signature
-                        .as_ref()
-                        .is_none_or(|sig| sig.secret_id == uplink.session_secret_id)
-            })
-            .map(|(_, event, _)| event.boot_id)
-            .collect();
-        Ok(unique.into_iter().collect())
+        let mut boots = BTreeMap::<String, (u64, PathBuf)>::new();
+        for retained in self.retained()? {
+            let (path, StoredEvent { event, signature }) = retained?;
+            if &event.stick_id != stick
+                || event.boot_id == current_boot
+                || uplink.bound_boots.contains(&event.boot_id)
+                || !ck_protocol::is_valid_boot_id(&event.boot_id)
+                || signature.is_some_and(|sig| sig.secret_id != uplink.session_secret_id)
+            {
+                continue;
+            }
+            // Probe the oldest available event, without changing its sequence or payload.
+            if boots
+                .get(&event.boot_id)
+                .is_none_or(|(seq, _)| event.seq < *seq)
+            {
+                boots.insert(event.boot_id, (event.seq, path));
+            }
+        }
+        Ok(boots)
     }
 
     pub(crate) fn sign_before_rotation(&self, uplink: &Uplink) -> Result<(), Error> {
         let (stick, _) = uplink.identity();
-        for (counter, event, signature) in self.waiting()? {
+        for retained in self.retained()? {
+            let (path, StoredEvent { event, signature }) = retained?;
             if signature.is_none()
                 && &event.stick_id == stick
                 && ck_protocol::is_valid_boot_id(&event.boot_id)
@@ -449,10 +482,10 @@ impl Queue {
                 let signature = uplink
                     .offline_signer(&event.boot_id)
                     .sign(&event.canonical_bytes());
-                self.keep_signature(counter, &event, &signature)?;
+                Self::write_event(&path, &event, Some(&signature))?;
             }
         }
-        // Every queued signature must survive a reboot once its starting secret is replaced.
+        // Every retained signature must survive a reboot once its starting secret is replaced.
         #[cfg(unix)]
         File::open(&self.dir)
             .and_then(|dir| dir.sync_all())

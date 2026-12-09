@@ -22,7 +22,7 @@ pub use messages::{
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
 pub use recordings::RecordingError;
 
-use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, hash_map::RandomState};
 use std::fs;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
@@ -136,6 +136,8 @@ pub struct Uplink {
     session: Option<BootSigner>,
     session_secret_id: String,
     session_retry: Option<Instant>,
+    bound_boots: BTreeSet<String>,
+    boot_probe_cursor: usize,
 }
 
 impl Uplink {
@@ -182,6 +184,8 @@ impl Uplink {
             session,
             session_secret_id,
             session_retry: None,
+            bound_boots: BTreeSet::new(),
+            boot_probe_cursor: 0,
         })
     }
 
@@ -491,6 +495,20 @@ impl Uplink {
     }
 
     fn post_signed(&self, url: &str, body: &[u8], builder: Builder) -> Result<Vec<u8>, Error> {
+        let (status, body) = self.post_response(url, body, builder)?;
+        if status.is_success() {
+            Ok(body)
+        } else {
+            Err(Error::Rejected(status.as_u16()))
+        }
+    }
+
+    fn post_response(
+        &self,
+        url: &str,
+        body: &[u8],
+        builder: Builder,
+    ) -> Result<(ureq::http::StatusCode, Vec<u8>), Error> {
         // Every send passes here, so a caller that skipped `address` still cannot use plain http.
         if !enrolment::permits_secret(url) {
             return Err(Error::InsecureAddress);
@@ -503,6 +521,7 @@ impl Uplink {
             .proxy(None)
             // An answer from somewhere else (a venue's login page) is not the Hub's answer.
             .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_global(Some(SEND_TIMEOUT))
             .build()
             .into();
@@ -513,17 +532,17 @@ impl Uplink {
             .header("content-type", "application/json")
             .body(body)
             .map_err(|_| Error::InsecureAddress)?;
-        match agent.run(request) {
-            Ok(mut response) if response.status().is_success() => response
-                .body_mut()
-                .with_config()
-                .limit(MAX_ANSWER_BYTES)
-                .read_to_vec()
-                .map_err(|e| Error::IncompleteReply(e.to_string())),
-            Ok(response) => Err(Error::Rejected(response.status().as_u16())),
-            Err(ureq::Error::StatusCode(status)) => Err(Error::Rejected(status)),
-            Err(other) => Err(Error::Unreachable(other.to_string())),
-        }
+        let mut response = agent
+            .run(request)
+            .map_err(|other| Error::Unreachable(other.to_string()))?;
+        let status = response.status();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER_BYTES)
+            .read_to_vec()
+            .map_err(|e| Error::IncompleteReply(e.to_string()))?;
+        Ok((status, body))
     }
 }
 
