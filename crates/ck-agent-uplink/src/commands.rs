@@ -316,6 +316,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::ResetAllowedSites => "reset_allowed_sites",
         Action::SetIdentityRequired { .. } => "set_identity_required",
         Action::Resend { .. } => "resend",
+        Action::SelfTest => "self_test",
         _ => "unknown",
     }
 }

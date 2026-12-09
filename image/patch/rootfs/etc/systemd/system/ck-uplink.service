@@ -22,8 +22,8 @@ StateDirectory=ck/queue ck/enrolment ck/messages ck/sites
 StateDirectoryMode=0700
 # The allowed-sites commands rewrite the proxy's list here. An image without Squid has no such folder.
 ReadWritePaths=-/etc/squid
-# The socket of the contestant's messages window.
-RuntimeDirectory=ck-messages
+# The messages socket and the temporary folders for the self-test compilers.
+RuntimeDirectory=ck-messages ck-selftest
 # Hardening: what the agent does needs none of these, so a bug in it cannot use them.
 CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_RAWIO CAP_SYS_PTRACE CAP_SYS_TIME CAP_NET_RAW CAP_BPF CAP_PERFMON CAP_SYS_TTY_CONFIG CAP_WAKE_ALARM CAP_LINUX_IMMUTABLE CAP_MKNOD CAP_SYS_CHROOT
 LockPersonality=yes

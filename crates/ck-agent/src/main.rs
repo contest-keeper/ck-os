@@ -548,14 +548,20 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     };
     tracing::info!(%url, "reporting to the Hub");
     let queue = match Queue::open(root.join(QUEUE_FOLDER)) {
-        Ok(queue) => Some(queue),
+        Ok(queue) => Some(std::sync::Arc::new(queue)),
         Err(error) => {
             tracing::warn!("events cannot be queued, only heartbeats are sent: {error}");
             None
         }
     };
 
-    report_boot(root, queue.as_ref(), &uplink);
+    report_boot(root, queue.as_deref(), &uplink);
+    let self_tests = queue.as_ref().and_then(|queue| {
+        self_test::Scheduler::new(root, queue, uplink.identity(), uplink.contest_window())
+    });
+    let executor = hub_commands::SystemExecutor {
+        self_tests: self_tests.as_ref(),
+    };
     let mut connectivity =
         connectivity::Collector::new(root, watch_in_background(root, &uplink, once));
     if !enrolled(&uplink, once) {
@@ -569,9 +575,17 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     loop {
         let running = self_test::systemctl_state("ck-recorder").active == "active";
         let recorder = recorder_state(root, uplink.recording_mode(), running);
-        let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_ref());
+        let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_deref());
         heartbeat.connectivity = Some(connectivity.collect());
+        if self_tests.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::SELF_TEST.to_owned());
+        }
         let result = uplink.send_heartbeat(&url, &heartbeat);
+        if let Some(tests) = &self_tests {
+            tests.after_heartbeat(result.as_ref().ok(), heartbeat.protection, now());
+        }
         // Say it once when reporting starts to fail and once when it works again, not every 15 s.
         match &result {
             Ok(_) if failing => {
@@ -592,27 +606,13 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         if let (Ok(reply), Some(queue)) = (&result, &queue)
             && !reply.commands.is_empty()
         {
-            let ran = uplink.process_commands(
-                queue,
-                &reply.commands,
-                now(),
-                &hub_commands::SystemExecutor,
-            );
+            let ran = uplink.process_commands(queue, &reply.commands, now(), &executor);
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }
-        let mut delivered = false;
-        if let (Some(queue), Some(events_url)) = (&queue, uplink.events_url()) {
-            match uplink.flush(queue, &events_url) {
-                Ok(0) => {}
-                Ok(sent) => {
-                    delivered = true;
-                    tracing::info!(sent, "events delivered to the Hub");
-                }
-                Err(error) => {
-                    tracing::warn!("events are waiting, the Hub did not take them: {error}");
-                }
-            }
+        if once && let Some(tests) = &self_tests {
+            tests.finish_once();
         }
+        let delivered = flush_events(&uplink, queue.as_deref());
         if once {
             return if result.is_ok() {
                 ExitCode::SUCCESS
@@ -636,6 +636,23 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             );
         }
         std::thread::sleep(uplink.wait_after(stuck));
+    }
+}
+
+fn flush_events(uplink: &Uplink, queue: Option<&Queue>) -> bool {
+    let (Some(queue), Some(url)) = (queue, uplink.events_url()) else {
+        return false;
+    };
+    match uplink.flush(queue, &url) {
+        Ok(0) => false,
+        Ok(sent) => {
+            tracing::info!(sent, "events delivered to the Hub");
+            true
+        }
+        Err(error) => {
+            tracing::warn!("events are waiting, the Hub did not take them: {error}");
+            false
+        }
     }
 }
 

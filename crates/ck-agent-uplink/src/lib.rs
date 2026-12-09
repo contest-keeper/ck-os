@@ -182,6 +182,11 @@ impl Uplink {
     }
 
     #[must_use]
+    pub fn contest_window(&self) -> Option<ck_protocol::ContestWindow> {
+        self.config.settings.contest_window
+    }
+
+    #[must_use]
     pub fn recording_mode(&self) -> RecordingMode {
         self.config.settings.recording.mode
     }

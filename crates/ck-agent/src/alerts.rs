@@ -142,7 +142,7 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
                         }
                         let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
                         if let Err(error) =
-                            uplink.network_alert(queue, &SystemExecutor, kind, &what, at)
+                            uplink.network_alert(queue, &SystemExecutor::default(), kind, &what, at)
                         {
                             tracing::warn!("an alert could not be reported: {error}");
                         }
