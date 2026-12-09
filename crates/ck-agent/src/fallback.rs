@@ -178,9 +178,7 @@ fn probe_confirms_outage(output: &str) -> bool {
     // Tunnel denial, local proxy failure and judge HTTP answers are insufficient evidence.
     matches!(
         fields.as_slice(),
-        ["56", "502" | "503" | "504", "000"]
-            | ["28", "200", "000"]
-            | ["0", "200", "502" | "503" | "504"]
+        ["56", "502" | "503" | "504", "000"] | ["28", "200", "000"]
     )
 }
 
@@ -576,6 +574,7 @@ mod tests {
         assert!(probe_confirms_outage("56 503 000"));
         assert!(probe_confirms_outage("28 200 000"));
         assert!(!probe_confirms_outage("0 200 403"));
+        assert!(!probe_confirms_outage("0 200 503"));
         assert!(!probe_confirms_outage("7 000 000"));
         assert!(!probe_confirms_outage(""));
     }
