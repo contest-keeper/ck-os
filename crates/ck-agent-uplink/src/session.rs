@@ -12,7 +12,7 @@ use ck_protocol::{
 use serde::{Deserialize, Serialize};
 use ureq::http::request::Builder;
 
-use crate::{Error, Queue, Uplink, boot};
+use crate::{Error, Queue, Uplink, accepted_body, boot, duplicate_event};
 
 const RETRY: Duration = Duration::from_secs(60);
 const MAX_BOOT_PROBES: usize = 2;
@@ -282,10 +282,7 @@ impl Uplink {
         match status {
             ureq::http::StatusCode::OK => serde_json::from_slice::<serde_json::Value>(&answer)
                 .is_ok_and(|reply| reply["accepted"].as_u64() == Some(event.seq)),
-            ureq::http::StatusCode::CONFLICT => {
-                answer == format!("event {} was already received", event.seq).as_bytes()
-            }
-            _ => false,
+            _ => duplicate_event(status, &answer, event.seq),
         }
     }
 
@@ -310,11 +307,11 @@ impl Uplink {
             self.config.token.expose().as_bytes(),
             &body,
         );
-        let answer = self.post_signed(
+        let answer = accepted_body(self.post_response(
             url,
             &body,
             Builder::new().header(SIGNATURE_HEADER, signature),
-        )?;
+        )?)?;
         let reply =
             serde_json::from_slice::<SessionReply>(&answer).map_err(|_| Error::SessionReply)?;
         // A bad or replayed reply must never replace a usable boot credential.

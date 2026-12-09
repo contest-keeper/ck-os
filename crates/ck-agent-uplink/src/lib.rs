@@ -38,11 +38,11 @@ use ck_protocol::{
     Timestamp,
 };
 use session::{BootSigner, ReportSignature};
-use ureq::http::request::Builder;
+use ureq::http::{StatusCode, request::Builder};
 
 /// The root-only copy of the settings that `ck-agent apply-config` writes at boot.
 const CONFIG_COPY: &str = "etc/ck/config.json";
-/// Where events go. The Hub answers 409 for one it already has, which counts as sent.
+/// Where events go. A duplicate receipt for the sent sequence counts as delivery.
 pub const EVENTS_PATH: &str = "/api/v1/events";
 /// The status page of the proxy in front of the Hub, as data.
 const STATUS_PATH: &str = "/status.json";
@@ -331,7 +331,7 @@ impl Uplink {
     ) -> Result<HeartbeatReply, Error> {
         let body = serde_json::to_vec(heartbeat).expect("a heartbeat always serializes");
         let auth = self.session.as_ref().map(|session| session.sign(&body));
-        let answer = self.post(url, &body, auth.as_ref())?;
+        let answer = accepted_body(self.post(url, &body, auth.as_ref())?)?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(HeartbeatReply::default());
         }
@@ -409,8 +409,8 @@ impl Uplink {
     /// stops at the first one that does not get through so the order is kept. Returns how many
     /// were sent.
     ///
-    /// A 409 means the Hub already has that event (its answer was lost earlier), so it counts as
-    /// sent. A 400, 413 or 422 means it never will: the event is set aside as `.refused`. An error is returned only when nothing was sent; events not sent stay in the queue.
+    /// A matching duplicate receipt counts as delivery. A 400, 413 or 422 sets an event aside.
+    /// An error is returned only when nothing was sent. Undelivered events stay in the queue.
     ///
     /// One call sends at most the interval's share of `EVENTS_PER_MINUTE`, and never more than `MAX_PER_FLUSH`, so a long backlog does not hold up the
     /// heartbeats and commands that share the loop; the next round sends the rest.
@@ -446,8 +446,17 @@ impl Uplink {
             if newly_signed && let Some(signature) = &auth {
                 queue.keep_signature(counter, &event, signature)?;
             }
-            match self.post(url, &body, auth.as_ref()) {
-                Ok(_) | Err(Error::Rejected(409)) => {
+            let result = self
+                .post(url, &body, auth.as_ref())
+                .and_then(|(status, answer)| {
+                    if duplicate_event(status, &answer, event.seq) {
+                        Ok(())
+                    } else {
+                        accepted_body((status, answer)).map(drop)
+                    }
+                });
+            match result {
+                Ok(()) => {
                     queue.archive(counter)?;
                     sent += 1;
                 }
@@ -472,13 +481,13 @@ impl Uplink {
         url: &str,
         body: &[u8],
         auth: Option<&ReportSignature>,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
         // A stored next credential can only sign a session request, never a boot report.
         if auth.is_none() && self.session_secret_id != ENROL_SECRET_ID {
             return Err(Error::SessionPending);
         }
         let builder = self.report_headers(Builder::new(), body, auth);
-        self.post_signed(url, body, builder)
+        self.post_response(url, body, builder)
     }
 
     fn report_headers(
@@ -494,21 +503,12 @@ impl Uplink {
         }
     }
 
-    fn post_signed(&self, url: &str, body: &[u8], builder: Builder) -> Result<Vec<u8>, Error> {
-        let (status, body) = self.post_response(url, body, builder)?;
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(Error::Rejected(status.as_u16()))
-        }
-    }
-
     fn post_response(
         &self,
         url: &str,
         body: &[u8],
         builder: Builder,
-    ) -> Result<(ureq::http::StatusCode, Vec<u8>), Error> {
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
         // Every send passes here, so a caller that skipped `address` still cannot use plain http.
         if !enrolment::permits_secret(url) {
             return Err(Error::InsecureAddress);
@@ -544,6 +544,18 @@ impl Uplink {
             .map_err(|e| Error::IncompleteReply(e.to_string()))?;
         Ok((status, body))
     }
+}
+
+fn accepted_body((status, body): (StatusCode, Vec<u8>)) -> Result<Vec<u8>, Error> {
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(Error::Rejected(status.as_u16()))
+    }
+}
+
+fn duplicate_event(status: StatusCode, body: &[u8], seq: u64) -> bool {
+    status == StatusCode::CONFLICT && body == format!("event {seq} was already received").as_bytes()
 }
 
 /// The commands of a heartbeat answer. A command this agent cannot read (an action it does not know,

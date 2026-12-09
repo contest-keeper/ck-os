@@ -1702,15 +1702,26 @@ fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
 }
 
 #[test]
-fn an_event_the_hub_already_has_counts_as_sent_and_an_unreachable_hub_loses_nothing() {
-    let hub = fake_hub(vec![409]);
+fn only_the_matching_duplicate_conflict_archives_an_event() {
+    let hub = fake_hub_replies(vec![
+        (409, b"rotated".to_vec()),
+        (409, b"event 2 was already received".to_vec()),
+        (409, b"event 1 was already received".to_vec()),
+    ]);
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), &hub.base);
     let uplink = Uplink::load(dir.path()).expect("load");
     let queue = Queue::open(dir.path().join("queue")).expect("open");
     push(&queue, &uplink, "ana");
     let url = uplink.events_url().expect("url");
-    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 1);
+    for _ in 0..2 {
+        assert!(matches!(
+            uplink.flush(&queue, &url),
+            Err(Error::Rejected(409))
+        ));
+        assert_eq!(queue.pending().expect("pending").len(), 1);
+    }
+    assert_eq!(uplink.flush(&queue, &url).expect("genuine duplicate"), 1);
     assert_eq!(queue.pending().expect("pending").len(), 0);
 
     push(&queue, &uplink, "bob");
