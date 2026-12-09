@@ -299,6 +299,11 @@ run_checks() {
     'f=$(mktemp --suffix=.cpp); chmod 0644 "$f"; printf "int main(){__builtin_puts(\"hello-ck\");}\n" >"$f"; echo CK66_run_$(runuser -u contestant -- ck-run-file "$f" 2>&1 | grep -c hello-ck)_gdb_$(command -v gdb | wc -l)_task_$(grep -c ck-run-file /home/contestant/.config/VSCodium/User/tasks.json)'
     'd=$(runuser -u contestant -- mktemp -d); echo "int main(){int n=0; __builtin_scanf(\"%d\",&n);" >$d/s.cpp; echo "int sum=2*n+1;" >>$d/s.cpp; echo "return sum!=41;}" >>$d/s.cpp; echo 20 >$d/in; runuser -u contestant -- g++ -g -O0 -o $d/s $d/s.cpp; echo CK67_debug_$(runuser -u contestant -- gdb -batch -nx -ex "break s.cpp:3" -ex "run <$d/in" -ex "print sum" $d/s 2>&1 | grep -c "= 41")_ext_$(grep -c "readFileSync(ttyFileOutput).includes" /usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js)_codeblocks_$(grep -c /usr/bin/gdb /home/contestant/.config/codeblocks/default.conf)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
+    'printf "%s\n" "Example contest privacy notice" "Ask the organisers about access and retention." >/etc/ck/privacy-notice.txt; systemctl start ck-screen@lock.service; locked=$?'
+    'visible=0; for i in $(seq 30); do s=$(loginctl show-seat seat0 -p ActiveSession --value); d=$(loginctl show-session "$s" -p Display --value); if LC_ALL=C.UTF-8 XAUTHORITY="/run/lightdm/root/$d" DISPLAY="$d" xwininfo -root -tree 2>/dev/null | grep -q "Privacy notice"; then visible=1; break; fi; sleep 1; done'
+    # The window is listed by X11 before GTK paints its content.
+    'sleep 1; notice=$(pgrep -u lightdm -fc "filename=/etc/ck/privacy-notice.txt"); XAUTHORITY="/run/lightdm/root/$d" ffmpeg -y -hide_banner -loglevel error -nostdin -f x11grab -i "$d" -frames:v 1 /tmp/ck-greeter.jpg; snap=$(od -An -tx1 -N2 /tmp/ck-greeter.jpg | tr -d " "); systemctl start ck-screen@unlock.service; echo CK114_greeter_${locked}_notice_${notice}_visible_${visible}_shot_${snap}_unlock_$?'
+    'echo CKSHOT$((2+3))_BEGIN; base64 -w 76 /tmp/ck-greeter.jpg; echo CKSHOT$((2+3))_END'
     'echo CK_$((1+1))_DONE'
   )
   # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
@@ -424,7 +429,7 @@ run_checks() {
   if [[ $icewm -eq 1 ]]; then
     expect 'CK28_shortcuts_terminal_0_privcfg_1' 'IceWM reads only the system configuration, which has no terminal or address shortcut'
     expect 'CK29_lock_5_vt_1' 'the IceWM run box, address bar, settings and program menus and the text consoles are off'
-    expect 'CK31_menu_8_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu lists the eight Keeper entries and the desktop shows five icons'
+    expect 'CK31_menu_9_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu includes How to and the desktop shows five icons'
     expect 'CK96_notice_1_badge_1_network_1' 'the privacy notice is on screen, the recording notice runs and the network menu is in the tray'
     expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
     expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
@@ -436,7 +441,7 @@ run_checks() {
   else
     expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
     expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
-    expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
+    expect 'CK31_menu_4_panel_1' 'the application menu lists the contest programs and How to, and the panel is running'
     expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   fi
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
@@ -475,6 +480,15 @@ run_checks() {
   expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
   expect "CK18_java_store_${java_store}" 'the Java certificate store holds the stick'"'"'s CA where there is Java'
   expect 'CK12_sudo_1' 'sudo does not work for the contestant'
+  expect 'CK114_greeter_0_notice_1_visible_1_shot_ffd8_unlock_0' 'the greeter displays the configured privacy notice and the original session resumes'
+  if [[ -n ${CK_SCREENSHOT:-} ]]; then
+    local greeter_shot="${CK_SCREENSHOT%.jpg}-greeter.jpg"
+    if ! sed -n '/CKSHOT5_BEGIN/,/CKSHOT5_END/p' "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$greeter_shot" ||
+      [[ ! -s $greeter_shot ]]; then
+      echo "FAIL greeter screenshot could not be taken from the serial log" >&2
+      failed=1
+    fi
+  fi
   return "$failed"
 }
 

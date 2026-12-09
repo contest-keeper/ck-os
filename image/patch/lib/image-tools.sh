@@ -130,6 +130,9 @@ COMMANDS
 payload_file_mode() {
   local image_path=$1
   case "$image_path" in
+    /usr/local/bin/ck-privacy | /usr/local/bin/ck-greeter)
+      printf '0100755\n'
+      ;;
     /grub/grub.cfg | /grub/custom.cfg | /boot/grub/grub.cfg | /boot/grub/custom.cfg)
       printf '0100600\n'
       ;;

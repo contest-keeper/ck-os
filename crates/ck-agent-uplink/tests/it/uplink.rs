@@ -380,6 +380,43 @@ fn a_recording_whose_name_was_uploaded_before_is_kept_under_a_new_name() {
 }
 
 #[test]
+fn organisation_retention_overrides_the_legacy_age_without_pruning_uploads_in_waiting() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, "http://127.0.0.1:1");
+    recording_settings(root, "keep", None, Some(90));
+    let config = root.join("etc/ck/config.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).expect("config")).expect("config JSON");
+    value["retention_days"] = json!(30);
+    fs::write(config, value.to_string()).expect("organisation retention");
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    let expired = root.join(RECORDINGS).join("expired.mkv");
+    let waiting = pending.join("waiting.mkv");
+    let active = root.join(RECORDINGS).join("active.mkv.tmp");
+    for path in [&expired, &waiting, &active] {
+        let file = File::create(path).expect("file");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_hours(31 * 24)),
+        )
+        .expect("mtime");
+    }
+    let recent = root.join(RECORDINGS).join("recent.mkv");
+    fs::write(&recent, b"recent").expect("recent");
+
+    assert_eq!(
+        Uplink::load(root)
+            .expect("settings")
+            .upload_recordings()
+            .expect("prune"),
+        0
+    );
+    assert!(!expired.exists());
+    assert!(waiting.exists() && active.exists() && recent.exists());
+}
+
+#[test]
 fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
     let dir = TempDir::new().expect("temp dir");
     let root = dir.path();

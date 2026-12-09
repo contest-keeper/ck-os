@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The greeter, first desktop login and How to use the same plain-text notice.
+set -euo pipefail
+
+root=${CK_ROOT:-}
+notice=$root/etc/ck/privacy-notice.txt
+title="Privacy notice / Notă de informare"
+
+default_notice() {
+  local conf=$root/etc/ck/recording.conf
+  local MODE=low UPLOAD_STICK="" # The recorder's own defaults when the file is missing.
+  # shellcheck source=/dev/null
+  [[ -r "$conf" ]] && . "$conf"
+
+  local recording="This computer does not record the screen continuously."
+  local inregistrare="Acest calculator nu înregistrează continuu ecranul."
+  if [[ $MODE != off ]]; then
+    local what="video of the screen" ce="ecranul, ca video,"
+    [[ $MODE == snapshots ]] && what="snapshots of the screen" ce="imagini ale ecranului,"
+    local where="The recordings stay on this stick." unde="Înregistrările rămân pe acest stick."
+    [[ -n $UPLOAD_STICK ]] && where="The recordings are uploaded to the Hub." unde="Înregistrările se încarcă în Hub."
+    recording="This computer records $what during the contest. $where"
+    inregistrare="Acest calculator înregistrează $ce în timpul concursului. $unde"
+  fi
+
+  # Draft wording: not reviewed by a lawyer. The full texts are the contestant notice on the project website.
+  cat <<EOF
+PRIVACY NOTICE (draft, not reviewed by a lawyer)
+
+$recording
+The organisers can also take a picture of your screen at any time, lock it or shut the computer down.
+Secure (https) connections to the allowed websites are opened on this computer. When the organisers set up a server, it receives your user name on contest sites, your submissions (not your source code), the pages you load, your team name, your name if asked, your messages and the state of this computer.
+Anything visible on the screen can be recorded. Do not open private accounts here.
+The organisers are responsible for your data. Ask them why they collect it, how long they keep it, and how to see, correct or delete it. You can also complain to the data protection authority (in Romania: ANSPDCP, www.dataprotection.ro).
+
+NOTĂ DE INFORMARE (proiect, nerevizuit de un jurist)
+
+$inregistrare
+Organizatorii pot face oricând o captură a ecranului, îl pot bloca sau pot opri calculatorul.
+Conexiunile securizate (https) către site-urile permise sunt deschise pe acest calculator. Dacă organizatorii au configurat un server, acesta primește numele tău de utilizator pe site-urile de concurs, soluțiile trimise (nu codul sursă), paginile încărcate, numele echipei, numele tău dacă ți se cere, mesajele tale și starea calculatorului.
+Tot ce se vede pe ecran poate fi înregistrat. Nu deschide aici conturi personale.
+Organizatorii răspund de datele tale. Întreabă-i de ce le colectează, cât le păstrează și cum le poți vedea, corecta sau șterge. Poți face plângere și la autoritatea pentru protecția datelor (ANSPDCP, www.dataprotection.ro).
+EOF
+}
+
+if [[ ${1:-} != --how-to && -s $notice ]]; then
+  exec zenity --text-info --title="$title" --filename="$notice" --width=640 --height=420 --ok-label=Continue
+fi
+
+shown=$(mktemp)
+trap 'rm -f "$shown"' EXIT
+if [[ ${1:-} == --how-to ]]; then
+  title="How to / Cum se folosește"
+  cat >"$shown" <<'EOF'
+Use the menu or desktop icons to open VSCodium, Code::Blocks and Firefox.
+Log in and submit on the contest site your organiser gave you.
+Open Messages to contact the organisers. Resetting the stick deletes your files.
+
+Deschide VSCodium, Code::Blocks și Firefox din meniu sau de pe desktop.
+Autentifică-te pe site-ul concursului și trimite soluțiile acolo.
+Folosește Messages pentru a scrie organizatorilor. Resetarea stick-ului șterge fișierele tale.
+
+Privacy notice / Notă de informare
+
+EOF
+fi
+
+if [[ -s $notice ]]; then
+  cat "$notice" >>"$shown"
+else
+  default_notice >>"$shown"
+fi
+
+zenity --text-info --title="$title" --filename="$shown" --width=640 --height=420 --ok-label=Continue &
+dialog=$!
+trap 'kill "$dialog" 2>/dev/null || true; exit 0' TERM
+wait "$dialog"

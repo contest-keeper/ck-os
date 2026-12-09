@@ -14,6 +14,7 @@ use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
 const CONFIG_HASH: &str = "/etc/ck/config.sha256";
+const PRIVACY_NOTICE: &str = "/etc/ck/privacy-notice.txt";
 const RECORDING_CONF: &str = "/etc/ck/recording.conf";
 const TEAM: &str = "/etc/ck/team";
 const SITE: &str = "/etc/ck/site";
@@ -115,6 +116,16 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         write(root, ALLOW_WIFI_RULE, ALLOW_WIFI.as_bytes(), 0o644)?;
     } else {
         remove(root, ALLOW_WIFI_RULE)?;
+    }
+
+    if let Some(notice) = settings
+        .privacy_notice
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        write(root, PRIVACY_NOTICE, notice.as_bytes(), 0o644)?;
+    } else {
+        remove(root, PRIVACY_NOTICE)?;
     }
 
     write(

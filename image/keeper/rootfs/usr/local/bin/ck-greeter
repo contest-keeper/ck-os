@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# LightDM runs this as its greeter user. The sign-in window starts independently of the notice.
+set -euo pipefail
+
+(
+  sleep 1
+  exec /usr/local/bin/ck-privacy
+) &
+notice=$!
+trap 'kill "$notice" 2>/dev/null || true' EXIT
+"$@"

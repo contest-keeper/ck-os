@@ -120,7 +120,11 @@ impl Uplink {
     pub fn upload_recordings(&self) -> Result<usize, RecordingError> {
         let settings = &self.config.settings;
         let folder = self.root.join(FOLDER);
-        if let Some(days) = settings.recording.retention_days {
+        if let Some(days) = settings
+            .retention_days
+            .map(u32::from)
+            .or(settings.recording.retention_days)
+        {
             prune_expired(&folder, days, SystemTime::now())?;
         }
         // Freeing space is best effort: a file that cannot be removed must not stop the uploads that free more.
