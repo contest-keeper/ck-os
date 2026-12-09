@@ -301,7 +301,8 @@ run_checks() {
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
     'printf "%s\n" "Example contest privacy notice" "Ask the organisers about access and retention." >/etc/ck/privacy-notice.txt; systemctl start ck-screen@lock.service; locked=$?'
     'visible=0; for i in $(seq 30); do s=$(loginctl show-seat seat0 -p ActiveSession --value); d=$(loginctl show-session "$s" -p Display --value); if LC_ALL=C.UTF-8 XAUTHORITY="/run/lightdm/root/$d" DISPLAY="$d" xwininfo -root -tree 2>/dev/null | grep -q "Privacy notice"; then visible=1; break; fi; sleep 1; done'
-    'notice=$(pgrep -u lightdm -fc "filename=/etc/ck/privacy-notice.txt"); XAUTHORITY="/run/lightdm/root/$d" ffmpeg -y -hide_banner -loglevel error -nostdin -f x11grab -i "$d" -frames:v 1 /tmp/ck-greeter.jpg; snap=$(od -An -tx1 -N2 /tmp/ck-greeter.jpg | tr -d " "); systemctl start ck-screen@unlock.service; echo CK114_greeter_${locked}_notice_${notice}_visible_${visible}_shot_${snap}_unlock_$?'
+    # The window is listed by X11 before GTK paints its content.
+    'sleep 1; notice=$(pgrep -u lightdm -fc "filename=/etc/ck/privacy-notice.txt"); XAUTHORITY="/run/lightdm/root/$d" ffmpeg -y -hide_banner -loglevel error -nostdin -f x11grab -i "$d" -frames:v 1 /tmp/ck-greeter.jpg; snap=$(od -An -tx1 -N2 /tmp/ck-greeter.jpg | tr -d " "); systemctl start ck-screen@unlock.service; echo CK114_greeter_${locked}_notice_${notice}_visible_${visible}_shot_${snap}_unlock_$?'
     'echo CKSHOT$((2+3))_BEGIN; base64 -w 76 /tmp/ck-greeter.jpg; echo CKSHOT$((2+3))_END'
     'echo CK_$((1+1))_DONE'
   )
