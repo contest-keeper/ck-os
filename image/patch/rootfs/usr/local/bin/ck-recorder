@@ -23,6 +23,8 @@ SNAPSHOT_INTERVAL=10
 OUT=/var/lib/ck/recordings
 UPLOAD_STICK=""
 DATA_RECIPIENT=""
+# Plaintext only when ck-config says so (a stick with no Hub). A missing or unreadable conf refuses.
+ALLOW_PLAINTEXT=""
 SEGMENT=600 # seconds per file
 MIN_FREE_MB=1500
 PROVE_S=5 # how long the encoder must run before the stick says it records
@@ -33,6 +35,18 @@ STATE_FILE=/run/ck-recorder/state
 # The contest image supplies this configuration at runtime.
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
+
+set_state() {
+  echo "$1" >"$STATE_FILE" 2>/dev/null || true
+}
+
+# Fail closed: without an organisation key (and no explicit no-Hub allowance) nothing is recorded, and the
+# legacy plaintext segment below is left alone. Exit 0 so systemd does not restart it in a loop.
+if [ "$MODE" != off ] && [ -z "$DATA_RECIPIENT" ] && [ "$ALLOW_PLAINTEXT" != 1 ]; then
+  echo "screen-record: no data recipient in the settings, refusing to record in the clear" >&2
+  set_state refused
+  exit 0
+fi
 
 case "$MODE" in
   off)
@@ -64,10 +78,6 @@ case "$MODE" in
     CRF=32
     ;;
 esac
-
-set_state() {
-  echo "$1" >"$STATE_FILE" 2>/dev/null || true
-}
 
 # Claims "recording" only once the encoder has stayed up, so one that keeps failing at once never shows as recording.
 claim_recording() {

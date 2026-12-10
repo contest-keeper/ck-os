@@ -354,6 +354,10 @@ fn recording_conf(
     if let Some(recipient) = &config.settings.data_recipient {
         // Settings validation restricts the recipient to the age public key alphabet.
         let _ = writeln!(conf, "DATA_RECIPIENT={recipient}");
+    } else if config.settings.api.url.is_empty() {
+        // Only a stick with no Hub has no organisation key to wait for. The recorder refuses plaintext
+        // without this line, so a lost or unreadable recipient never turns into clear recordings.
+        let _ = writeln!(conf, "ALLOW_PLAINTEXT=1");
     }
     if matches!(
         recording.upload,
@@ -455,6 +459,23 @@ mod tests {
         let now = time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
             .expect("now");
         recording_conf(&config, config.settings.contest_window, now)
+    }
+
+    #[test]
+    fn plaintext_is_allowed_only_for_a_stick_with_no_hub_and_no_recipient() {
+        let conf = |hub: &str, recipient: &str| {
+            let json = format!(
+                r#"{{"schema":1,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"t","api":{{"url":"{hub}"}}{recipient}}}"#
+            );
+            let config: StickConfig = serde_json::from_str(&json).expect("config");
+            recording_conf(&config, None, time::OffsetDateTime::now_utc())
+        };
+        let key =
+            r#","data_recipient":"age15feryxhrdz9m6y09mr8wrerwzgj6f8ntxvhxyrdlm5aahn0t09nl4ujy86""#;
+        assert!(conf("", "").contains("ALLOW_PLAINTEXT=1"));
+        assert!(!conf("https://hub.example", "").contains("ALLOW_PLAINTEXT"));
+        let keyed = conf("", key);
+        assert!(keyed.contains("DATA_RECIPIENT=age1") && !keyed.contains("ALLOW_PLAINTEXT"));
     }
 
     #[test]

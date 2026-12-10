@@ -46,6 +46,8 @@ pub enum RecordingError {
     Reply,
     #[error("The picture is too large to upload at once.")]
     TooLarge,
+    #[error("The settings name no recipient, so the picture is not sent in the clear.")]
+    NoRecipient,
     #[error("The picture could not be encrypted: {0}")]
     Encrypt(#[source] io::Error),
     #[error("The enrolment status of the stick could not be checked: {0}")]
@@ -130,7 +132,11 @@ impl Uplink {
         }
         let mut ciphertext = Vec::new();
         let name = screenshot_file(command_id);
-        let bytes = if let Some(recipient) = &self.config.settings.data_recipient {
+        // Fail closed: a picture never leaves the stick unencrypted, whatever the settings lost.
+        let Some(recipient) = &self.config.settings.data_recipient else {
+            return Err(RecordingError::NoRecipient);
+        };
+        let bytes = {
             encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
             // Kept before the upload: a stick that never reaches the Hub still holds its pictures.
             let at = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
@@ -151,8 +157,6 @@ impl Uplink {
                 }
             }
             ciphertext.as_slice()
-        } else {
-            jpeg
         };
         let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let sha256 = ck_crypto::sha256_hex(bytes);
