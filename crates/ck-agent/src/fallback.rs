@@ -160,8 +160,9 @@ impl Monitor {
             inputs.venue = self.venue.sample(settings.wifi.as_ref(), &capture_for);
             inputs.contest_over = contest_over();
         }
+        let deadline = window.map(|window| fallback_deadline(window.end, clock_offset_ms));
         let state = self.apply_transition(Instant::now(), delay, inputs, |reason| {
-            report_transition(queue, uplink, reason)
+            report_transition(queue, uplink, reason, deadline)
         });
         matches!(state, State::Open { .. })
     }
@@ -212,9 +213,8 @@ impl Monitor {
         // An offline backoff must not keep the rule installed past the contest deadline.
         let remaining = window.map_or(Duration::ZERO, |window| {
             let now = crate::now().as_offset_date_time();
-            let ahead =
-                time::Duration::milliseconds(clock_offset_ms.unwrap_or(0).saturating_neg().max(0));
-            Duration::try_from(window.end.as_offset_date_time() - now - ahead).unwrap_or_default()
+            Duration::try_from(fallback_deadline(window.end, clock_offset_ms) - now)
+                .unwrap_or_default()
         });
         wait.min(remaining.max(Duration::from_secs(1)))
     }
@@ -237,7 +237,7 @@ impl Monitor {
             contest_over: true,
         };
         self.apply_transition(Instant::now(), None, inputs, |reason| {
-            report_transition(queue, uplink, reason)
+            report_transition(queue, uplink, reason, None)
         });
         false
     }
@@ -253,11 +253,35 @@ impl Monitor {
     }
 }
 
-fn report_transition(queue: &Queue, uplink: &Uplink, reason: FallbackReason) -> bool {
+fn report_transition(
+    queue: &Queue,
+    uplink: &Uplink,
+    reason: FallbackReason,
+    deadline: Option<time::OffsetDateTime>,
+) -> bool {
     let opening = reason == FallbackReason::HubAndJudgesUnreachable;
     let verb = if opening { "start" } else { "stop" };
     let (ssid, bssid_sha256) = fallback_actions::access_point();
-    if let Err(error) = capture_for(65, "systemctl", &[verb, "ck-fallback.service"]) {
+    if opening {
+        let Some(deadline) = deadline else {
+            return false;
+        };
+        let timestamp = deadline.unix_timestamp_nanos().to_string();
+        if let Err(error) = ck_agent_config::write_atomic(
+            &ck_agent_config::Root::new("/"),
+            fallback_actions::DEADLINE,
+            timestamp.as_bytes(),
+            0o600,
+        ) {
+            tracing::warn!("cannot record the fallback deadline: {error}");
+            return false;
+        }
+    }
+    let result = capture_for(65, "systemctl", &[verb, "ck-fallback.service"]);
+    if opening {
+        let _ = std::fs::remove_file(fallback_actions::DEADLINE);
+    }
+    if let Err(error) = result {
         tracing::warn!("could not {verb} fallback: {error}");
         return false;
     }
@@ -339,9 +363,17 @@ fn past_end(
     now: ck_protocol::Timestamp,
     clock_offset_ms: Option<i64>,
 ) -> bool {
-    let hub_now =
-        now.as_offset_date_time() - time::Duration::milliseconds(clock_offset_ms.unwrap_or(0));
-    now >= end || hub_now >= end.as_offset_date_time()
+    now.as_offset_date_time() >= fallback_deadline(end, clock_offset_ms)
+}
+
+fn fallback_deadline(
+    end: ck_protocol::Timestamp,
+    clock_offset_ms: Option<i64>,
+) -> time::OffsetDateTime {
+    end.as_offset_date_time()
+        .saturating_add(time::Duration::milliseconds(
+            clock_offset_ms.unwrap_or(0).min(0),
+        ))
 }
 
 /// Judges are probed a few at a time: one slow answer each would hold the heartbeat loop for

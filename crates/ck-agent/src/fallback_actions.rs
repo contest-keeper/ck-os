@@ -12,13 +12,16 @@ use ck_agent_config::{Root, set_fallback_https, write_atomic};
 use ck_agent_uplink::Uplink;
 use ck_protocol::fallback::{FallbackPolicy, MAX_FALLBACK_RESOLVERS, is_public_address};
 use clap::ValueEnum;
+use time::OffsetDateTime;
 
 use crate::connectivity::terse_fields;
 use crate::hub_commands::{capture_for, program_output};
 
 const SQUID: &str = "/etc/squid/ck-fallback/active.conf";
 const POLKIT: &str = "/etc/polkit-1/rules.d/50-ck-fallback.rules";
+const POLKIT_PENDING: &str = "/etc/polkit-1/rules.d/50-ck-fallback.pending";
 const PROFILES: &str = "/etc/ck/fallback-profiles";
+pub(crate) const DEADLINE: &str = "/run/ck/fallback-deadline";
 const RULE: &str = r#"polkit.addRule(function(action, subject) {
     if (subject.user === "contestant" &&
         action.id === "org.freedesktop.NetworkManager.settings.modify.own") {
@@ -69,6 +72,24 @@ fn open() -> Result<(), String> {
         return Err("the fallback guards are unavailable or cleanup is pending".to_owned());
     }
     let uplink = Uplink::load(Path::new("/")).map_err(|error| error.to_string())?;
+    let signed = uplink
+        .contest_window()
+        .ok_or("fallback requires a contest deadline")?
+        .end
+        .as_offset_date_time();
+    let request = fs::read_to_string(DEADLINE)
+        .map_err(|error| format!("reading the fallback deadline: {error}"))?;
+    let requested = request
+        .parse::<i128>()
+        .ok()
+        .and_then(|ns| OffsetDateTime::from_unix_timestamp_nanos(ns).ok())
+        .ok_or("invalid fallback deadline")?;
+    let check_deadline = || {
+        grant_allowed(signed, requested, crate::now().as_offset_date_time())
+            .then_some(())
+            .ok_or("the contest deadline has passed")
+    };
+    check_deadline()?;
     let hub = uplink
         .fallback_hub()
         .ok_or("fallback requires a signed HTTPS Hub address")?;
@@ -105,11 +126,20 @@ fn open() -> Result<(), String> {
     write_atomic(&root, SQUID, config.as_bytes(), 0o644).map_err(|error| error.to_string())?;
     set_fallback_https(&root, true).map_err(|error| error.to_string())?;
     reload_squid(true)?;
+    write_atomic(&root, POLKIT_PENDING, RULE.as_bytes(), 0o644)
+        .map_err(|error| error.to_string())?;
     // The root actions take time, so recheck the user's radio and disconnect state at the grant.
     if !crate::fallback::venue_allows_grant(settings.wifi.is_some()) {
         return Err("the venue link or radio changed before opening".to_owned());
     }
-    write_atomic(&root, POLKIT, RULE.as_bytes(), 0o644).map_err(|error| error.to_string())
+    // DNS and proxy changes may straddle the deadline while the uplink is waiting for us.
+    check_deadline()?;
+    fs::rename(POLKIT_PENDING, POLKIT)
+        .map_err(|error| format!("granting fallback permission: {error}"))
+}
+
+fn grant_allowed(signed: OffsetDateTime, requested: OffsetDateTime, now: OffsetDateTime) -> bool {
+    now < signed.min(requested)
 }
 
 fn resolvers(policy: &FallbackPolicy) -> Result<Vec<IpAddr>, String> {
@@ -178,6 +208,7 @@ fn restrict_dns(resolvers: &[IpAddr]) -> Result<(), String> {
 fn close(live: bool) -> Result<(), String> {
     // Revoke first, including if setup failed before starting Squid.
     let revoked = remove(Path::new(POLKIT))?;
+    remove(Path::new(POLKIT_PENDING))?;
     if live && revoked {
         capture_for(6, "systemctl", &["try-restart", "polkit.service"])?;
     }
@@ -370,6 +401,14 @@ pub(crate) fn access_point() -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_that_straddles_either_deadline_cannot_grant_permissions() {
+        let time_at = |seconds| OffsetDateTime::from_unix_timestamp(seconds).expect("time");
+        assert!(grant_allowed(time_at(110), time_at(100), time_at(99)));
+        assert!(!grant_allowed(time_at(110), time_at(100), time_at(100)));
+        assert!(!grant_allowed(time_at(100), time_at(110), time_at(100)));
+    }
 
     #[test]
     fn persistent_cleanup_selects_only_new_private_contestant_profiles() {
