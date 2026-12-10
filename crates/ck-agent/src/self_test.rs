@@ -705,7 +705,23 @@ pub(crate) fn allowed_domains(root: &Path) -> Vec<String> {
     sites
 }
 
+/// The bookmark titles and home page the browser shows: from the Firefox policies, or on a Chromium
+/// image from the image's `20-ck-branding.json`.
 fn firefox(root: &Path) -> (Vec<String>, Option<String>) {
+    let chromium = root.join("etc/chromium/policies/managed/20-ck-branding.json");
+    if let Some(json) = fs::read_to_string(chromium)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    {
+        let titles = json["ManagedBookmarks"]
+            .as_array()
+            .map_or_else(Vec::new, |list| {
+                list.iter()
+                    .filter_map(|b| b["name"].as_str().map(str::to_owned))
+                    .collect()
+            });
+        return (titles, json["HomepageLocation"].as_str().map(str::to_owned));
+    }
     let text = fs::read_to_string(root.join("usr/lib/firefox/distribution/policies.json")).ok();
     let policies = text
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -742,6 +758,25 @@ fn wallpaper_matches(root: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chromium_branding_policy_gives_the_bookmarks_and_home_page() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let managed = dir.path().join("etc/chromium/policies/managed");
+        fs::create_dir_all(&managed).expect("folder");
+        fs::write(
+            managed.join("20-ck-branding.json"),
+            r#"{"ManagedBookmarks": [{"name": "Judge", "url": "https://j.example/"}], "HomepageLocation": "https://j.example/"}"#,
+        )
+        .expect("policy");
+        assert_eq!(
+            firefox(dir.path()),
+            (
+                vec!["Judge".to_owned()],
+                Some("https://j.example/".to_owned())
+            )
+        );
+    }
 
     #[test]
     fn a_long_judge_hostname_keeps_its_failed_check_on_the_wire() {

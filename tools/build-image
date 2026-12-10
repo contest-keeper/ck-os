@@ -222,8 +222,8 @@ KOTLIN_URL="https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSI
 KOTLIN_SHA256=7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
 CACHE=${CK_CACHE:-${HOME:-/root}/.cache/ck-os-build}
 
-# curl and certutil only on the test image (--debug-login): the smoke test uses them to prove the allowlist
-# and that Firefox trusts the CA. Contestants get none.
+# curl on the test image (--debug-login): the smoke test uses it to prove the allowlist. certutil (libnss3-tools) is
+# only for the Firefox profiles' CA check; Chromium is checked by loading an HTTPS page. Contestants get none.
 EXTRA_PACKAGES=
 [[ $DEBUG_LOGIN -eq 1 ]] && EXTRA_PACKAGES=curl,libnss3-tools
 # veritysetup, for the initramfs hook and for the root hash checks of the verity image.

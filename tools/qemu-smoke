@@ -263,9 +263,14 @@ run_checks() {
     'su -s /bin/sh contestant -c "sudo -n true" >/dev/null 2>&1; echo CK12_sudo_$?'
     'echo CK91_nopassword_$(id -nG contestant | grep -cw nopasswdlogin)'
     'runuser -u contestant -- dbus-send --system --print-reply --dest=org.freedesktop.DisplayManager /org/freedesktop/DisplayManager/Seat0 org.freedesktop.DisplayManager.Seat.SwitchToUser string:admin string: 2>&1 | grep -c AccessDenied | sed s/^/CK92_switchtouser_/'
-    'timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; echo CK13_firefox_$?'
-    'echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_firefox'
-    'dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_mozilla_deb_no_snap'
+    'echo CKBROWSER_$(command -v chromium >/dev/null && echo chromium || echo firefox)_ok'
+    # Chromium (debian profile) goes through the proxy like Firefox does: a page of the allowed site over HTTPS loads
+    # only when the browser trusts this stick'"'"'s own Squid CA (the 05-ck-ca.json policy put it in the browser store).
+    'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --screenshot=/tmp/ck-browser.png about:blank" >/dev/null 2>&1; else timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; fi; echo CK13_browser_$?'
+    'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --dump-dom https://example.com/" 2>/dev/null | grep -q "Example Domain"; echo CK14_ca_$((1-$?))_in_browser; else echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_browser; fi'
+    'if command -v chromium >/dev/null; then dpkg -s chromium >/dev/null && ! command -v firefox >/dev/null && ! command -v snap >/dev/null && echo CK15_browser_chromium_deb_no_snap; else dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_browser_mozilla_deb_no_snap; fi'
+    # Chromium only: files outside the documentation are refused by policy, the documentation folder is allowed.
+    'if command -v chromium >/dev/null; then blocked=$(timeout 60 su - contestant -c "chromium --headless --dump-dom file:///etc/hostname" 2>/dev/null); echo "$blocked" | grep -q ERR_BLOCKED_BY_ADMINISTRATOR && ! echo "$blocked" | grep -qx "$(cat /etc/hostname)"; echo CK102_file_blocked_$?; mkdir -p /opt/ck-docs && echo "<title>ck-docs-probe</title>" >/opt/ck-docs/ck-smoke.html && chmod 644 /opt/ck-docs/ck-smoke.html; timeout 60 su - contestant -c "chromium --headless --dump-dom file:///opt/ck-docs/ck-smoke.html" 2>/dev/null | grep -q ck-docs-probe; echo CK103_docs_allowed_$?; rm -f /opt/ck-docs/ck-smoke.html; else echo CK102_file_blocked_0; echo CK103_docs_allowed_0; fi'
     'su - contestant -c "ck-toolchains --run"; echo CK16_exit_$?'
     'for c in codium codeblocks clangd; do command -v $c >/dev/null || echo missing_$c; done; echo CK17_ms_repo_files_$(ls /etc/apt/sources.list.d/ | grep -ciE "vscode|microsoft"); test -f /usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd/package.json && echo CK19_clangd_$((3+4)); grep -q chat.disableAIFeatures /home/contestant/.config/VSCodium/User/settings.json && echo CK20_ai_$((1+1)); dpkg -l code 2>/dev/null | grep -c ^ii | sed s/^/CK21_msvscode_/'
     '. /etc/os-release; echo CK22_name_${ID}_$((1+1)); grep -ciE "^(menuentry|submenu).*ubuntu" /boot/grub/grub.cfg | sed s/^/CK23_grub_ubuntu_/; dpkg -l "*xubuntu-artwork*" "ubuntu-mono" "xubuntu-wallpapers" "plymouth-theme-*ubuntu*" 2>/dev/null | grep -c ^ii | sed s/^/CK24_brandpkgs_/; test -s /usr/share/doc/keeper-os/SOURCE-OFFER.txt && echo CK25_offer_$((2+3))'
@@ -279,7 +284,7 @@ run_checks() {
     'u=$(id -u contestant); if command -v icewm-session >/dev/null; then runuser -u contestant -- env DISPLAY=:0 xwininfo -root -tree | grep -q "Contest countdown"; else runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query -c xfce4-panel -lv | grep -q "ck-countdown --line"; fi; panel=$?'
     'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
-    'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/firefox.desktop)'
+    'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/$(command -v chromium >/dev/null && echo chromium || echo firefox).desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
     'cmp -s /etc/xdg/menus/xfce-applications.menu /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu; echo CK60_menu_in_etc_xdg_$?'
     'runuser -u contestant -- systemctl start ck-refresh-connection.service >/dev/null 2>&1; echo CK32_refreshunit_$?'
@@ -335,7 +340,7 @@ run_checks() {
           'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus notify-send ck-smoke; echo CK97_notify_$?_daemon_$(pgrep -u contestant -c -x dunst)') ;;
         *CK25_*) light+=("$cmd" 'echo CK99_jvm_$(command -v java javac keytool kotlinc | wc -l)_manpages_$(find /usr/share/man -type f 2>/dev/null | wc -l)'
           'echo CK100_zram_$(swapon --show=NAME --noheadings | grep -c zram)_codium_autostart_$(grep -h ^Exec= /etc/xdg/autostart/*.desktop | cat - /etc/X11/icewm/startup | grep -ci codium)'
-          'for d in /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox; do du -sm $d | sed "s/^/CKSIZE$((1+1)) MB /"; done;dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
+          'for d in /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox /usr/lib/chromium; do du -sm $d | sed "s/^/CKSIZE$((1+1)) MB /"; done;dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
         # Last, when every other check is done: the notice is closed and the desktop under it photographed.
         *CK_*_DONE*) light+=('pkill -u contestant -f "title=Privacy notice"; sleep 8; /usr/local/bin/ck-screenshot >/tmp/ck-shot3.jpg; echo CK101_closed_$?_$(od -An -tx1 -N2 /tmp/ck-shot3.jpg | tr -d " "); echo CKSHOT$((2+1))_BEGIN; base64 -w 76 /tmp/ck-shot3.jpg; echo CKSHOT$((2+1))_END' "$cmd") ;;
         *) light+=("$cmd") ;;
@@ -397,9 +402,15 @@ run_checks() {
   expect 'CK11_groups_ok' 'the contestant is in none of sudo, adm, admin, lpadmin, root'
   expect 'CK91_nopassword_1' 'the contestant can sign in again at the login screen without a password'
   expect 'CK92_switchtouser_1' 'the contestant cannot ask LightDM for another account'"'"'s open session'
-  expect 'CK13_firefox_0' 'Firefox starts as the contestant (headless)'
-  expect 'CK14_ca_1_in_firefox' 'Firefox trusts this stick'"'"'s own Squid CA (policy installed it)'
-  expect 'CK15_mozilla_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+  expect 'CK13_browser_0' 'the browser starts as the contestant (headless)'
+  expect 'CK14_ca_1_in_browser' 'the browser trusts this stick'"'"'s own Squid CA (an allowed HTTPS page loads through the proxy)'
+  if grep -q 'CKBROWSER_chromium_ok' "$log"; then
+    expect 'CK15_browser_chromium_deb_no_snap' 'Chromium is the Debian package, Firefox is gone and there is no snap'
+    expect 'CK102_file_blocked_0' 'Chromium refuses file:///etc/hostname by policy'
+    expect 'CK103_docs_allowed_0' 'Chromium opens a file under /opt/ck-docs'
+  else
+    expect 'CK15_browser_mozilla_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+  fi
   expect 'CK16_exit_0' 'every contest language compiles and runs a program as the contestant'
   local language
   local languages='c cpp java python3 kotlin'

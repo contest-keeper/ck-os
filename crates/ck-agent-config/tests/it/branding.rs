@@ -301,3 +301,56 @@ fn damaged_firefox_policies_are_not_kept_as_the_images_baseline() {
         "https://judge.example/"
     );
 }
+
+const CHROMIUM_BRANDING: &str = "etc/chromium/policies/managed/20-ck-branding.json";
+const IMAGE_CHROMIUM: &str = r#"{
+  "ManagedBookmarks": [{"name": "Documentation", "url": "file:///opt/ck-docs/index.html"}],
+  "HomepageLocation": "about:blank"
+}"#;
+
+#[test]
+fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
+    let chosen = r#"{
+        "bookmarks": [{"title": "Judge", "url": "https://judge.example/"}],
+        "home_page": "https://judge.example/"
+    }"#;
+    let (dir, root) = stick(&settings(chosen));
+    let file = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    fs::write(&file, IMAGE_CHROMIUM).expect("image policies");
+
+    apply(&root).expect("apply");
+    let json: Value = serde_json::from_str(&read(&dir, CHROMIUM_BRANDING)).expect("json");
+    assert_eq!(json["ManagedBookmarks"][0]["name"], "Judge");
+    assert_eq!(json["ManagedBookmarks"][1]["name"], "Documentation");
+    assert_eq!(json["HomepageLocation"], "https://judge.example/");
+    assert_eq!(json["RestoreOnStartupURLs"][0], "https://judge.example/");
+
+    fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("settings");
+    apply(&root).expect("apply with nothing");
+    assert_eq!(read(&dir, CHROMIUM_BRANDING), IMAGE_CHROMIUM);
+}
+
+#[test]
+fn fallback_https_only_is_forced_for_chromium_and_firefox_alike_and_lifted_again() {
+    let (dir, root) = stick(&settings("{}"));
+    let managed = dir.path().join("etc/chromium/policies/managed");
+    fs::create_dir_all(&managed).expect("folder");
+    let firefox = dir.path().join("usr/lib/firefox/distribution/policies.json");
+    fs::create_dir_all(firefox.parent().expect("parent")).expect("folder");
+    fs::write(&firefox, r#"{"policies": {}}"#).expect("firefox");
+
+    ck_agent_config::set_fallback_https(&root, true).expect("open");
+    let chromium: Value =
+        serde_json::from_str(&fs::read_to_string(managed.join("30-ck-fallback.json")).expect("file"))
+            .expect("json");
+    assert_eq!(chromium["HttpsOnlyMode"], "force_enabled");
+    assert!(fs::read_to_string(&firefox).expect("firefox").contains("HttpsOnly"));
+
+    ck_agent_config::set_fallback_https(&root, false).expect("close");
+    assert!(!managed.join("30-ck-fallback.json").exists());
+    assert_eq!(
+        fs::read_to_string(&firefox).expect("firefox"),
+        r#"{"policies": {}}"#
+    );
+}
