@@ -64,8 +64,57 @@ fn usb_class(code: &str) -> String {
     .to_owned()
 }
 
+/// Where the key of the serial and MAC hashes lives. It is made once and kept on `CKSTATE`: the stick
+/// secret changes every boot, so it cannot key a hash the Hub compares from one boot to the next.
+const HASH_KEY: &str = "var/lib/ck/device-hash.key";
+const HASH_DOMAIN: &[u8] = b"ck-device-hash-v1:";
+
+/// The stored key, made on the first call. A second caller at the same time gets the same key.
+fn hash_key(root: &Path) -> Option<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = root.join(HASH_KEY);
+    let read = || {
+        let key = fs::read_to_string(&path).ok()?;
+        (key.trim().len() >= 32).then(|| key.trim().to_owned())
+    };
+    if let Some(key) = read() {
+        return Some(key);
+    }
+    let made = || -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().expect("a key file has a folder"))?;
+        let temp = path.with_extension(format!("tmp{}", std::process::id()));
+        let _ = fs::remove_file(&temp);
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)?;
+        std::io::Write::write_all(
+            &mut file,
+            ck_crypto::generate_stick_token().expose().as_bytes(),
+        )?;
+        file.sync_all()?;
+        // A key that exists but is cut short is not a key: clear it so the link can take its place.
+        if read().is_none() {
+            let _ = fs::remove_file(&path);
+        }
+        // A link does not replace a key a racing caller just made; the loser reads the winner's.
+        let linked = fs::hard_link(&temp, &path);
+        let _ = fs::remove_file(&temp);
+        match linked {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => Err(error),
+            _ => Ok(()),
+        }
+    };
+    if let Err(error) = made() {
+        tracing::warn!("the device hash key cannot be made, serials are left out: {error}");
+    }
+    read()
+}
+
 struct Collector<'a> {
     stick: &'a StickId,
+    key: Option<String>,
     devices: Vec<Device>,
 }
 
@@ -89,9 +138,15 @@ impl Collector<'_> {
             class: class.to_owned(),
             vendor_product,
             name: name.filter(|name| !name.is_empty()),
-            // Salted with the stick id, so the same stick is recognised and no raw serial leaves it.
-            serial_sha256: serial
-                .map(|serial| ck_crypto::sha256_hex(format!("{}:{serial}", self.stick).as_bytes())),
+            // Keyed with a secret that never leaves the stick, so the same stick is recognised and nobody
+            // can guess a serial or MAC from the hash. Without the key the serial is left out.
+            serial_sha256: serial.zip(self.key.as_deref()).map(|(serial, key)| {
+                ck_crypto::sign_tagged(
+                    HASH_DOMAIN,
+                    key.as_bytes(),
+                    format!("{}:{serial}", self.stick).as_bytes(),
+                )
+            }),
             allowed,
             blocked,
         };
@@ -119,6 +174,7 @@ impl Collector<'_> {
 pub fn collect(root: &Path, stick: &StickId) -> Inventory {
     let mut found = Collector {
         stick,
+        key: hash_key(root),
         devices: Vec::new(),
     };
     let usb_requested = root.join("etc/ck/block-usb-storage").exists();
@@ -497,7 +553,9 @@ mod tests {
             assert!(!json.contains(raw), "{raw}");
         }
         let nic = &find(&inventory.devices, "pci", "ethernet")[0];
-        let expected = ck_crypto::sha256_hex(b"stick-1:aa:bb:cc:dd:ee:ff");
+        let key = fs::read_to_string(dir.path().join(HASH_KEY)).expect("key");
+        let expected =
+            ck_crypto::sign_tagged(HASH_DOMAIN, key.as_bytes(), b"stick-1:aa:bb:cc:dd:ee:ff");
         assert_eq!(nic.serial_sha256.as_deref(), Some(expected.as_str()));
         assert!(inventory.policy_in_force);
         assert!(inventory.devices.iter().all(|d| d.allowed && !d.blocked));
@@ -509,6 +567,52 @@ mod tests {
             }
             .is_valid()
         );
+    }
+
+    fn nic_hash(dir: &Path, stick: &StickId) -> Option<String> {
+        let all = collect(dir, stick).devices;
+        all.iter()
+            .find(|d| d.class == "ethernet")
+            .and_then(|d| d.serial_sha256.clone())
+    }
+
+    #[test]
+    fn the_hash_is_stable_per_key_and_differs_across_sticks_and_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let one = machine(false);
+        let first = nic_hash(one.path(), &stick()).expect("hash");
+        assert_eq!(first.len(), 64);
+        assert_eq!(nic_hash(one.path(), &stick()), Some(first.clone()));
+        assert_ne!(
+            nic_hash(one.path(), &StickId::parse("stick-2").expect("stick")),
+            Some(first.clone())
+        );
+        let key = one.path().join(HASH_KEY);
+        assert_eq!(
+            fs::metadata(&key).expect("key").permissions().mode() & 0o777,
+            0o600
+        );
+        // Made once: a later call keeps the file.
+        let before = fs::read_to_string(&key).expect("key");
+        collect(one.path(), &stick());
+        assert_eq!(fs::read_to_string(&key).expect("key"), before);
+        let two = machine(false);
+        assert_ne!(nic_hash(two.path(), &stick()), Some(first));
+    }
+
+    #[test]
+    fn a_cut_short_key_file_is_replaced() {
+        let dir = machine(false);
+        put(dir.path(), HASH_KEY, "short");
+        assert!(nic_hash(dir.path(), &stick()).is_some());
+    }
+
+    #[test]
+    fn without_a_key_the_serial_is_left_out() {
+        let dir = machine(false);
+        // A folder where the key file should be: it can be neither read nor made.
+        fs::create_dir_all(dir.path().join(HASH_KEY)).expect("folder");
+        assert_eq!(nic_hash(dir.path(), &stick()), None);
     }
 
     #[test]
