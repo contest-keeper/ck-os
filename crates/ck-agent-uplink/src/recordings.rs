@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ck_protocol::{
-    ENROL_SECRET_ID, LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode,
-    screenshot_file,
+    LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode, screenshot_file,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime};
@@ -657,7 +656,7 @@ impl<'a> RecordingHub<'a> {
         };
         let auth = session.as_ref().map(|session| session.sign(domain, signed));
         // A rotating stick never uses its next credential as an upload key.
-        if auth.is_none() && self.stick.session_secret_id != ENROL_SECRET_ID {
+        if self.stick.must_wait_for_session(auth.is_some()) {
             return Err(RecordingError::SessionPending);
         }
         let builder = Request::builder()

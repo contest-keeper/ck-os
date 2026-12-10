@@ -94,6 +94,8 @@ drop_claim() {
 }
 
 encoder_failed() {
+  # $1 says which stage failed, so the journal tells a bad capture from a bad encryption or a failed move.
+  [ "$stopping" = 1 ] || echo "screen-record: $1 failed" >&2
   drop_claim
   [ "$stopping" = 1 ] || set_state failed
 }
@@ -183,6 +185,8 @@ capture_encrypted() {
   # Let ffmpeg handle SIGTERM first. Age must drain the pipe and finish authenticating the partial clip.
   ffmpeg "$@" pipe:1 | (trap '' TERM; encrypt_recording) >"$encrypted_partial"
   statuses=("${PIPESTATUS[@]}")
+  [ "$stopping" = 1 ] || [ "${statuses[0]}${statuses[1]}" = 00 ] ||
+    echo "screen-record: ffmpeg exited ${statuses[0]}, encryption exited ${statuses[1]}" >&2
   if [ "${statuses[1]}" != 0 ] || { [ "$MODE" = snapshots ] && [ "${statuses[0]}" != 0 ]; }; then
     rm -f -- "$encrypted_partial"
     return 1
@@ -231,7 +235,7 @@ while true; do
       -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg"; then
       drop_claim
     else
-      encoder_failed
+      encoder_failed "the snapshot capture"
       [ "$stopping" = 1 ] || sleep 5
     fi
   else
@@ -242,7 +246,7 @@ while true; do
       if capture_encrypted "$video_out/screen-$stamp.mkv.age" "${video[@]}"; then
         drop_claim
       else
-        encoder_failed
+        encoder_failed "the encrypted capture"
         [ "$stopping" = 1 ] || sleep 5
       fi
       continue
@@ -256,7 +260,7 @@ while true; do
       drop_claim
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || true
     else
-      encoder_failed
+      encoder_failed "the video capture"
       # Whatever the encoder wrote before it failed is still footage of the screen (Matroska reads without its
       # end): publish it, so a crash that a contestant can cause does not delete the recording of the moment.
       if [ -s "$partial" ]; then

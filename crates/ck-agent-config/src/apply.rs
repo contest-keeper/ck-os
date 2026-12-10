@@ -428,10 +428,6 @@ fn set_creation_mode(options: &mut OpenOptions, mode: u32) {
     options.mode(mode);
 }
 
-// Permissions only exist on the stick (Linux); this keeps the crate building on Windows.
-#[cfg(not(unix))]
-fn set_creation_mode(_options: &mut OpenOptions, _mode: u32) {}
-
 /// Makes the rename survive a power loss. Best effort: not every system can flush a folder.
 #[cfg(unix)]
 fn sync_folder(folder: &Path) {
@@ -439,9 +435,6 @@ fn sync_folder(folder: &Path) {
         let _ = handle.sync_all();
     }
 }
-
-#[cfg(not(unix))]
-fn sync_folder(_folder: &Path) {}
 
 #[cfg(test)]
 mod tests {

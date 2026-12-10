@@ -20,6 +20,8 @@ use crate::now;
 // shortcut: a change is seen up to 60 s late and an add-then-remove inside that time is missed; upgrade
 // to a udev monitor if the Hub's history needs every plug event.
 const SCAN_EVERY: Duration = Duration::from_secs(60);
+/// A device that plugs and unplugs in a loop would queue a report a minute; changes are reported at most this often.
+const CHANGE_EVERY: Duration = Duration::from_secs(300);
 
 pub struct Inventory {
     pub devices: Vec<Device>,
@@ -388,26 +390,35 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
     }
 }
 
-/// Queues a `devices` event for `inventory`.
+/// Queues a `devices` event for `inventory`; a failure is logged.
 pub fn report(
+    queue: &Queue,
+    identity: (&StickId, &str),
+    inventory: Inventory,
+    trigger: DeviceTrigger,
+) -> bool {
+    let queued = try_report(queue, identity, inventory, trigger);
+    if let Err(error) = &queued {
+        tracing::warn!("the device report cannot be queued: {error}");
+    }
+    queued.is_ok()
+}
+
+fn try_report(
     queue: &Queue,
     (stick, boot): (&StickId, &str),
     inventory: Inventory,
     trigger: DeviceTrigger,
-) -> bool {
+) -> Result<(), ck_agent_uplink::Error> {
     let report = DeviceReport {
         trigger,
         policy_in_force: inventory.policy_in_force,
         devices: inventory.devices,
     };
     let payload = serde_json::to_value(report).expect("a device report always serializes");
-    match queue.push(stick, boot, EventKind::Devices, payload, now()) {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::warn!("the device report cannot be queued: {error}");
-            false
-        }
-    }
+    queue
+        .push(stick, boot, EventKind::Devices, payload, now())
+        .map(|_| ())
 }
 
 /// Reads the inventory about once a minute and queues a report when it changed, and at the first look.
@@ -416,6 +427,9 @@ pub struct Reporter {
     last_scan: Option<Instant>,
     /// What the Hub was last sent: the digest and whether the controls were in force.
     reported: Option<(String, bool)>,
+    last_change: Option<Instant>,
+    /// The last report failed to queue: said once, not every minute.
+    failing: bool,
 }
 
 impl Reporter {
@@ -436,13 +450,27 @@ impl Reporter {
         let now = (digest, inventory.policy_in_force);
         let trigger = match &self.reported {
             None => Some(DeviceTrigger::Boot),
-            Some(old) if *old != now => Some(DeviceTrigger::Change),
+            Some(old) if *old != now => self
+                .last_change
+                .is_none_or(|at| at.elapsed() >= CHANGE_EVERY)
+                .then_some(DeviceTrigger::Change),
             Some(_) => None,
         };
-        if let Some(trigger) = trigger
-            && report(queue, identity, inventory, trigger)
-        {
-            self.reported = Some(now);
+        if let Some(trigger) = trigger {
+            match try_report(queue, identity, inventory, trigger) {
+                Ok(()) => {
+                    self.failing = false;
+                    self.reported = Some(now);
+                    if trigger == DeviceTrigger::Change {
+                        self.last_change = Some(Instant::now());
+                    }
+                }
+                Err(error) if !self.failing => {
+                    self.failing = true;
+                    tracing::warn!("the device report cannot be queued, trying again: {error}");
+                }
+                Err(_) => {}
+            }
         }
         self.digest()
     }
@@ -735,8 +763,13 @@ mod tests {
             [DeviceTrigger::Boot, DeviceTrigger::Change]
         );
         assert_eq!(devices_sha256(&reports[1].devices), changed);
-        // The controls going out of force is a change too, though no device differs.
+        // The controls going out of force is a change too, though no device differs. The flap limit holds it back
+        // until its window is over.
         put(dir.path(), "etc/ck/block-bluetooth", "");
+        reporter.last_scan = None;
+        reporter.round(dir.path(), &queue, (&stick, "boot-1"));
+        assert_eq!(queue.pending().expect("pending").len(), 2);
+        reporter.last_change = None;
         reporter.last_scan = None;
         reporter.round(dir.path(), &queue, (&stick, "boot-1"));
         let last = queue.pending().expect("pending").pop().expect("event").1;

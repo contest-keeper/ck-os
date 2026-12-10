@@ -698,11 +698,6 @@ fn wifi_profile_private(root: &Path) -> Option<bool> {
     Some(mode.trailing_zeros() >= 6)
 }
 
-#[cfg(not(unix))]
-fn wifi_profile_private(_root: &Path) -> Option<bool> {
-    None
-}
-
 fn recording_mode(root: &Path) -> Option<String> {
     let text = fs::read_to_string(root.join("etc/ck/recording.conf")).ok()?;
     for line in text.lines() {
