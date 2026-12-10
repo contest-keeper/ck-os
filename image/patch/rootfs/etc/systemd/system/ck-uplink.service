@@ -18,7 +18,7 @@ ProtectHome=tmpfs
 BindReadOnlyPaths=/run/user
 ProtectSystem=strict
 # The queue of events waiting for the Hub, created root-only by systemd.
-StateDirectory=ck/queue ck/enrolment ck/messages ck/sites ck/config
+StateDirectory=ck/queue ck/enrolment ck/messages ck/sites ck/config ck/evidence
 StateDirectoryMode=0700
 # The allowed-sites commands rewrite the proxy's list here. An image without Squid has no such folder.
 ReadWritePaths=-/etc/squid -/run/ck -/run/ck-session

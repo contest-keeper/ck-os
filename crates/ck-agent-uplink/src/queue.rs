@@ -44,7 +44,8 @@ fn payload_limit(kind: EventKind) -> usize {
 /// Events set aside as refused or unreadable that are kept for a look; older ones are deleted.
 const MAX_ASIDE: usize = 200;
 /// Events the Hub has taken, kept as `.sent` on the stick: the local copy of what was reported, to
-/// check the Hub's copy against. Events are at most 16 KiB, so this is at most about 320 MB.
+/// check the Hub's copy against. The limit counts events, not bytes: most are a few lines, but a
+/// `devices` event can be about 159 KiB, so the total size is not bounded by this constant.
 const MAX_SENT: usize = 20_000;
 
 const STATE_FILE: &str = "state.json";
@@ -79,6 +80,8 @@ struct StoredEvent {
 pub struct Queue {
     dir: PathBuf,
     root: Option<PathBuf>,
+    /// `data_recipient` of the settings: with it, events also go to the evidence log. Without it nothing is kept.
+    recipient: Option<String>,
 }
 
 impl Queue {
@@ -86,18 +89,85 @@ impl Queue {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|e| queue_error("creating the queue folder", &e))?;
-        Ok(Self { dir, root: None })
+        Ok(Self {
+            dir,
+            root: None,
+            recipient: None,
+        })
     }
 
     pub fn open_system(root: &Path) -> Result<Self, Error> {
         let mut queue = Self::open(root.join("var/lib/ck/queue"))?;
         queue.root = Some(root.to_path_buf());
+        queue.recipient = fs::read(root.join("etc/ck/config.json"))
+            .ok()
+            .and_then(|bytes| {
+                ck_agent_config::read_applied_config(&ck_agent_config::Root::new(root), &bytes)
+                    .inspect_err(|error| {
+                        tracing::warn!("no evidence is kept, the settings are unreadable: {error}");
+                    })
+                    .ok()
+            })
+            .and_then(|(config, _)| config.settings.data_recipient);
         Ok(queue)
     }
 
     /// Adds an event to the end of the chain of this boot and returns it. A new boot starts a new
     /// chain at sequence 1. Refused when the queue is full or the payload is too big.
     pub fn push(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        kind: EventKind,
+        payload: Value,
+        now: Timestamp,
+    ) -> Result<Event, Error> {
+        let event = self.push_event(stick_id, boot_id, kind, payload, now)?;
+        // A failing log must never stop the event itself, which is the report the Hub chains.
+        if let Err(error) = self.keep_evidence(stick_id, &event) {
+            tracing::warn!("the evidence log could not be written: {error}");
+        }
+        Ok(event)
+    }
+
+    /// Copies the events that matter in a dispute into the evidence log (W6) and reports each line to the Hub.
+    // shortcut: nothing pushes `EventKind::Pause` until W5c lands; it is logged here once it does.
+    // shortcut: the command label is the ack only (id and result), not the action kind.
+    fn keep_evidence(&self, stick_id: &StickId, event: &Event) -> Result<(), Error> {
+        let (Some(root), Some(recipient)) = (&self.root, &self.recipient) else {
+            return Ok(());
+        };
+        let label = match event.kind {
+            EventKind::NetworkAlert => "alert",
+            EventKind::CommandAck => "command",
+            EventKind::SelfTest => "self_test",
+            EventKind::Fallback => "fallback",
+            EventKind::Pause => "pause",
+            _ => return Ok(()),
+        };
+        let item = serde_json::json!({"boot_id": event.boot_id, "seq": event.seq, "payload": event.payload});
+        let line =
+            crate::evidence::append(root, recipient, &event.boot_id, event.sent_at, label, &item)
+                .map_err(|e| queue_error("writing the evidence log", &e))?;
+        let picture = event
+            .payload
+            .get("screenshot")
+            .and_then(Value::as_str)
+            .and_then(|name| crate::evidence::picture_ref(root, &event.boot_id, name));
+        for reference in [Some(line), picture].into_iter().flatten() {
+            let payload = serde_json::to_value(reference).expect("a reference always serializes");
+            self.push_event(
+                stick_id,
+                &event.boot_id,
+                EventKind::Evidence,
+                payload,
+                event.sent_at,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn push_event(
         &self,
         stick_id: &StickId,
         boot_id: &str,
@@ -661,6 +731,75 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn evidence_queue(root: &Path, recipient: Option<String>) -> Queue {
+        let mut queue = Queue::open(root.join("q")).expect("queue");
+        queue.root = Some(root.to_path_buf());
+        queue.recipient = recipient;
+        queue
+    }
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn evidence_is_kept_only_with_a_recipient_and_names_the_picture() {
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-10T09:00:00Z".parse().expect("time");
+        let alert = serde_json::json!({"what": "x", "screenshot": "screenshot-a.jpg"});
+        let off = tempfile::tempdir().expect("root");
+        let queue = evidence_queue(off.path(), None);
+        queue
+            .push(
+                &stick,
+                "boot-1",
+                EventKind::NetworkAlert,
+                alert.clone(),
+                now,
+            )
+            .expect("push");
+        assert!(!off.path().join(crate::evidence::FOLDER).exists());
+        assert_eq!(queue.pending().expect("pending").len(), 1);
+
+        let on = tempfile::tempdir().expect("root");
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        crate::evidence::keep_picture(
+            on.path(),
+            &recipient,
+            "boot-1",
+            now,
+            "screenshot-a.jpg",
+            b"c".to_vec(),
+        )
+        .expect("picture");
+        let queue = evidence_queue(on.path(), Some(recipient));
+        queue
+            .push(&stick, "boot-1", EventKind::NetworkAlert, alert, now)
+            .expect("push");
+        queue
+            .push(
+                &stick,
+                "boot-1",
+                EventKind::Login,
+                serde_json::json!({}),
+                now,
+            )
+            .expect("push");
+        let kinds: Vec<_> = queue
+            .pending()
+            .expect("pending")
+            .into_iter()
+            .map(|(_, event)| event.kind)
+            .collect();
+        // The alert, the references of its log line and its picture; a login is not evidence.
+        assert_eq!(
+            kinds,
+            [
+                EventKind::NetworkAlert,
+                EventKind::Evidence,
+                EventKind::Evidence,
+                EventKind::Login
+            ]
+        );
+    }
 
     #[test]
     fn only_a_devices_event_may_carry_more_than_16_kib() {

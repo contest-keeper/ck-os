@@ -546,6 +546,9 @@ fn upload_recordings(root: &std::path::Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = uplink.upload_evidence() {
+        tracing::warn!("evidence upload will retry later: {error}");
+    }
     match uplink.upload_recordings() {
         Ok(sent) => {
             if sent > 0 {

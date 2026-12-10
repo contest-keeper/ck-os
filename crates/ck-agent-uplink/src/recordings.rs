@@ -128,16 +128,34 @@ impl Uplink {
         {
             return Err(RecordingError::EnrolmentPending);
         }
-        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let mut ciphertext = Vec::new();
+        let name = screenshot_file(command_id);
         let bytes = if let Some(recipient) = &self.config.settings.data_recipient {
             encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
+            // Kept before the upload: a stick that never reaches the Hub still holds its pictures.
+            let at = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
+            match crate::evidence::keep_picture(
+                &self.root,
+                recipient,
+                &self.boot_id,
+                at,
+                &name,
+                std::mem::take(&mut ciphertext),
+            ) {
+                Ok(kept) => ciphertext = kept,
+                Err(error) => {
+                    tracing::warn!("the picture could not be kept as evidence: {error}");
+                    // The bytes were moved out: encrypt again for the upload.
+                    encrypt_recording(recipient, jpeg, &mut ciphertext)
+                        .map_err(RecordingError::Encrypt)?;
+                }
+            }
             ciphertext.as_slice()
         } else {
             jpeg
         };
+        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let sha256 = ck_crypto::sha256_hex(bytes);
-        let name = screenshot_file(command_id);
         let start = Start {
             file: &name,
             kind: "snapshot",
@@ -153,6 +171,68 @@ impl Uplink {
         } else {
             Err(RecordingError::TooLarge)
         }
+    }
+
+    /// Uploads the evidence logs of earlier boots, each once (a `.sent` marker stays beside it; the log
+    /// itself stays on the stick). Not the open log of this boot.
+    // shortcut: the open log goes up at the next boot, not every 15 minutes; add a snapshot copy if that is too late.
+    pub fn upload_evidence(&self) -> Result<usize, RecordingError> {
+        let Some(url) = self.address(PATH) else {
+            return Ok(0);
+        };
+        if self
+            .enrolment_pending()
+            .map_err(RecordingError::Enrolment)?
+        {
+            return Ok(0);
+        }
+        let hub = RecordingHub::new(self, url);
+        let mut chunks = CHUNKS_PER_PASS;
+        let mut sent = 0;
+        for path in crate::evidence::logs(&self.root)? {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(RecordingError::Reply)?;
+            if name == format!("{}.log", self.boot_id) || path.with_extension("log.sent").exists() {
+                continue;
+            }
+            let mut file = File::open(&path)?;
+            let size = file.metadata()?.len();
+            if size == 0 || size > FILE_LIMIT {
+                tracing::warn!("the evidence log {name} cannot be uploaded: {size} bytes");
+                continue;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
+                continue;
+            }
+            let sha256 = file_hash(&mut file, size)?;
+            let start = Start {
+                file: name,
+                kind: "log",
+                size,
+                sha256: &sha256,
+                duration_s: None,
+            };
+            match hub.upload(&mut file, &start, &mut chunks) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // About this log only: ask again after an hour, and go on with the next.
+                Err(RecordingError::Rejected(400 | 409)) => {
+                    tracing::warn!(
+                        "the Hub refuses the evidence log {name}, going on with the next"
+                    );
+                    File::create(&marker)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let _ = fs::remove_file(&marker);
+            File::create(path.with_extension("log.sent"))?;
+            sent += 1;
+        }
+        Ok(sent)
     }
 
     /// Uploads a bounded batch of closed clips. The caller can run another pass after a failure.
