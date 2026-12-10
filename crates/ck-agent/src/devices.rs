@@ -558,6 +558,17 @@ mod tests {
         let inventory = collect(dir.path(), &stick());
         // The Hub flags `allowed == blocked`.
         assert!(inventory.devices.iter().all(|d| d.allowed != d.blocked));
+        let radio = |dir: &Path| {
+            let all = collect(dir, &stick()).devices;
+            let radio = all.iter().find(|d| d.bus == "bluetooth").expect("radio");
+            (radio.allowed, radio.blocked)
+        };
+        assert_eq!(radio(dir.path()), (true, false));
+        // With a block asked for, the radio is reported as it is: off is blocked, on is the flagged state.
+        put(dir.path(), "etc/ck/block-bluetooth", "");
+        assert_eq!(radio(dir.path()), (false, true));
+        put(dir.path(), "sys/class/rfkill/rfkill0/soft", "0");
+        assert_eq!(radio(dir.path()), (false, false));
     }
 
     #[test]
