@@ -409,28 +409,13 @@ fn set_mode(options: &mut OpenOptions, mode: u32) {
     options.mode(mode);
 }
 
-#[cfg(not(unix))]
-fn set_mode(_options: &mut OpenOptions, _mode: u32) {}
-
 #[cfg(unix)]
 fn same_owner(first: &fs::Metadata, second: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     first.uid() == second.uid()
 }
 
-// Ownership only exists on the stick (Linux); tests on Windows only need the crate to build.
-#[cfg(not(unix))]
-fn same_owner(_first: &fs::Metadata, _second: &fs::Metadata) -> bool {
-    true
-}
-
 #[cfg(unix)]
 fn give_to(folder: &Path, account: Account) -> std::io::Result<()> {
     std::os::unix::fs::chown(folder, Some(account.uid), Some(account.gid))
-}
-
-#[cfg(not(unix))]
-#[allow(clippy::unnecessary_wraps)]
-fn give_to(_folder: &Path, _account: Account) -> std::io::Result<()> {
-    Ok(())
 }

@@ -159,11 +159,6 @@ fn is_published(root: &Root, current: &Path) -> io::Result<bool> {
     Ok(current.dev() == visible.dev() && current.ino() == visible.ino())
 }
 
-#[cfg(not(unix))]
-fn is_published(_root: &Root, _current: &Path) -> io::Result<bool> {
-    Ok(false)
-}
-
 fn build_library(
     path: &Path,
     packages: &mut [Package],
@@ -466,20 +461,10 @@ fn allowed_metadata(meta: &fs::Metadata, real: bool, mode: Option<u32>) -> bool 
         && mode.is_none_or(|wanted| meta.mode() & 0o7777 == wanted)
 }
 
-#[cfg(not(unix))]
-fn allowed_metadata(_meta: &fs::Metadata, _real: bool, _mode: Option<u32>) -> bool {
-    true
-}
-
 #[cfg(unix)]
 fn set_permissions(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     fs::set_permissions(path, fs::Permissions::from_mode(mode))
-}
-
-#[cfg(not(unix))]
-fn set_permissions(_path: &Path, _mode: u32) -> io::Result<()> {
-    Ok(())
 }
 
 fn clear_tree(path: &Path) -> io::Result<()> {
