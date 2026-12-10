@@ -437,7 +437,7 @@ run_checks() {
   expect 'CK67_debug_1_ext_1_codeblocks_1' 'the contestant can stop a C++ program at a breakpoint and read a variable with gdb; the VSCodium debugger and the Code::Blocks gdb setting are in place'
   expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
   expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
-  expect "CK18_java_store_${java_store}" 'the Java certificate store holds the stick'"'"'s CA where there is Java'
+  expect 'CK18_java_store_1' 'the Java certificate store holds the stick'"'"'s CA'
   expect 'CK12_sudo_1' 'sudo does not work for the contestant'
   expect 'CK114_greeter_0_notice_1_visible_1_shot_ffd8_unlock_0' 'the greeter displays the configured privacy notice and the original session resumes'
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
