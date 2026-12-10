@@ -30,7 +30,7 @@ on:
         description: Image profile to build and publish (the index keeps the other families as they are)
         type: choice
         default: all
-        options: [all, ubuntu, debian, debian-light, mint]
+        options: [all, ubuntu, debian, mint]
 
 permissions:
   contents: read
@@ -163,7 +163,7 @@ jobs:
       fail-fast: false
       matrix:
         # A release publishes only Debian (legal review); publish-image refuses any other profile for a release.
-        profile: ${{ fromJSON(inputs.tag != '' && '["debian"]' || inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["ubuntu", "debian", "debian-light", "mint"]') }}
+        profile: ${{ fromJSON(inputs.tag != '' && '["debian"]' || inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["ubuntu", "debian", "mint"]') }}
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}

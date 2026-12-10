@@ -95,13 +95,6 @@ jobs:
             checks: false
             modes: all
             mirror: ''
-          # Experimental: Debian with IceWM. Its checks run the IceWM versions of the desktop checks.
-          - name: debian-light
-            profile: debian-light
-            perf: true
-            checks: true
-            modes: all
-            mirror: ''
           - name: mint
             profile: mint
             perf: true
@@ -238,7 +231,7 @@ jobs:
             cat "$log_dir/${boot_modes[$i]}.log"
           done
           exit "$failed"
-      # The checks suite knows the Ubuntu profile (Xubuntu menu paths) and the IceWM one; the others do not run it.
+      # The checks suite knows the Ubuntu profile (Xubuntu menu paths); the others do not run it.
       - name: Run the checks suite in QEMU
         if: matrix.checks
         run: |
