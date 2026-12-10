@@ -270,6 +270,62 @@ fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
 }
 
 #[test]
+fn the_queue_stays_open_to_producers_while_an_old_boot_is_probed() {
+    use ck_protocol::MAX_OFFLINE_BOOTS;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let (pushed, wait) = std::sync::mpsc::channel::<()>();
+    let hub = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("probe request");
+        let mut buffer = [0_u8; 8192];
+        let _ = stream.read(&mut buffer);
+        // The Hub answers only once a producer has added an event during the probe.
+        let produced = wait.recv_timeout(Duration::from_secs(3)).is_ok();
+        let body = br#"{"accepted":1}"#;
+        let head = format!(
+            "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+        produced
+    });
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &base);
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let (stick, boot) = {
+        let (stick, boot) = uplink.identity();
+        (stick.clone(), boot.to_owned())
+    };
+    for i in 0..=MAX_OFFLINE_BOOTS {
+        queue
+            .push(
+                &stick,
+                &format!("archived-{i:02}"),
+                EventKind::Login,
+                json!({"handle":"test"}),
+                time(),
+            )
+            .expect("old event");
+        queue.archive((i + 1) as u64).expect("ingress receipt");
+    }
+    let producer = Queue::open_system(root).expect("second handle");
+    let worker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        producer
+            .push(&stick, &boot, EventKind::Message, json!({}), time())
+            .expect("an event during the probe");
+        let _ = pushed.send(());
+    });
+    let _ = uplink.maintain_session(Some(&queue), time(), std::time::Instant::now());
+    worker.join().expect("producer");
+    assert!(hub.join().expect("hub"), "the probe held the queue lock");
+}
+
+#[test]
 #[allow(clippy::too_many_lines)] // Trace one credential across two boots and a separate uploader.
 fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
     use ck_protocol::{
