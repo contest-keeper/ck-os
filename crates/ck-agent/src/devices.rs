@@ -450,10 +450,12 @@ impl Reporter {
         let now = (digest, inventory.policy_in_force);
         let trigger = match &self.reported {
             None => Some(DeviceTrigger::Boot),
-            Some(old) if *old != now => self
-                .last_change
-                .is_none_or(|at| at.elapsed() >= CHANGE_EVERY)
-                .then_some(DeviceTrigger::Change),
+            // The controls going out of force is never held back: only a flapping device is.
+            Some(old) if *old != now => (old.1 != now.1
+                || self
+                    .last_change
+                    .is_none_or(|at| at.elapsed() >= CHANGE_EVERY))
+            .then_some(DeviceTrigger::Change),
             Some(_) => None,
         };
         if let Some(trigger) = trigger {
@@ -763,13 +765,9 @@ mod tests {
             [DeviceTrigger::Boot, DeviceTrigger::Change]
         );
         assert_eq!(devices_sha256(&reports[1].devices), changed);
-        // The controls going out of force is a change too, though no device differs. The flap limit holds it back
-        // until its window is over.
+        // The controls going out of force is a change too, though no device differs, and the flap limit does not
+        // hold it back.
         put(dir.path(), "etc/ck/block-bluetooth", "");
-        reporter.last_scan = None;
-        reporter.round(dir.path(), &queue, (&stick, "boot-1"));
-        assert_eq!(queue.pending().expect("pending").len(), 2);
-        reporter.last_change = None;
         reporter.last_scan = None;
         reporter.round(dir.path(), &queue, (&stick, "boot-1"));
         let last = queue.pending().expect("pending").pop().expect("event").1;

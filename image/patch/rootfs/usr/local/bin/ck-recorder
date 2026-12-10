@@ -95,7 +95,7 @@ drop_claim() {
 
 encoder_failed() {
   # $1 says which stage failed, so the journal tells a bad capture from a bad encryption or a failed move.
-  [ "$stopping" = 1 ] || echo "screen-record: $1 failed" >&2
+  [ "$stopping" = 1 ] || echo "screen-record: ${1:-the capture} failed" >&2
   drop_claim
   [ "$stopping" = 1 ] || set_state failed
 }
@@ -185,9 +185,8 @@ capture_encrypted() {
   # Let ffmpeg handle SIGTERM first. Age must drain the pipe and finish authenticating the partial clip.
   ffmpeg "$@" pipe:1 | (trap '' TERM; encrypt_recording) >"$encrypted_partial"
   statuses=("${PIPESTATUS[@]}")
-  [ "$stopping" = 1 ] || [ "${statuses[0]}${statuses[1]}" = 00 ] ||
-    echo "screen-record: ffmpeg exited ${statuses[0]}, encryption exited ${statuses[1]}" >&2
   if [ "${statuses[1]}" != 0 ] || { [ "$MODE" = snapshots ] && [ "${statuses[0]}" != 0 ]; }; then
+    echo "screen-record: ffmpeg exited ${statuses[0]}, encryption exited ${statuses[1]}" >&2
     rm -f -- "$encrypted_partial"
     return 1
   fi
