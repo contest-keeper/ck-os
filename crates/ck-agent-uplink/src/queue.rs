@@ -178,9 +178,14 @@ impl Queue {
             EventKind::SelfTest => "self_test",
             EventKind::Fallback => "fallback",
             EventKind::Pause => "pause",
+            EventKind::Devices => "devices",
             _ => return Ok(()),
         };
-        let item = serde_json::json!({"boot_id": event.boot_id, "seq": event.seq, "payload": event.payload});
+        let item = if event.kind == EventKind::Devices {
+            device_summary(event)
+        } else {
+            serde_json::json!({"boot_id": event.boot_id, "seq": event.seq, "payload": event.payload})
+        };
         let line =
             crate::evidence::append(root, recipient, &event.boot_id, event.sent_at, label, &item)
                 .map_err(|e| queue_error("writing the evidence log", &e))?;
@@ -761,6 +766,29 @@ fn event_file(counter: u64) -> String {
     format!("event-{counter:012}.json")
 }
 
+/// What the evidence log keeps of a `devices` event: the counts and the control state, not the inventory
+/// (a full report can be far larger than an evidence line; the Hub's history has the inventory).
+fn device_summary(event: &Event) -> Value {
+    let devices = event.payload["devices"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let count = |field: &str, wanted: bool| {
+        devices
+            .iter()
+            .filter(|d| d[field].as_bool() == Some(wanted))
+            .count()
+    };
+    serde_json::json!({
+        "boot_id": event.boot_id,
+        "seq": event.seq,
+        "trigger": event.payload["trigger"],
+        "policy_in_force": event.payload["policy_in_force"],
+        "devices": devices.len(),
+        "not_allowed": count("allowed", false),
+        "blocked": count("blocked", true),
+    })
+}
+
 fn queue_error(what: &str, error: &std::io::Error) -> Error {
     Error::Queue(format!("{what}: {error}"))
 }
@@ -855,6 +883,39 @@ mod tests {
                 EventKind::Login
             ]
         );
+    }
+
+    #[test]
+    fn a_devices_event_is_kept_as_counts_so_a_big_inventory_fits_the_log() {
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-10T09:00:00Z".parse().expect("time");
+        let root = tempfile::tempdir().expect("root");
+        let recipient = {
+            #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+            age::x25519::Identity::generate().to_public().to_string()
+        };
+        let queue = evidence_queue(root.path(), Some(recipient));
+        let device = |allowed, blocked| serde_json::json!({"bus": "usb", "class": "storage", "name": "n".repeat(80), "allowed": allowed, "blocked": blocked});
+        let mut devices = vec![device(true, false); 100];
+        devices.push(device(false, true));
+        let payload =
+            serde_json::json!({"trigger": "change", "policy_in_force": true, "devices": devices});
+        let event = queue
+            .push(&stick, "boot-1", EventKind::Devices, payload, now)
+            .expect("push");
+        let summary = device_summary(&event);
+        assert_eq!(summary["devices"], 101);
+        assert_eq!(summary["not_allowed"], 1);
+        assert_eq!(summary["blocked"], 1);
+        assert_eq!(summary["trigger"], "change");
+        assert!(summary.get("payload").is_none());
+        let kinds: Vec<_> = queue
+            .pending()
+            .expect("pending")
+            .into_iter()
+            .map(|(_, event)| event.kind)
+            .collect();
+        assert_eq!(kinds, [EventKind::Devices, EventKind::Evidence]);
     }
 
     #[test]
