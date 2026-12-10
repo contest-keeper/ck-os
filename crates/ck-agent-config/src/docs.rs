@@ -42,11 +42,37 @@ pub fn clear_docs_ready(root: &Root) -> Result<(), Error> {
 
 pub fn apply_docs(root: &Root, config: &Loaded) -> Result<(), Error> {
     if !config.verified || config.config.settings.docs.is_empty() {
-        return Ok(());
+        return clear_docs_cache(root);
     }
     prepare(root, config)
         .map_err(|error| Error::io("verifying the offline documentation", error))?;
     write(root, READY, b"1\n", 0o644)
+}
+
+/// Frees the cached library when no verified docs are selected, so it cannot starve the recorder
+/// of CKSTATE space (the cache may hold up to 768 MiB of about 1.2 GiB).
+pub fn clear_docs_cache(root: &Root) -> Result<(), Error> {
+    clear_cache(root).map_err(|error| Error::io("clearing the offline documentation cache", error))
+}
+
+fn clear_cache(root: &Root) -> io::Result<()> {
+    // CKSTATE may be edited offline: never delete through a changed ancestor.
+    for ancestor in ["/var", "/var/lib", "/var/lib/ck", STORE] {
+        let path = root.path(ancestor);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => check_directory(&path, root.is_real_root(), None)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
+    let store = root.path(STORE);
+    let current = store.join("current");
+    // Never delete a tree that is already mounted under /opt/ck-docs.
+    let staging = clear_tree(&store.join("staging"));
+    if root.is_real_root() && is_published(root, &current)? {
+        return staging;
+    }
+    clear_tree(&current).and(staging)
 }
 
 fn prepare(root: &Root, config: &Loaded) -> io::Result<()> {
@@ -569,6 +595,8 @@ mod tests {
         ] {
             assert!(inspect(tar_member("entry", kind, 0o644, b"")).is_err());
         }
+        let deep = vec!["d"; MAX_PATH_DEPTH + 1].join("/");
+        assert!(inspect(tar_member(&deep, tar::EntryType::Regular, 0o644, b"")).is_err());
         assert!(inspect(tar_member("entry", tar::EntryType::Regular, 0o4755, b"")).is_err());
         let duplicated = [
             tar_member("./entry", tar::EntryType::Regular, 0o644, b""),

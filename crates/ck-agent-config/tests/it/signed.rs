@@ -161,6 +161,34 @@ fn only_the_signed_archive_is_published_and_a_changed_cache_is_rebuilt() {
 }
 
 #[test]
+fn the_docs_cache_is_cleared_when_docs_are_removed_or_unsigned() {
+    let key = ConfigSigningKey::generate();
+    for signed in [true, false] {
+        let keys = if signed { vec![&key] } else { vec![] };
+        let stick = Stick::new(&keys);
+        let store = stick.path("var/lib/ck/docs");
+        let seed = |stick: &Stick| {
+            fs::create_dir_all(stick.path("var/lib/ck/docs/current/notes")).unwrap();
+            fs::create_dir_all(stick.path("var/lib/ck/docs/staging")).unwrap();
+            fs::write(stick.path("var/lib/ck/docs/current/notes/a.txt"), b"x").unwrap();
+        };
+        // A stick that never had a cache is fine.
+        if signed {
+            stick.put_signed(&key, SETTINGS);
+        } else {
+            stick.put(SETTINGS);
+        }
+        let booted = load_for_boot(&stick.root).expect("settings");
+        apply_docs(&stick.root, &booted.loaded).expect("nothing to clear");
+        seed(&stick);
+        apply_docs(&stick.root, &booted.loaded).expect("clear the cache");
+        assert!(!store.join("current").exists());
+        assert!(!store.join("staging").exists());
+        assert!(store.exists());
+    }
+}
+
+#[test]
 fn an_edited_file_is_refused_and_the_last_verified_settings_stay() {
     let key = ConfigSigningKey::generate();
     let stick = Stick::new(&[&key]);
