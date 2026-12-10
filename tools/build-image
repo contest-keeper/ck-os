@@ -325,6 +325,7 @@ rm -f "$IMG" "$IMG.zst" "$IMG.zst.sha256" "$OUT/keeper-os-$VERSION.build.txt" "$
 truncate -s "$SIZE" "$IMG"
 # Keep the 128 MiB ESP directly before CKCONFIG for Forge's thin image. An older or unsigned agent image
 # cannot use a signed docs archive, so it retains the legacy layout without the capability marker.
+# The marker is the agent's --help text; crates/ck-agent/tests/it/capabilities.rs fails if it and this line drift.
 config_size=16MiB
 config_fat=16
 if [[ -n $CONFIG_PUBLIC_KEYS ]] && grep -aFq 'Unpacks signed archives (offline docs 1).' "$AGENT"; then
