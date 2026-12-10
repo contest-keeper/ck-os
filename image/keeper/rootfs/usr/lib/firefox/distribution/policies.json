@@ -16,7 +16,7 @@
     },
     "WebsiteFilter": {
       "Block": ["file:///*", "view-source:*", "ftp://*"],
-      "Allow": ["file:///opt/ck-docs/*"]
+      "Exceptions": ["file:///opt/ck-docs/*"]
     },
     "Bookmarks": [{ "Placement": "toolbar", "Title": "Documentation", "URL": "file:///opt/ck-docs/index.html" }],
     "ExtensionSettings": {

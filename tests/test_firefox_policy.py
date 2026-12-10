@@ -20,7 +20,7 @@ class FirefoxPolicyTests(unittest.TestCase):
     def test_only_the_documentation_tree_is_allowed_under_file_urls(self):
         website_filter = POLICIES["WebsiteFilter"]
         self.assertIn("file:///*", website_filter["Block"])
-        self.assertEqual(website_filter["Allow"], ["file:///opt/ck-docs/*"])
+        self.assertEqual(website_filter["Exceptions"], ["file:///opt/ck-docs/*"])
 
     def test_the_patch_drops_the_old_saved_policies(self):
         # ck-config rebuilds the policies from this copy, so a stick configured before the patch would lose the new ones.
