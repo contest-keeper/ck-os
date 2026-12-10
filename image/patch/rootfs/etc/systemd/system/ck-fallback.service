@@ -1,0 +1,23 @@
+[Unit]
+Description=Keeper OS: temporary network fallback
+BindsTo=ck-uplink.service
+After=ck-uplink.service ck-fallback-reset.service squid.service
+Requires=ck-fallback-reset.service
+
+[Service]
+Type=oneshot
+Slice=cknet.slice
+RuntimeDirectory=ck-fallback
+RemainAfterExit=yes
+TimeoutStartSec=50s
+TimeoutStopSec=55s
+ExecStart=/usr/local/bin/ck-agent fallback open
+# Also runs after a failed start, so an interrupted setup cannot leave partial settings behind.
+ExecStopPost=/usr/bin/systemctl start ck-fallback-close.service
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/ck /etc/polkit-1/rules.d /etc/squid /usr/lib/firefox/distribution
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

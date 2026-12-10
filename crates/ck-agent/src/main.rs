@@ -20,6 +20,7 @@ mod bluetooth;
 mod connectivity;
 mod countdown;
 mod fallback;
+mod fallback_actions;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -68,6 +69,8 @@ enum Command {
         #[arg(long)]
         once: bool,
     },
+    /// Apply or clean up the temporary network policy through the root systemd service.
+    Fallback { action: fallback_actions::Action },
     /// Upload a batch of completed recordings and apply local retention
     UploadRecordings {
         /// The folder that stands for / in tests
@@ -140,6 +143,7 @@ fn main() -> ExitCode {
         Command::Countdown { line } => countdown::show(line),
         Command::ApplyConfig { root } => apply_config(&Root::new(root)),
         Command::Uplink { root, once } => uplink(&root, once),
+        Command::Fallback { action } => fallback_actions::run(action),
         Command::UploadRecordings { root } => upload_recordings(&root),
         Command::EncryptRecording { recipient } => encrypt_recording(&recipient),
         Command::Enqueue {
@@ -619,7 +623,18 @@ fn report_uplink(
     let mut stuck = 0_u32;
     let mut notice = offline::Notice::default();
     let mut fallback = fallback::Monitor::default();
+    let fallback_queue = queue
+        .as_deref()
+        .filter(|_| fallback_actions::supported(root));
     loop {
+        if let Some(queue) = fallback_queue {
+            uplink.set_fallback_proxy(fallback.close_at_deadline(
+                queue,
+                &uplink,
+                uplink.contest_window(),
+                countdown.offset_ms(),
+            ));
+        }
         if let Err(error) =
             uplink.maintain_session(queue.as_deref(), now(), std::time::Instant::now())
         {
@@ -639,6 +654,11 @@ fn report_uplink(
             heartbeat
                 .capabilities
                 .push(ck_protocol::capability::SELF_TEST.to_owned());
+        }
+        if fallback_queue.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::FALLBACK.to_owned());
         }
         let sent_at = now();
         let result = uplink.send_heartbeat(url, &heartbeat);
@@ -688,7 +708,10 @@ fn report_uplink(
             };
         }
         let heard = (result.as_ref().err(), delivered, countdown.offset_ms());
-        fallback.after_heartbeat(root, uplink.settings(), window, heard);
+        if let Some(queue) = fallback_queue {
+            uplink
+                .set_fallback_proxy(fallback.after_heartbeat(root, &uplink, queue, window, heard));
+        }
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
             0
@@ -704,9 +727,8 @@ fn report_uplink(
                 hub_commands::tell_contestant,
             );
         }
-        std::thread::sleep(
-            uplink.session_wait(std::time::Instant::now(), uplink.wait_after(stuck)),
-        );
+        let wait = uplink.session_wait(std::time::Instant::now(), uplink.wait_after(stuck));
+        std::thread::sleep(fallback.wait(wait, window, countdown.offset_ms()));
     }
 }
 

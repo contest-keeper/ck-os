@@ -1,0 +1,17 @@
+[Unit]
+Description=Keeper OS: restore the venue network policy
+
+[Service]
+Type=oneshot
+Slice=cknet.slice
+TimeoutStartSec=45s
+Restart=on-failure
+RestartSec=3s
+ExecStart=/usr/local/bin/ck-agent fallback close
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/ck /etc/NetworkManager /etc/polkit-1/rules.d /etc/squid /usr/lib/firefox/distribution /run/NetworkManager
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

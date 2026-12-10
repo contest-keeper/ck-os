@@ -138,7 +138,11 @@ pub struct Uplink {
     session_retry: Option<Instant>,
     bound_boots: BTreeSet<String>,
     boot_probe_cursor: usize,
+    fallback_proxy: bool,
 }
+
+/// Squid's fallback-only CONNECT listener. The network lock admits only the trusted slice here.
+pub const FALLBACK_PROXY: &str = "http://127.0.0.1:313";
 
 impl Uplink {
     /// Reads the settings the agent applied. `root` is `/` on the stick, a folder in tests.
@@ -186,7 +190,27 @@ impl Uplink {
             session_retry: None,
             bound_boots: BTreeSet::new(),
             boot_probe_cursor: 0,
+            fallback_proxy: false,
         })
+    }
+
+    /// When DNS is pinned to Squid, tunnel trusted Hub requests through it with TLS still end-to-end.
+    pub fn set_fallback_proxy(&mut self, open: bool) {
+        self.fallback_proxy = open;
+    }
+
+    /// The signed HTTPS authority to admit on the protected fallback listener.
+    #[must_use]
+    pub fn fallback_hub(&self) -> Option<String> {
+        let url = self.url()?.parse::<ureq::http::Uri>().ok()?;
+        let authority = url.authority()?;
+        if url.scheme_str() != Some("https") || !enrolment::permits_secret(&url.to_string()) {
+            return None;
+        }
+        let host = authority.host();
+        host.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+            .then(|| format!("{host}:{}", authority.port_u16().unwrap_or(443)))
     }
 
     /// The address heartbeats go to, or `None` when the admin set no server (no reporting).
@@ -522,9 +546,12 @@ impl Uplink {
         if self.enrolment_pending()? {
             return Err(Error::EnrolmentPending);
         }
-        // `proxy(None)`: the Hub is reached directly, whatever the session's proxy settings say.
+        // Ignore the session's proxy settings; only the root-only fallback listener is trusted.
+        let proxy = self
+            .fallback_proxy
+            .then(|| ureq::Proxy::new(FALLBACK_PROXY).expect("fixed proxy URL"));
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
+            .proxy(proxy)
             // An answer from somewhere else (a venue's login page) is not the Hub's answer.
             .max_redirects(0)
             .http_status_as_error(false)
