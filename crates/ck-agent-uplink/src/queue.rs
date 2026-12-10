@@ -50,6 +50,8 @@ const MAX_SENT: usize = 20_000;
 /// The `.sent` copies may take this part of the machine's RAM together (one part in this many), so
 /// a long contest cannot fill the memory the system and the browser need.
 const SENT_RAM_DIVISOR: u64 = 32;
+/// Space a file takes is counted in blocks of this size.
+const SENT_BLOCK: u64 = 4096;
 
 /// The most bytes the `.sent` copies may take on a machine with `total_ram` bytes of memory.
 fn sent_cap_bytes(total_ram: u64) -> u64 {
@@ -117,7 +119,15 @@ impl Queue {
             dir,
             root: None,
             recipient: None,
-            sent_cap: total_ram_bytes().map_or(u64::MAX, sent_cap_bytes),
+            sent_cap: total_ram_bytes().map_or_else(
+                || {
+                    tracing::warn!(
+                        "the RAM size is unknown, the sent copies are limited by count only"
+                    );
+                    u64::MAX
+                },
+                sent_cap_bytes,
+            ),
         })
     }
 
@@ -687,7 +697,11 @@ impl Queue {
         sent.sort();
         let mut kept: Vec<(PathBuf, u64)> = sent
             .into_iter()
-            .filter_map(|path| Some((path.clone(), fs::metadata(path).ok()?.len())))
+            .filter_map(|path| {
+                // A file takes whole blocks, so a few hundred bytes still cost a block.
+                let len = fs::metadata(&path).ok()?.len().div_ceil(SENT_BLOCK) * SENT_BLOCK;
+                Some((path, len))
+            })
             .collect();
         let mut total: u64 = kept.iter().map(|(_, len)| len).sum();
         let mut oldest = 0;
@@ -887,7 +901,7 @@ mod tests {
         for name in others {
             fs::write(file(name), vec![b'x'; 1000]).expect("other file");
         }
-        queue.sent_cap = 250;
+        queue.sent_cap = 2 * SENT_BLOCK;
         queue.prune_aside();
         assert!(!file("event-000000000001.sent").exists());
         assert!(!file("event-000000000002.sent").exists());
