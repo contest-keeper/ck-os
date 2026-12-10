@@ -18,13 +18,25 @@ class WorkflowPermissionTests(unittest.TestCase):
     def setUp(self):
         self.image = (WORKFLOWS / "keeper-image.yml").read_text(encoding="utf-8")
 
-    def test_only_the_image_job_gets_the_identity_token(self):
+    def test_the_agent_build_does_not_get_an_identity_token(self):
         top = self.image.split("\njobs:", 1)[0]
         self.assertNotIn("id-token", top, "the workflow-level permissions give every job a token")
         self.assertNotIn("id-token", job(self.image, "build-agent"))
         image = job(self.image, "image")
         self.assertIn("id-token: write", image)
         self.assertIn("contents: read", image)
+
+    def test_docs_attestation_and_azure_publication_use_separate_jobs(self):
+        build = job(self.image, "build-docs")
+        publish = job(self.image, "publish-docs")
+        self.assertIn("attestations: write", build)
+        self.assertNotIn("environment:", build)
+        self.assertNotIn("azure/login", build)
+        self.assertIn("needs: build-docs", publish)
+        self.assertIn("environment:", publish)
+        self.assertIn("CK_IMAGE_PUBLISH_ENABLED", publish)
+        self.assertIn("azure/login", publish)
+        self.assertNotIn("attestations: write", publish)
 
     def test_the_release_files_job_does_not_keep_the_checkout_token(self):
         release = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")

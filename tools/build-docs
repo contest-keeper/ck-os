@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Build the pinned offline reference books and their Hub catalog."""
+
+import argparse
+import hashlib
+from html import escape
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from urllib.parse import unquote, urlsplit
+from urllib.request import urlopen
+
+from lxml import html
+
+
+CPP_VERSION = "20190607"
+CPP_SOURCE = "https://api.opensuse.org/public/source/openSUSE:Leap:15.4/cppreference-doc/cppreference-doc-20190607.tar.xz"
+CPP_SHA256 = "bd010ac2a3a8ba7e74cb247ea852e39fc7f37b08de2aaf50f2de17ea3832c432"
+# Verbatim copies of https://creativecommons.org/licenses/by-sa/3.0/legalcode.txt
+# and https://www.gnu.org/licenses/fdl-1.3.txt keep the offline legal text independent of network availability.
+CPP_LICENCES = (
+    ("CC-BY-SA-3.0.txt", "3f941b3b89cf7b8370ceb83cc76d2120d471b58735d8ca60238a751a48d7f72f"),
+    ("GFDL-1.3.txt", "110535522396708cea37c72a802c5e7e81391139f5f7985631c93ef242b206a4"),
+)
+PYTHON_VERSION = "3.14.11"
+PYTHON_SOURCE = f"https://www.python.org/ftp/python/doc/{PYTHON_VERSION}/python-{PYTHON_VERSION}-docs-html.tar.bz2"
+PYTHON_SHA256 = "e5e73fae8f0490d876e80d52cbbc40e18f70b87f046c3fbb89ef3ee784ae982a"
+PYTHON_NOTICES = (
+    ("Python-docs-theme", "python/python-docs-theme/2026.9.1/LICENSE",
+     "971ffd0aca2b95806ef5cc3dec55fe0355671c79abc24f87fa3c9d6412655a66"),
+    ("Sphinx", "sphinx-doc/sphinx/v9.1.1/LICENSE.rst",
+     "802b61d8e268d296d5569de4eb4f5852373e51250100bd5a4087040c4d886de2"),
+    ("Pygments", "pygments/pygments/2.20.0/LICENSE",
+     "a9d66f1d526df02e29dce73436d34e56e8632f46c275bbdffc70569e882f9f17"),
+    ("Snowball", "snowballstem/snowball/v3.0.1/COPYING",
+     "f6f9e4c0e737728ca980de8595ded046d5e077017c1bb0ee05dc794a01434dae"),
+    ("Vazirmatn", "rastikerdar/vazirmatn/v33.003/OFL.txt",
+     "17e355067c8284f47743a1ee3b1ef7ff684ff0601eda357f9353b10b3016ab31"),
+)
+DIAGRAM = re.compile(r"(?:(?:[0-9]+px-)?math|range|std)-[a-zA-Z0-9_-]+\.(?:png|svg)")
+STYLE = """body { font: 1rem/1.5 system-ui, sans-serif; max-width: 76rem; margin: auto; padding: 1rem; }
+pre { overflow: auto; background-color: #efefef; padding: .6rem; }
+table { border-collapse: collapse; }
+th, td { padding: .15rem .45rem; vertical-align: top; }
+.t-mark-rev { font-weight: bold; }
+img { max-width: 100%; }
+"""
+
+
+def sha256(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def download(url, digest, path):
+    # Both pinned source archives are under 9 MiB. Bound the download before trusting its hash.
+    limit = 16 * 1024 * 1024
+    with urlopen(url, timeout=60) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"SHA-256 mismatch for {url}")
+    path.write_bytes(data)
+
+
+def extract(url, digest, directory):
+    archive = directory / url.rsplit("/", 1)[-1]
+    download(url, digest, archive)
+    with tarfile.open(archive) as source:
+        members = source.getmembers()
+        # A pinned upstream input should contain regular files and directories only.
+        if any(not (member.isfile() or member.isdir()) for member in members):
+            raise ValueError(f"unexpected file type in {archive.name}")
+        source.extractall(directory, members=members, filter="data")
+
+
+def page(title, content):
+    return (f'<!doctype html>\n<html lang="en"><meta charset="utf-8"><title>{escape(title)}</title>\n'
+            f'<h1>{escape(title)}</h1>\n{content}\n</html>\n')
+
+
+def local_target(root, page_path, link):
+    target = urlsplit(link)
+    if target.scheme or target.netloc or not target.path:
+        return None
+    path = (page_path.parent / unquote(target.path)).resolve()
+    return path if path.is_relative_to(root) else None
+
+
+def static_reference(source, book):
+    for diagram in (source / "common/images").rglob("*"):
+        if diagram.is_file() and DIAGRAM.fullmatch(diagram.name):
+            target = book / diagram.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(diagram, target)
+    (book / "reference.css").write_text(STYLE, encoding="utf-8")
+
+    for original in (source / "en").rglob("*.html"):
+        result = book / original.relative_to(source)
+        document = html.parse(str(original), html.HTMLParser(encoding="utf-8")).getroot()
+        # Reuse the reference content without MediaWiki code, remote search widgets or skin assets.
+        for node in document.xpath("//script | //style | //link | //form | //iframe | //comment()"):
+            node.getparent().remove(node)
+        for node in document.iter():
+            for key in list(node.attrib):
+                if key.startswith("on") or node.attrib[key].lstrip().lower().startswith("javascript:"):
+                    del node.attrib[key]
+        for node in document.xpath("//img[@src]"):
+            target = local_target(book, result, node.get("src"))
+            if target is None or not target.is_file():
+                node.drop_tree()
+        stylesheet = os.path.relpath(book / "reference.css", result.parent)
+        document.find("head").append(html.Element("link", rel="stylesheet", href=stylesheet))
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_bytes(html.tostring(document, encoding="UTF-8", doctype="<!doctype html>"))
+
+
+def verify_reference(book):
+    attribution = html.parse(str(book / "ATTRIBUTION.html"))
+    links = set(attribution.xpath("//a/@href"))
+    for licence, digest in CPP_LICENCES:
+        relative = f"licenses/{licence}"
+        file = book / relative
+        if relative not in links or not file.is_file() or sha256(file) != digest:
+            raise ValueError(f"the offline reference needs the complete local licence {licence}")
+    landing = html.parse(str(book / "index.html"))
+    if landing.xpath("//a/@href")[:2] != ["en/c.html", "en/cpp.html"]:
+        raise ValueError("the C and C++ links are missing from the offline index")
+    for entry, nested in (("en/c.html", "en/c/language/if.html"),
+                          ("en/cpp.html", "en/cpp/language/if.html")):
+        if not (book / entry).is_file() or not (book / nested).is_file():
+            raise ValueError(f"the reference is missing {entry} or {nested}")
+    for relative, expected in (
+        ("en/c/io/fprintf.html", "en/cpp/io/c/printf.html"),
+        ("en/cpp/io/c/fprintf.html", "en/c/io/fprintf.html"),
+    ):
+        path = book / relative
+        links = html.parse(str(path)).xpath("//a/@href")
+        if book / expected not in {local_target(book, path, link) for link in links}:
+            raise ValueError(f"{relative} cannot reach its counterpart {expected}")
+    path = book / "en/cpp/error/underflow_error.html"
+    images = html.parse(str(path)).xpath("//img/@src")
+    if not any((image := local_target(book, path, link)) and image.is_file() for link in images):
+        raise ValueError("the C++ exception inheritance diagram is not available offline")
+    version = html.parse(str(book / "en/cpp/language/if.html"))
+    if not version.xpath('//*[contains(@class, "t-since-cxx17") and contains(text(), "since C++17")]'):
+        raise ValueError("the C++17 version annotations are missing")
+    macro = html.parse(str(book / "en/c/numeric/math/NAN.html"))
+    function = html.parse(str(book / "en/c/numeric/math/nan.2.html"))
+    if macro.xpath("string(//h1)").strip() != "NAN" or "nanf" not in function.xpath("string(//h1)"):
+        raise ValueError("the C NAN macro and nan function need separate case-insensitive filenames")
+
+
+def cppreference(working):
+    extract(CPP_SOURCE, CPP_SHA256, working)
+    source = working / f"cppreference-doc-{CPP_VERSION}"
+    preprocessor = source / "commands/preprocess.py"
+    text = preprocessor.read_text(encoding="utf-8")
+    edits = (
+        # Both languages ship together, so keep the original cross-reference rows.
+        ("    remove_see_also(html)\n", ""),
+        # Give case-colliding pages the same aliases on every build filesystem.
+        ("for fn in (result.get(s, s) for s in filenames):",
+         "for fn in (result.get(s, s) for s in sorted(filenames)):")
+    )
+    for before, after in edits:
+        if text.count(before) != 1:
+            raise ValueError(f"unexpected pinned cppreference source near {before.strip()}")
+        text = text.replace(before, after)
+    preprocessor.write_text(text, encoding="utf-8")
+    # The upstream shebang must find the interpreter that has the build's pinned lxml installed.
+    env = dict(os.environ, PATH=os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"])))
+    try:
+        subprocess.run(["make", "doc_html"], cwd=source, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, env=env, check=True)
+    except subprocess.CalledProcessError as error:
+        diagnostics = "\n".join(error.stdout.splitlines()[-25:])
+        raise ValueError(f"cppreference HTML build failed:\n{diagnostics}") from error
+    book = working / "cppreference"
+    book.mkdir()
+    static_reference(source / "output/reference", book)
+    licences = book / "licenses"
+    licences.mkdir()
+    for licence, _ in CPP_LICENCES:
+        shutil.copyfile(Path(__file__).with_name("cppreference-licences") / licence, licences / licence)
+    (book / "index.html").write_text(page("cppreference", """<ul>
+<li><a href="en/c.html">C reference</a></li>
+<li><a href="en/cpp.html">C++ reference</a></li>
+<li><a href="ATTRIBUTION.html">Attribution and licence</a></li>
+</ul>"""), encoding="utf-8")
+    (book / "ATTRIBUTION.html").write_text(page("cppreference attribution", f"""<p>Reference pages and diagrams by
+<a href="https://en.cppreference.com/">cppreference.com contributors</a>. Released under the
+<a href="licenses/CC-BY-SA-3.0.txt">Creative Commons Attribution-ShareAlike 3.0 Unported licence</a>
+and the <a href="licenses/GFDL-1.3.txt">GNU Free Documentation License</a>.
+Redistributed adaptations must preserve the applicable licence terms.</p>
+<p>Built from the official 7 June 2019 source archive,
+<a href="{escape(CPP_SOURCE)}">retained by openSUSE</a>. The offline build retains the reference content,
+local links, diagrams, and version annotations. Keeper OS gave case-colliding pages stable filenames, removed
+site scripts, search forms, skin assets and fonts, and added a local stylesheet and entry page.
+<a href="CONTENTS.txt">Package contents</a>.</p>"""), encoding="utf-8")
+    verify_reference(book)
+    return book
+
+
+def python_docs(working):
+    extract(PYTHON_SOURCE, PYTHON_SHA256, working)
+    book = working / f"python-{PYTHON_VERSION}-docs-html"
+    notice = book / "license.html"
+    if (not (book / "index.html").is_file()
+            or "Copyright © 2001 Python Software Foundation" not in notice.read_text(encoding="utf-8")):
+        raise ValueError("the official Python index or licence notice is missing")
+    licences = book / "licenses"
+    licences.mkdir()
+    for name, location, digest in PYTHON_NOTICES:
+        download(f"https://raw.githubusercontent.com/{location}", digest, licences / f"{name}.txt")
+    links = "\n".join(f'<li><a href="licenses/{name}.txt">{name}</a></li>' for name, _, _ in PYTHON_NOTICES)
+    (book / "ATTRIBUTION.html").write_text(page("Python documentation attribution", f"""<p>Python Software Foundation
+and Python documentation contributors. This package preserves the official
+<a href="{escape(PYTHON_SOURCE)}">Python {PYTHON_VERSION} HTML archive</a> and its
+<a href="license.html">licence and copyright notice</a>, with these additional notices for bundled assets.</p>
+<ul>{links}</ul><p><a href="CONTENTS.txt">Package contents</a>.</p>"""), encoding="utf-8")
+    return book
+
+
+def pack(book, output, slug, name, version, languages, license_name, source, attribution):
+    inventory = book / "CONTENTS.txt"
+    inventory.touch()
+    paths = sorted(book.rglob("*"))
+    inventory.write_text("".join(f"{path.relative_to(book).as_posix()}\n" for path in paths), encoding="utf-8")
+    tar_path = book.parent / f"{slug}.tar"
+    with tarfile.open(tar_path, "w") as archive:
+        for path in paths:
+            info = archive.gettarinfo(path, path.relative_to(book).as_posix())
+            if not (info.isfile() or info.isdir()):
+                raise ValueError(f"unexpected file type in the offline package: {path.name}")
+            info.uid = info.gid = info.mtime = 0
+            info.uname = info.gname = ""
+            info.mode = 0o755 if info.isdir() else 0o644
+            info.pax_headers = {}
+            if info.isfile():
+                with path.open("rb") as file:
+                    archive.addfile(info, file)
+            else:
+                archive.addfile(info)
+    zipped = book.parent / f"{slug}.tar.zst"
+    subprocess.run(["zstd", "-q", "-19", "-T1", str(tar_path), "-o", str(zipped)], check=True)
+    digest = sha256(zipped)
+    package_id = f"{slug}-{version}-{digest[:16]}"
+    filename = f"{package_id}.tar.zst"
+    size = zipped.stat().st_size
+    shutil.move(zipped, output / filename)
+    return {"id": package_id, "name": name, "languages": languages, "version": version,
+            "filename": filename, "blob": f"docs/{filename}", "size": size, "sha256": digest,
+            "license": license_name, "attribution": attribution, "source": source}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    output = parser.parse_args().output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="keeper-docs-") as temporary:
+        working = Path(temporary)
+        cpp = pack(cppreference(working), output, "cppreference", "C and C++ reference", CPP_VERSION, ["c", "cpp"],
+                   "CC-BY-SA-3.0", CPP_SOURCE, "cppreference.com contributors")
+        python = pack(python_docs(working), output, "python", "Python documentation", PYTHON_VERSION, ["python3"],
+                      "PSF-2.0", PYTHON_SOURCE, "Python Software Foundation and Python documentation contributors")
+    (output / "docs.json").write_text(json.dumps({"packages": [cpp, python]}, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

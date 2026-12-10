@@ -115,6 +115,43 @@ class ImagePublishTests(unittest.TestCase):
     def storage(self):
         return json.loads(self.state.read_text())
 
+    def run_docs_publish(self):
+        return subprocess.run(
+            [sys.executable, PUBLISH, self.files, "--docs", "--account", "cktest"],
+            env=dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}",
+                     CK_TEST_STATE=str(self.state)),
+            text=True, capture_output=True,
+        )
+
+    def test_docs_catalog_is_published_after_verified_immutable_archives(self):
+        packages = []
+        for language in ("cpp", "python3"):
+            content = language.encode()
+            digest = hashlib.sha256(content).hexdigest()
+            package_id = f"{language}-1-{digest[:16]}"
+            name = f"{package_id}.tar.zst"
+            (self.files / name).write_bytes(content)
+            packages.append({"id": package_id, "filename": name, "blob": f"docs/{name}",
+                             "size": len(content), "sha256": digest})
+        manifest = self.files / "docs.json"
+        manifest.write_text(json.dumps({"packages": packages}))
+
+        last = self.files / packages[-1]["filename"]
+        last.write_bytes(b"corrupt")
+        refused = self.run_docs_publish()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("size or SHA-256", refused.stderr)
+        self.assertEqual(self.storage()["calls"], [])
+
+        last.write_bytes(b"python3")
+        published = self.run_docs_publish()
+        self.assertEqual(published.returncode, 0, published.stderr)
+        manifest_blob = "docs/docs.json"
+        self.assertEqual(self.uploaded(), [package["blob"] for package in packages] + [manifest_blob])
+        retry = self.run_docs_publish()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.uploaded().count(packages[0]["blob"]), 1)
+
     def test_staging_uses_the_hub_manifest_contract(self):
         run = self.run_publish()
         self.assertEqual(run.returncode, 0, run.stderr)
