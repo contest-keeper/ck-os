@@ -851,7 +851,7 @@ fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
         }
     }
 
-    for encrypt in [false, true] {
+    {
         let hub = fake_hub_replies(
             picture_upload_replies()
                 .into_iter()
@@ -862,13 +862,11 @@ fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
         let root = dir.path();
         machine(root, &hub.base);
         let identity = age::x25519::Identity::generate();
-        if encrypt {
-            let path = root.join("etc/ck/config.json");
-            let mut config: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
-            config["data_recipient"] = json!(identity.to_public().to_string());
-            fs::write(path, config.to_string()).expect("update settings");
-        }
+        let path = root.join("etc/ck/config.json");
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
+        config["data_recipient"] = json!(identity.to_public().to_string());
+        fs::write(path, config.to_string()).expect("update settings");
         let uplink = Uplink::load(root).expect("load");
         let queue = Queue::open(root.join("var/lib/ck/queue")).expect("queue");
         let time: Timestamp = "2026-11-18T10:01:00Z".parse().expect("time");
@@ -905,19 +903,30 @@ fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
             "snapshot",
         );
         for request in [&requests[1], &requests[4]] {
-            if encrypt {
-                assert_ne!(request.body, b"generated picture");
-                assert!(age::decrypt(&age::x25519::Identity::generate(), &request.body).is_err());
-                assert_eq!(
-                    age::decrypt(&identity, &request.body).expect("decrypt picture"),
-                    b"generated picture"
-                );
-            } else {
-                assert_eq!(request.body, b"generated picture");
-            }
+            assert_ne!(request.body, b"generated picture");
+            assert!(age::decrypt(&age::x25519::Identity::generate(), &request.body).is_err());
+            assert_eq!(
+                age::decrypt(&identity, &request.body).expect("decrypt picture"),
+                b"generated picture"
+            );
         }
         assert!(!root.join(RECORDINGS).exists());
     }
+}
+
+#[test]
+fn a_screenshot_without_a_recipient_is_refused_and_nothing_reaches_the_hub() {
+    let hub = fake_hub_replies(picture_upload_replies());
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let uplink = Uplink::load(root).expect("load");
+    assert!(matches!(
+        uplink.upload_screenshot("shot-1", b"generated picture"),
+        Err(ck_agent_uplink::RecordingError::NoRecipient)
+    ));
+    assert!(hub.requests.lock().expect("requests").is_empty());
+    assert!(!root.join(RECORDINGS).exists());
 }
 
 #[test]
