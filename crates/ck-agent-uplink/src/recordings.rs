@@ -5,7 +5,10 @@ use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{ENROL_SECRET_ID, LocalDateTime, STICK_HEADER, UploadMode, screenshot_file};
+use ck_protocol::{
+    ENROL_SECRET_ID, LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode,
+    screenshot_file,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use ureq::http::{Method, Request};
@@ -562,7 +565,13 @@ impl<'a> RecordingHub<'a> {
         let (stick, boot) = self.stick.identity();
         let session = BootSigner::load(&self.stick.root, stick, boot)
             .filter(|signer| signer.matches_config(&self.stick.settings_sha256));
-        let auth = session.as_ref().map(|session| session.sign(signed));
+        // Only the start (no path suffix) has a tag; the Hub verifies status, chunk and complete untagged.
+        let domain: &[u8] = if suffix.is_empty() {
+            UPLOAD_START_SIGNATURE_DOMAIN
+        } else {
+            b""
+        };
+        let auth = session.as_ref().map(|session| session.sign(domain, signed));
         // A rotating stick never uses its next credential as an upload key.
         if auth.is_none() && self.stick.session_secret_id != ENROL_SECRET_ID {
             return Err(RecordingError::SessionPending);

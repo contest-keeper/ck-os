@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use ck_agent_config::{Root, boot_secret_path, read_boot_secret};
 use ck_protocol::{
-    ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, MAX_OFFLINE_BOOTS, Refusal,
-    SECRET_ID_HEADER, SESSION_PATH, SESSION_SIGNATURE_DOMAIN, SIGNATURE_HEADER, SessionReply,
+    ENROL_SECRET_ID, EVENT_SIGNATURE_DOMAIN, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE,
+    MAX_OFFLINE_BOOTS, Refusal, SECRET_ID_HEADER, SESSION_PATH, SESSION_SIGNATURE_DOMAIN,
+    SIGNATURE_HEADER, SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED, SessionReply,
     SessionRequest, SignedCommand, StickId, Timestamp, is_valid_boot_id, is_valid_sha256,
 };
 use serde::{Deserialize, Serialize};
@@ -33,10 +34,24 @@ pub(crate) struct ReportSignature {
     pub(crate) secret_id: String,
     online: bool,
     signature: String,
+    /// Signed behind a domain tag (version 2). A signature queued before this field existed
+    /// reads as false and goes out as version 1, which is what it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    tagged: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 impl ReportSignature {
     pub(crate) fn headers(&self, builder: Builder) -> Builder {
+        let builder = if self.tagged {
+            builder.header(SIGNATURE_VERSION_HEADER, SIGNATURE_VERSION_TAGGED)
+        } else {
+            builder
+        };
         builder
             .header(SECRET_ID_HEADER, &self.secret_id)
             .header(
@@ -63,11 +78,14 @@ impl BootSigner {
         }
     }
 
-    pub(crate) fn sign(&self, body: &[u8]) -> ReportSignature {
+    /// An empty `domain` signs version 1 (the Hub's chunk, status and complete requests); a
+    /// report names its own tag.
+    pub(crate) fn sign(&self, domain: &[u8], body: &[u8]) -> ReportSignature {
         ReportSignature {
             secret_id: self.secret_id.clone(),
             online: self.next_secret_id.is_some(),
-            signature: ck_crypto::sign_tagged(b"", &self.key, body),
+            signature: ck_crypto::sign_tagged(domain, &self.key, body),
+            tagged: !domain.is_empty(),
         }
     }
 
@@ -274,7 +292,9 @@ impl Uplink {
             return false;
         };
         let body = event.canonical_bytes();
-        let auth = self.offline_signer(&event.boot_id).sign(&body);
+        let auth = self
+            .offline_signer(&event.boot_id)
+            .sign(EVENT_SIGNATURE_DOMAIN, &body);
         let Ok((status, answer)) = self.post_response(&url, &body, auth.headers(Builder::new()))
         else {
             return false;
@@ -513,8 +533,8 @@ mod tests {
             BootSigner::load(root, &stick, boot_id).expect("restart after committed rename");
         assert!(reopened.online());
         assert_eq!(
-            reopened.sign(b"check").signature,
-            candidate.sign(b"check").signature
+            reopened.sign(b"", b"check").signature,
+            candidate.sign(b"", b"check").signature
         );
         for file in entries().chain([
             runtime_file(root, &stick, true),

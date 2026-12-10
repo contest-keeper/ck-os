@@ -207,11 +207,8 @@ fn restrict_dns(resolvers: &[IpAddr]) -> Result<(), String> {
 
 fn close(live: bool) -> Result<(), String> {
     // Revoke first, including if setup failed before starting Squid.
-    let revoked = remove(Path::new(POLKIT))?;
+    remove(Path::new(POLKIT))?;
     remove(Path::new(POLKIT_PENDING))?;
-    if live && revoked {
-        capture_for(6, "systemctl", &["try-restart", "polkit.service"])?;
-    }
     let saved = match fs::read_to_string(PROFILES) {
         Ok(saved) => saved,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
@@ -222,6 +219,7 @@ fn close(live: bool) -> Result<(), String> {
         .ok_or("incomplete fallback profile list")?;
     let before: BTreeSet<&str> = profiles.lines().collect();
     if live {
+        capture_for(6, "systemctl", &["try-restart", "polkit.service"])?;
         delete_live_profiles(&before)?;
     }
     delete_saved_profiles(&before)?;
@@ -232,12 +230,13 @@ fn close(live: bool) -> Result<(), String> {
         if !venue.is_empty() {
             let _ = capture_for(5, "nmcli", &["--wait", "4", "connection", "up", venue]);
         }
-        reload_squid(false)?;
+        // The temporary permission and profiles are gone, so Squid can read system DNS again.
         capture_for(
             4,
             "nft",
             &["flush", "chain", "inet", "ck_netlock", "fallback_dns"],
         )?;
+        reload_squid(false)?;
     }
     remove(Path::new(PROFILES)).map(|_| ())
 }
@@ -330,8 +329,9 @@ pub(crate) fn needs_cleanup() -> bool {
 }
 
 fn reload_squid(open: bool) -> Result<(), String> {
-    capture_for(8, "systemctl", &["reload", "squid.service"])?;
-    for _ in 0..15 {
+    // Verify the listener ourselves so a slow systemd reload job cannot block recovery.
+    capture_for(5, "systemctl", &["reload", "--no-block", "squid.service"])?;
+    for _ in 0..25 {
         let result = program_output(
             1,
             "curl",
