@@ -4,8 +4,9 @@
 use std::fs;
 
 use ck_agent_config::{
-    Error, Root, Trust, applied_sites_sha256, apply_allowed_sites, apply_basics, apply_replacement,
-    apply_saved_replacement, firewall, load, load_for_boot, write_trust,
+    Error, Root, Trust, applied_sites_sha256, apply_allowed_sites, apply_basics, apply_docs,
+    apply_replacement, apply_saved_replacement, clear_docs_ready, firewall, load, load_for_boot,
+    write_trust,
 };
 use ck_crypto::ConfigSigningKey;
 use ck_protocol::allowed_sites_sha256;
@@ -105,6 +106,58 @@ fn settings_signed_by_a_trusted_key_are_applied_and_reported_verified() {
     assert!(booted.loaded.verified);
     assert_eq!(stick.marker(), "verified\n");
     assert!(stick.allowlist().contains(".example.org"));
+}
+
+#[test]
+fn only_the_signed_archive_is_published_and_a_changed_cache_is_rebuilt() {
+    let mut tar = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_ustar();
+    let data = b"notes";
+    header.set_mode(0o644);
+    header.set_size(data.len() as u64);
+    tar.append_data(&mut header, "Notes.txt", data.as_slice())
+        .unwrap();
+    let packed = zstd::stream::encode_all(tar.into_inner().unwrap().as_slice(), 1).unwrap();
+    let mut settings: serde_json::Value = serde_json::from_str(SETTINGS).unwrap();
+    let digest = ck_crypto::sha256_hex(&packed);
+    settings["files"] = serde_json::json!([{
+        "name": "notes.tar.zst", "target": "docs", "stored": "file-1",
+        "size": packed.len(), "sha256": digest,
+    }]);
+    settings["docs"] = serde_json::json!([{
+        "name": "notes", "file": "notes.tar.zst", "size": packed.len(), "sha256": digest,
+    }]);
+    let settings = settings.to_string();
+    let key = ConfigSigningKey::generate();
+    let stick = Stick::new(&[&key]);
+    stick.put_signed(&key, &settings);
+    let archive = stick.path("ck-config/file-1");
+    let marker = stick.path("run/ck/docs-ready");
+    let published = stick.path("var/lib/ck/docs/current/notes/Notes.txt");
+    let booted = load_for_boot(&stick.root).expect("signed settings");
+    fs::write(&archive, &packed[..packed.len() - 1]).unwrap();
+    assert!(apply_docs(&stick.root, &booted.loaded).is_err());
+    assert!(!marker.exists());
+    let mut changed = packed.clone();
+    changed[0] ^= 1;
+    fs::write(&archive, changed).unwrap();
+    assert!(apply_docs(&stick.root, &booted.loaded).is_err());
+    assert!(!marker.exists());
+    fs::write(&archive, &packed).unwrap();
+    apply_docs(&stick.root, &booted.loaded).expect("build verified library");
+    assert_eq!(fs::read(&marker).unwrap(), b"1\n");
+    assert_eq!(fs::read(&published).unwrap(), data);
+    fs::write(&published, b"other").unwrap();
+    clear_docs_ready(&stick.root).unwrap();
+    apply_docs(&stick.root, &booted.loaded).expect("rebuild the unused cache");
+    assert_eq!(fs::read(&published).unwrap(), data);
+    assert_eq!(fs::read(&marker).unwrap(), b"1\n");
+
+    let unsigned = Stick::new(&[]);
+    unsigned.put(&settings);
+    let booted = load_for_boot(&unsigned.root).expect("development settings");
+    apply_docs(&unsigned.root, &booted.loaded).expect("ignore its docs");
+    assert!(!unsigned.path("run/ck/docs-ready").exists());
 }
 
 #[test]

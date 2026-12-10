@@ -427,11 +427,11 @@ run_checks() {
   expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
   expect 'CK113_countdown_0_panel_0_ffd8' 'the contestant desktop shows the live countdown'
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
-  expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (three programs, Messages and Refresh Connection)'
+  expect 'CK30_desktop_6_exec_6_owner_contestant' 'the contestant has six executable launchers on the Desktop (three programs, Messages, Refresh Connection and Documentation)'
   if [[ $icewm -eq 1 ]]; then
     expect 'CK28_shortcuts_terminal_0_privcfg_1' 'IceWM reads only the system configuration, which has no terminal or address shortcut'
     expect 'CK29_lock_5_vt_1' 'the IceWM run box, address bar, settings and program menus and the text consoles are off'
-    expect 'CK31_menu_9_panel_1_icons_5_idesk_1' 'the taskbar runs, the start menu includes How to and the desktop shows five icons'
+    expect 'CK31_menu_10_panel_1_icons_6_idesk_1' 'the taskbar runs, the start menu includes How to and Documentation and the desktop shows six icons'
     expect 'CK96_notice_1_badge_1_network_1' 'the privacy notice is on screen, the recording notice runs and the network menu is in the tray'
     expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
     expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
@@ -443,7 +443,7 @@ run_checks() {
   else
     expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
     expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
-    expect 'CK31_menu_4_panel_1' 'the application menu lists the contest programs and How to, and the panel is running'
+    expect 'CK31_menu_5_panel_1' 'the application menu lists the contest programs, How to and Documentation, and the panel is running'
     expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   fi
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
@@ -469,7 +469,7 @@ run_checks() {
     failed=1
   fi
   expect 'CK37_reset_0' 'the reset unit runs to the end'
-  expect 'CK38_after_0_junk_launchers_5_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the five launchers, the same uid, and the desktop session came back by itself'
+  expect 'CK38_after_0_junk_launchers_6_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the six launchers, the same uid, and the desktop session came back by itself'
   expect 'CK93_reset_nopassword_1' 'after the reset the contestant still signs in without a password'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
   # The light image has no Java, so no Java certificate store either.

@@ -15,8 +15,10 @@
       "Locked": false
     },
     "WebsiteFilter": {
-      "Block": ["file:///*", "view-source:*", "ftp://*"]
+      "Block": ["file:///*", "view-source:*", "ftp://*"],
+      "Exceptions": ["file:///opt/ck-docs/*"]
     },
+    "Bookmarks": [{ "Placement": "toolbar", "Title": "Documentation", "URL": "file:///opt/ck-docs/index.html" }],
     "ExtensionSettings": {
       "*": { "installation_mode": "blocked" }
     },

@@ -5,6 +5,7 @@ separator
 prog "Messages to the organisers" ck-messages /usr/local/bin/ck-messages
 prog "Refresh connection" ck-refresh /usr/local/bin/ck-refresh-connection
 prog "How to" help-browser /usr/local/bin/ck-privacy --how-to
+prog "Documentation" help-browser firefox file:///opt/ck-docs/index.html
 prog "Switch user" system-users dm-tool switch-to-greeter
 separator
 prog "Restart the computer" system-reboot /usr/local/bin/ck-power restart

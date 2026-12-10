@@ -1,0 +1,9 @@
+table Icon
+  Caption: Documentation
+  Command: firefox file:///opt/ck-docs/index.html
+  Icon: /usr/share/pixmaps/ck-firefox.png
+  Width: 48
+  Height: 48
+  X: 170
+  Y: 30
+end

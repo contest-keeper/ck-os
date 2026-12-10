@@ -7,9 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, apply_files, apply_saved_replacement,
-    block_bluetooth_wanted, bluetooth_unblock_needed, finish_bluetooth_unblock, load_for_boot,
-    mark_missing_if_recorded, write_trust,
+    Error, Root, Trust, apply_basics, apply_branding, apply_docs, apply_files,
+    apply_saved_replacement, block_bluetooth_wanted, bluetooth_unblock_needed, clear_docs_ready,
+    finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded, write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -40,7 +40,7 @@ const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
     name = "ck-agent",
     version,
     about = "The Contest Keeper agent on the stick",
-    long_about = "The Contest Keeper agent on the stick. Supports Keeper OS enrolment schema 3. Checks settings signatures (signed settings 1)."
+    long_about = "The Contest Keeper agent on the stick. Supports Keeper OS enrolment schema 3. Checks settings signatures (signed settings 1). Unpacks signed archives (offline docs 1)."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -167,6 +167,11 @@ fn main() -> ExitCode {
 }
 
 fn apply_config(root: &Root) -> ExitCode {
+    let docs_ready = clear_docs_ready(root)
+        .inspect_err(|error| {
+            tracing::warn!("cannot clear the offline documentation marker: {error}");
+        })
+        .is_ok();
     if let Err(error) = apply_saved_replacement(root) {
         tracing::error!("the saved list of allowed sites was not applied: {error}");
     }
@@ -215,6 +220,12 @@ fn apply_config(root: &Root) -> ExitCode {
     if let Err(error) = apply_files(root, &loaded) {
         tracing::error!("placing the files failed: {error}");
         failed = true;
+    }
+    if docs_ready
+        && booted.trust == Trust::Verified
+        && let Err(error) = apply_docs(root, &loaded)
+    {
+        tracing::warn!("offline documentation is unavailable: {error}");
     }
     if root.is_real_root() {
         set_running_hostname(&loaded.config.computer_name());
