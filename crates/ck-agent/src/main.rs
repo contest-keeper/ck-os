@@ -19,6 +19,7 @@ mod alerts;
 mod bluetooth;
 mod connectivity;
 mod countdown;
+mod devices;
 mod fallback;
 mod fallback_actions;
 mod hub_commands;
@@ -622,6 +623,7 @@ fn report_uplink(
     // Rounds in a row in which neither the heartbeat nor any event got through.
     let mut stuck = 0_u32;
     let mut notice = offline::Notice::default();
+    let mut device_reports = devices::Reporter::default();
     let mut fallback = fallback::Monitor::default();
     let fallback_queue = queue
         .as_deref()
@@ -649,6 +651,13 @@ fn report_uplink(
             heartbeat
                 .capabilities
                 .push(ck_protocol::capability::COUNTDOWN.to_owned());
+        }
+        // The digest is only sent with the means to report the inventory it stands for.
+        if let Some(queue) = &queue {
+            heartbeat.devices_sha256 = device_reports.round(root, queue, uplink.identity());
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::DEVICES.to_owned());
         }
         if self_tests.is_some() {
             heartbeat

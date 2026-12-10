@@ -31,6 +31,16 @@ const KEPT_FOR_EVIDENCE: usize = 2_000;
 /// An event is a few lines of text. A bigger payload is not one.
 pub const MAX_PAYLOAD_BYTES: usize = 16 * 1024;
 
+/// A device report may be much bigger. The margin leaves room for the event's own fields inside the
+/// Hub's limit for the whole signed body.
+fn payload_limit(kind: EventKind) -> usize {
+    if kind == EventKind::Devices {
+        ck_protocol::MAX_DEVICES_EVENT_BYTES - 1024
+    } else {
+        MAX_PAYLOAD_BYTES
+    }
+}
+
 /// Events set aside as refused or unreadable that are kept for a look; older ones are deleted.
 const MAX_ASIDE: usize = 200;
 /// Events the Hub has taken, kept as `.sent` on the stick: the local copy of what was reported, to
@@ -96,9 +106,10 @@ impl Queue {
         now: Timestamp,
     ) -> Result<Event, Error> {
         let size = serde_json::to_vec(&payload).map_or(0, |bytes| bytes.len());
-        if size > MAX_PAYLOAD_BYTES {
+        let limit = payload_limit(kind);
+        if size > limit {
             return Err(Error::Queue(format!(
-                "the payload is {size} bytes, at most {MAX_PAYLOAD_BYTES} are allowed"
+                "the payload is {size} bytes, at most {limit} are allowed"
             )));
         }
         // Released when `_lock` goes out of scope, also on an early return.
@@ -650,6 +661,19 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_devices_event_may_carry_more_than_16_kib() {
+        let dir = tempfile::tempdir().expect("queue folder");
+        let queue = Queue::open(dir.path()).expect("queue");
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-09T09:00:00Z".parse().expect("time");
+        let big = |bytes: usize| serde_json::json!({ "text": "a".repeat(bytes) });
+        let push = |kind, bytes| queue.push(&stick, "boot-1", kind, big(bytes), now);
+        assert!(push(EventKind::Devices, 100 * 1024).is_ok());
+        assert!(push(EventKind::Devices, 160 * 1024).is_err());
+        assert!(push(EventKind::Login, 100 * 1024).is_err());
+    }
 
     #[test]
     fn archived_events_without_a_boot_signature_report_a_gap_after_rotation() {

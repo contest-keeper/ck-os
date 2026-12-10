@@ -1,0 +1,612 @@
+//! The device inventory the stick reports to the Hub (W10 10.3): what the booted OS sees in `/sys`,
+//! with serials and MACs hashed, and whether the configured USB storage and Bluetooth controls hold.
+//!
+//! It only observes. Nothing here blocks or allows a device: that is `ck-agent-config`'s job.
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use ck_agent_config::{Root, boot_usb_devices, usb_storage_blocked};
+use ck_agent_uplink::Queue;
+use ck_protocol::{
+    Device, DeviceReport, DeviceTrigger, EventKind, MAX_DEVICE_TEXT_LENGTH, MAX_DEVICES, StickId,
+    devices_sha256,
+};
+
+use crate::now;
+
+/// How often the inventory is read again. An udev watcher would react at once; this is simpler.
+// shortcut: a change is seen up to 60 s late and an add-then-remove inside that time is missed; upgrade
+// to a udev monitor if the Hub's history needs every plug event.
+const SCAN_EVERY: Duration = Duration::from_secs(60);
+
+pub struct Inventory {
+    pub devices: Vec<Device>,
+    pub policy_in_force: bool,
+}
+
+fn sysfs(root: &Path, folder: &str) -> Vec<std::path::PathBuf> {
+    let mut found: Vec<_> = fs::read_dir(root.join(folder))
+        .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    found.sort();
+    found
+}
+
+fn text(folder: &Path, file: &str) -> Option<String> {
+    let value = fs::read_to_string(folder.join(file)).ok()?;
+    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// `0x8086` and `8086` both give `8086`.
+fn hex_id(folder: &Path, file: &str) -> Option<String> {
+    let value = text(folder, file)?;
+    Some(value.trim_start_matches("0x").to_lowercase())
+}
+
+fn pair(vendor: Option<String>, product: Option<String>) -> Option<String> {
+    Some(format!("{}:{}", vendor?, product?))
+}
+
+fn usb_class(code: &str) -> String {
+    match code {
+        "01" => "audio",
+        "03" => "hid",
+        "06" | "08" => "storage",
+        "09" => "hub",
+        "0e" => "video",
+        "02" | "0a" | "e0" => "network",
+        other => return format!("class-{other}"),
+    }
+    .to_owned()
+}
+
+struct Collector<'a> {
+    stick: &'a StickId,
+    devices: Vec<Device>,
+}
+
+impl Collector<'_> {
+    fn add(
+        &mut self,
+        (bus, class): (&str, &str),
+        vendor_product: Option<String>,
+        name: Option<String>,
+        serial: Option<String>,
+        (allowed, blocked): (bool, bool),
+    ) {
+        let name = name.map(|name| {
+            name.chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_DEVICE_TEXT_LENGTH)
+                .collect::<String>()
+        });
+        let mut device = Device {
+            bus: bus.to_owned(),
+            class: class.to_owned(),
+            vendor_product,
+            name: name.filter(|name| !name.is_empty()),
+            // Salted with the stick id, so the same stick is recognised and no raw serial leaves it.
+            serial_sha256: serial
+                .map(|serial| ck_crypto::sha256_hex(format!("{}:{serial}", self.stick).as_bytes())),
+            allowed,
+            blocked,
+        };
+        let valid = |device: &Device| {
+            DeviceReport {
+                trigger: DeviceTrigger::Boot,
+                policy_in_force: true,
+                devices: vec![device.clone()],
+            }
+            .is_valid()
+        };
+        if !valid(&device) {
+            // A strange name or ID must not cost the whole report.
+            device.name = None;
+            device.vendor_product = None;
+        }
+        if valid(&device) {
+            self.devices.push(device);
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One short pass per kind of device.
+/// Reads the inventory and the state of the two configured controls from the kernel's own files.
+pub fn collect(root: &Path, stick: &StickId) -> Inventory {
+    let mut found = Collector {
+        stick,
+        devices: Vec::new(),
+    };
+    let usb_requested = root.join("etc/ck/block-usb-storage").exists();
+    let bluetooth_requested = root.join("etc/ck/block-bluetooth").exists();
+    let boot_usb = boot_usb_devices(&Root::new(root));
+
+    for device in sysfs(root, "sys/bus/usb/devices") {
+        let name = device.file_name().unwrap_or_default().to_string_lossy();
+        if name.contains(':') || !device.join("idVendor").exists() {
+            continue;
+        }
+        // The interfaces are the `<device>:<config>.<n>` entries beside it.
+        let interfaces: Vec<_> = sysfs(root, "sys/bus/usb/devices")
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{name}:")))
+            })
+            .collect();
+        let storage: Vec<_> = interfaces
+            .iter()
+            .filter(|path| matches!(text(path, "bInterfaceClass").as_deref(), Some("06" | "08")))
+            .collect();
+        let code = text(&device, "bDeviceClass")
+            .filter(|code| code != "00")
+            .or_else(|| {
+                interfaces
+                    .first()
+                    .and_then(|path| text(path, "bInterfaceClass"))
+            })
+            .unwrap_or_else(|| "00".to_owned());
+        let class = if storage.is_empty() {
+            usb_class(&code)
+        } else {
+            "storage".to_owned()
+        };
+        let state = if storage.is_empty() || !usb_requested || boot_usb.iter().any(|b| **b == *name)
+        {
+            (true, false)
+        } else {
+            (
+                false,
+                storage
+                    .iter()
+                    .all(|path| text(path, "authorized").as_deref() == Some("0")),
+            )
+        };
+        found.add(
+            ("usb", &class),
+            pair(text(&device, "idVendor"), text(&device, "idProduct")),
+            text(&device, "product"),
+            text(&device, "serial"),
+            state,
+        );
+    }
+
+    for device in sysfs(root, "sys/bus/pci/devices") {
+        let class = hex_id(&device, "class").unwrap_or_default();
+        found.add(
+            ("pci", class.get(..4).unwrap_or("unknown")),
+            pair(hex_id(&device, "vendor"), hex_id(&device, "device")),
+            None,
+            None,
+            (true, false),
+        );
+    }
+
+    for device in sysfs(root, "sys/bus/thunderbolt/devices") {
+        if device.join("device_name").exists() {
+            found.add(
+                ("thunderbolt", "device"),
+                pair(hex_id(&device, "vendor"), hex_id(&device, "device")),
+                text(&device, "device_name"),
+                text(&device, "unique_id"),
+                (true, false),
+            );
+        }
+    }
+
+    for disk in sysfs(root, "sys/block") {
+        // Virtual disks (loop, zram, dm) have no `device` link. A USB disk is the USB device above.
+        let Ok(link) = fs::read_link(disk.join("device")) else {
+            continue;
+        };
+        let link = link.to_string_lossy();
+        let bus = if link.contains("/usb") {
+            continue;
+        } else if link.contains("nvme") {
+            "nvme"
+        } else if link.contains("mmc") {
+            "mmc"
+        } else {
+            "scsi"
+        };
+        let device = disk.join("device");
+        found.add(
+            (bus, "disk"),
+            None,
+            text(&device, "model").or_else(|| text(&device, "name")),
+            text(&device, "serial"),
+            (true, false),
+        );
+    }
+
+    for card in sysfs(root, "sys/class/net") {
+        if !card.join("device").exists() {
+            continue;
+        }
+        let usb =
+            fs::read_link(card.join("device")).is_ok_and(|l| l.to_string_lossy().contains("/usb"));
+        let name = card.file_name().map(|n| n.to_string_lossy().into_owned());
+        let class = if card.join("wireless").exists() {
+            "wifi"
+        } else if name.as_deref().is_some_and(|n| n.starts_with("ww")) {
+            "wwan"
+        } else {
+            "ethernet"
+        };
+        found.add(
+            (if usb { "usb" } else { "pci" }, class),
+            None,
+            name,
+            text(&card, "address").map(|mac| mac.to_lowercase()),
+            (true, false),
+        );
+    }
+
+    // Adapters only: the peers are already in the heartbeat's connectivity.
+    let mut bluetooth_blocked = None;
+    for radio in sysfs(root, "sys/class/rfkill") {
+        if text(&radio, "type").as_deref() != Some("bluetooth") {
+            continue;
+        }
+        let on = |file: &str| text(&radio, file).as_deref() == Some("1");
+        let blocked = on("soft") || on("hard");
+        *bluetooth_blocked.get_or_insert(true) &= blocked;
+        found.add(
+            ("bluetooth", "adapter"),
+            None,
+            text(&radio, "name"),
+            None,
+            (!bluetooth_requested, blocked),
+        );
+    }
+
+    for input in sysfs(root, "sys/class/input") {
+        let Some(name) = text(&input, "name") else {
+            continue;
+        };
+        let bus = match text(&input, "id/bustype").as_deref() {
+            Some("0003") => "usb",
+            Some("0011") => "ps2",
+            Some("0018") => "i2c",
+            Some("0005") => "bluetooth",
+            _ => "other",
+        };
+        found.add(
+            (bus, "input"),
+            pair(hex_id(&input, "id/vendor"), hex_id(&input, "id/product")),
+            Some(name),
+            None,
+            (true, false),
+        );
+    }
+
+    for connector in sysfs(root, "sys/class/drm") {
+        if text(&connector, "status").as_deref() == Some("connected") {
+            let name = connector
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned());
+            found.add(("drm", "display"), None, name, None, (true, false));
+        }
+    }
+
+    let mut devices = found.devices;
+    // Sorted before the cut, so the same machine always sends the same 128 and the same digest.
+    // shortcut: a machine with more than 128 devices loses the last ones; raise the protocol limit if one exists.
+    // The devices the controls act on come first: PCI functions and input nodes are cut before them.
+    let rank = |d: &Device| !matches!(d.bus.as_str(), "usb" | "thunderbolt" | "bluetooth");
+    devices.sort_by(|a, b| {
+        (
+            rank(a),
+            &a.bus,
+            &a.class,
+            &a.vendor_product,
+            &a.name,
+            &a.serial_sha256,
+        )
+            .cmp(&(
+                rank(b),
+                &b.bus,
+                &b.class,
+                &b.vendor_product,
+                &b.name,
+                &b.serial_sha256,
+            ))
+    });
+    devices.truncate(MAX_DEVICES);
+    let usb_ok = !usb_requested || usb_storage_blocked(&Root::new(root)) != Some(false);
+    let bluetooth_ok = !bluetooth_requested || bluetooth_blocked != Some(false);
+    Inventory {
+        devices,
+        policy_in_force: usb_ok && bluetooth_ok,
+    }
+}
+
+/// Queues a `devices` event for `inventory`.
+pub fn report(
+    queue: &Queue,
+    (stick, boot): (&StickId, &str),
+    inventory: Inventory,
+    trigger: DeviceTrigger,
+) -> bool {
+    let report = DeviceReport {
+        trigger,
+        policy_in_force: inventory.policy_in_force,
+        devices: inventory.devices,
+    };
+    let payload = serde_json::to_value(report).expect("a device report always serializes");
+    match queue.push(stick, boot, EventKind::Devices, payload, now()) {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("the device report cannot be queued: {error}");
+            false
+        }
+    }
+}
+
+/// Reads the inventory about once a minute and queues a report when it changed, and at the first look.
+#[derive(Default)]
+pub struct Reporter {
+    last_scan: Option<Instant>,
+    /// What the Hub was last sent: the digest and whether the controls were in force.
+    reported: Option<(String, bool)>,
+}
+
+impl Reporter {
+    /// The digest to put in the heartbeat: that of the last report the queue took, so the Hub never
+    /// sees a digest it has no event for.
+    pub fn round(
+        &mut self,
+        root: &Path,
+        queue: &Queue,
+        identity: (&StickId, &str),
+    ) -> Option<String> {
+        if self.last_scan.is_some_and(|at| at.elapsed() < SCAN_EVERY) {
+            return self.digest();
+        }
+        self.last_scan = Some(Instant::now());
+        let inventory = collect(root, identity.0);
+        let digest = devices_sha256(&inventory.devices);
+        let now = (digest, inventory.policy_in_force);
+        let trigger = match &self.reported {
+            None => Some(DeviceTrigger::Boot),
+            Some(old) if *old != now => Some(DeviceTrigger::Change),
+            Some(_) => None,
+        };
+        if let Some(trigger) = trigger
+            && report(queue, identity, inventory, trigger)
+        {
+            self.reported = Some(now);
+        }
+        self.digest()
+    }
+
+    fn digest(&self) -> Option<String> {
+        self.reported.as_ref().map(|(digest, _)| digest.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    fn put(root: &Path, file: &str, value: &str) {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        fs::write(path, value).expect("file");
+    }
+
+    fn stick() -> StickId {
+        StickId::parse("stick-1").expect("stick")
+    }
+
+    /// A boot stick `1-1`, a second USB disk `1-2`, a keyboard, a NIC with a MAC and a Bluetooth radio.
+    fn machine(usb_blocking: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path();
+        for (name, serial, class) in [("1-1", "BOOTSERIAL", "08"), ("1-2", "OTHERSERIAL", "08")] {
+            let base = format!("sys/bus/usb/devices/{name}");
+            put(root, &format!("{base}/idVendor"), "0781");
+            put(root, &format!("{base}/idProduct"), "5581");
+            put(root, &format!("{base}/product"), "Ultra\u{7}Drive");
+            put(root, &format!("{base}/serial"), serial);
+            put(root, &format!("{base}:1.0/bInterfaceClass"), class);
+            put(
+                root,
+                &format!("{base}:1.0/authorized"),
+                if name == "1-2" && usb_blocking {
+                    "0"
+                } else {
+                    "1"
+                },
+            );
+        }
+        put(root, "sys/bus/usb/devices/1-3/idVendor", "046d");
+        put(root, "sys/bus/usb/devices/1-3/idProduct", "c31c");
+        put(root, "sys/bus/usb/devices/1-3/product", "Keyboard");
+        put(root, "sys/bus/usb/devices/1-3:1.0/bInterfaceClass", "03");
+        put(root, "sys/class/net/eth0/address", "AA:BB:CC:DD:EE:FF");
+        fs::create_dir_all(root.join("sys/devices/pci0000:00/0000:00:1f.6")).expect("pci");
+        symlink(
+            root.join("sys/devices/pci0000:00/0000:00:1f.6"),
+            root.join("sys/class/net/eth0/device"),
+        )
+        .expect("link");
+        put(root, "sys/class/rfkill/rfkill0/type", "bluetooth");
+        put(root, "sys/class/rfkill/rfkill0/name", "hci0");
+        put(root, "sys/class/rfkill/rfkill0/soft", "0");
+        put(root, "sys/class/rfkill/rfkill0/hard", "0");
+        put(root, "sys/bus/pci/devices/0000:00:1f.6/vendor", "0x8086");
+        put(root, "sys/bus/pci/devices/0000:00:1f.6/device", "0x15fa");
+        put(root, "sys/bus/pci/devices/0000:00:1f.6/class", "0x020000");
+        // The root filesystem lives on the stick `1-1`.
+        put(
+            root,
+            "proc/self/mountinfo",
+            "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n",
+        );
+        fs::create_dir_all(root.join("sys/dev/block")).expect("block");
+        symlink(
+            "../../devices/pci0000:00/usb1/1-1/1-1:1.0/host0/block/sda/sda1",
+            root.join("sys/dev/block/8:1"),
+        )
+        .expect("link");
+        if usb_blocking {
+            put(root, "etc/ck/block-usb-storage", "");
+        }
+        dir
+    }
+
+    fn find<'a>(devices: &'a [Device], bus: &str, class: &str) -> Vec<&'a Device> {
+        devices
+            .iter()
+            .filter(|d| d.bus == bus && d.class == class)
+            .collect()
+    }
+
+    #[test]
+    fn every_kind_is_listed_and_no_raw_serial_or_mac_leaves_the_stick() {
+        let dir = machine(false);
+        let inventory = collect(dir.path(), &stick());
+        for (bus, class) in [
+            ("usb", "storage"),
+            ("usb", "hid"),
+            ("pci", "0200"),
+            ("pci", "ethernet"),
+            ("bluetooth", "adapter"),
+        ] {
+            assert!(
+                !find(&inventory.devices, bus, class).is_empty(),
+                "{bus} {class}"
+            );
+        }
+        let json = serde_json::to_string(&inventory.devices).expect("json");
+        for raw in ["BOOTSERIAL", "OTHERSERIAL", "aa:bb:cc:dd:ee:ff", "AA:BB"] {
+            assert!(!json.contains(raw), "{raw}");
+        }
+        let nic = &find(&inventory.devices, "pci", "ethernet")[0];
+        let expected = ck_crypto::sha256_hex(b"stick-1:aa:bb:cc:dd:ee:ff");
+        assert_eq!(nic.serial_sha256.as_deref(), Some(expected.as_str()));
+        assert!(inventory.policy_in_force);
+        assert!(inventory.devices.iter().all(|d| d.allowed && !d.blocked));
+        assert!(
+            DeviceReport {
+                trigger: DeviceTrigger::Boot,
+                policy_in_force: true,
+                devices: inventory.devices
+            }
+            .is_valid()
+        );
+    }
+
+    #[test]
+    fn a_control_character_in_a_name_is_dropped() {
+        let dir = machine(false);
+        let inventory = collect(dir.path(), &stick());
+        let drive = inventory
+            .devices
+            .iter()
+            .find(|d| d.name.as_deref() == Some("UltraDrive"));
+        assert!(drive.is_some());
+    }
+
+    #[test]
+    fn a_blocked_disk_is_not_allowed_but_blocked_and_the_boot_stick_stays_allowed() {
+        let dir = machine(true);
+        let inventory = collect(dir.path(), &stick());
+        let disks = find(&inventory.devices, "usb", "storage");
+        assert_eq!(disks.len(), 2);
+        let blocked: Vec<_> = disks.iter().filter(|d| !d.allowed).collect();
+        assert_eq!(blocked.len(), 1);
+        assert!(blocked[0].blocked);
+        assert!(disks.iter().any(|d| d.allowed && !d.blocked));
+        assert!(inventory.policy_in_force);
+    }
+
+    #[test]
+    fn requested_but_not_applied_is_reported() {
+        let dir = machine(true);
+        put(dir.path(), "sys/bus/usb/devices/1-2:1.0/authorized", "1");
+        let inventory = collect(dir.path(), &stick());
+        assert!(!inventory.policy_in_force);
+        let other = inventory
+            .devices
+            .iter()
+            .find(|d| !d.allowed)
+            .expect("device");
+        assert!(!other.blocked);
+    }
+
+    #[test]
+    fn bluetooth_requested_but_on_is_not_in_force() {
+        let dir = machine(false);
+        put(dir.path(), "etc/ck/block-bluetooth", "");
+        assert!(!collect(dir.path(), &stick()).policy_in_force);
+        put(dir.path(), "sys/class/rfkill/rfkill0/soft", "1");
+        assert!(collect(dir.path(), &stick()).policy_in_force);
+    }
+
+    #[test]
+    fn more_than_the_limit_is_cut_to_a_valid_report() {
+        let dir = machine(false);
+        for n in 0..200 {
+            put(
+                dir.path(),
+                &format!("sys/bus/pci/devices/0000:01:{n:02x}.0/vendor"),
+                "0x1234",
+            );
+            put(
+                dir.path(),
+                &format!("sys/bus/pci/devices/0000:01:{n:02x}.0/device"),
+                &format!("0x{n:04x}"),
+            );
+        }
+        let inventory = collect(dir.path(), &stick());
+        assert_eq!(inventory.devices.len(), MAX_DEVICES);
+    }
+
+    #[test]
+    fn the_reporter_queues_a_boot_report_then_only_changes() {
+        let dir = machine(false);
+        let queue_dir = tempfile::tempdir().expect("queue");
+        let queue = Queue::open(queue_dir.path()).expect("queue");
+        let stick = stick();
+        let mut reporter = Reporter::default();
+        let digest = reporter
+            .round(dir.path(), &queue, (&stick, "boot-1"))
+            .expect("digest");
+        // Within the minute nothing is read again.
+        reporter.last_scan = None;
+        assert_eq!(
+            reporter.round(dir.path(), &queue, (&stick, "boot-1")),
+            Some(digest.clone())
+        );
+        put(dir.path(), "sys/bus/usb/devices/1-4/idVendor", "1234");
+        put(dir.path(), "sys/bus/usb/devices/1-4/idProduct", "5678");
+        reporter.last_scan = None;
+        let changed = reporter
+            .round(dir.path(), &queue, (&stick, "boot-1"))
+            .expect("digest");
+        assert_ne!(changed, digest);
+        let events = queue.pending().expect("pending");
+        let reports: Vec<DeviceReport> = events
+            .iter()
+            .map(|(_, event)| serde_json::from_value(event.payload.clone()).expect("report"))
+            .collect();
+        assert_eq!(
+            reports.iter().map(|r| r.trigger).collect::<Vec<_>>(),
+            [DeviceTrigger::Boot, DeviceTrigger::Change]
+        );
+        assert_eq!(devices_sha256(&reports[1].devices), changed);
+        // The controls going out of force is a change too, though no device differs.
+        put(dir.path(), "etc/ck/block-bluetooth", "");
+        reporter.last_scan = None;
+        reporter.round(dir.path(), &queue, (&stick, "boot-1"));
+        let last = queue.pending().expect("pending").pop().expect("event").1;
+        let last: DeviceReport = serde_json::from_value(last.payload).expect("report");
+        assert!(!last.policy_in_force);
+    }
+}
