@@ -134,15 +134,21 @@ impl Uplink {
             encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
             // Kept before the upload: a stick that never reaches the Hub still holds its pictures.
             let at = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
-            if let Err(error) = crate::evidence::keep_picture(
+            match crate::evidence::keep_picture(
                 &self.root,
                 recipient,
                 &self.boot_id,
                 at,
                 &name,
-                &ciphertext,
+                std::mem::take(&mut ciphertext),
             ) {
-                tracing::warn!("the picture could not be kept as evidence: {error}");
+                Ok(kept) => ciphertext = kept,
+                Err(error) => {
+                    tracing::warn!("the picture could not be kept as evidence: {error}");
+                    // The bytes were moved out: encrypt again for the upload.
+                    encrypt_recording(recipient, jpeg, &mut ciphertext)
+                        .map_err(RecordingError::Encrypt)?;
+                }
             }
             ciphertext.as_slice()
         } else {
@@ -188,13 +194,17 @@ impl Uplink {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or(RecordingError::Reply)?;
-            let marker = path.with_extension("log.sent");
-            if name == format!("{}.log", self.boot_id) || marker.exists() {
+            if name == format!("{}.log", self.boot_id) || path.with_extension("log.sent").exists() {
                 continue;
             }
             let mut file = File::open(&path)?;
             let size = file.metadata()?.len();
             if size == 0 || size > FILE_LIMIT {
+                tracing::warn!("the evidence log {name} cannot be uploaded: {size} bytes");
+                continue;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
                 continue;
             }
             let sha256 = file_hash(&mut file, size)?;
@@ -205,10 +215,21 @@ impl Uplink {
                 sha256: &sha256,
                 duration_s: None,
             };
-            if !hub.upload(&mut file, &start, &mut chunks)? {
-                break;
+            match hub.upload(&mut file, &start, &mut chunks) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // About this log only: ask again after an hour, and go on with the next.
+                Err(RecordingError::Rejected(400 | 409)) => {
+                    tracing::warn!(
+                        "the Hub refuses the evidence log {name}, going on with the next"
+                    );
+                    File::create(&marker)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
-            File::create(marker)?;
+            let _ = fs::remove_file(&marker);
+            File::create(path.with_extension("log.sent"))?;
             sent += 1;
         }
         Ok(sent)

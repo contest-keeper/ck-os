@@ -101,7 +101,11 @@ impl Queue {
         queue.recipient = fs::read(root.join("etc/ck/config.json"))
             .ok()
             .and_then(|bytes| {
-                ck_agent_config::read_applied_config(&ck_agent_config::Root::new(root), &bytes).ok()
+                ck_agent_config::read_applied_config(&ck_agent_config::Root::new(root), &bytes)
+                    .inspect_err(|error| {
+                        tracing::warn!("no evidence is kept, the settings are unreadable: {error}");
+                    })
+                    .ok()
             })
             .and_then(|(config, _)| config.settings.data_recipient);
         Ok(queue)
@@ -125,8 +129,8 @@ impl Queue {
         Ok(event)
     }
 
-    /// Copies the events that matter in a dispute into the evidence log (W6). Pause events join it here
-    /// too, once they exist.
+    /// Copies the events that matter in a dispute into the evidence log (W6) and reports each line to the Hub.
+    // shortcut: nothing pushes `EventKind::Pause` until W5c lands; it is logged here once it does.
     // shortcut: the command label is the ack only (id and result), not the action kind.
     fn keep_evidence(&self, stick_id: &StickId, event: &Event) -> Result<(), Error> {
         let (Some(root), Some(recipient)) = (&self.root, &self.recipient) else {
@@ -150,9 +154,6 @@ impl Queue {
             .and_then(Value::as_str)
             .and_then(|name| crate::evidence::picture_ref(root, &event.boot_id, name));
         for reference in [Some(line), picture].into_iter().flatten() {
-            if reference.kind == ck_protocol::EvidenceKind::Log {
-                continue; // The event itself already reports it.
-            }
             let payload = serde_json::to_value(reference).expect("a reference always serializes");
             self.push_event(
                 stick_id,
@@ -765,7 +766,7 @@ mod tests {
             "boot-1",
             now,
             "screenshot-a.jpg",
-            b"c",
+            b"c".to_vec(),
         )
         .expect("picture");
         let queue = evidence_queue(on.path(), Some(recipient));
@@ -787,11 +788,12 @@ mod tests {
             .into_iter()
             .map(|(_, event)| event.kind)
             .collect();
-        // The alert, then the picture's reference; a login is not evidence.
+        // The alert, the references of its log line and its picture; a login is not evidence.
         assert_eq!(
             kinds,
             [
                 EventKind::NetworkAlert,
+                EventKind::Evidence,
                 EventKind::Evidence,
                 EventKind::Login
             ]

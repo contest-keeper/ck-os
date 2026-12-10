@@ -84,10 +84,17 @@ pub(crate) fn append(
         None if start == 0 => 0,
         None => return Err(io::Error::other("the evidence log has an oversized line")),
     };
-    let prev = tail[..whole]
-        .strip_suffix(b"\n")
-        .and_then(|lines| lines.rsplit(|byte| *byte == b'\n').next())
-        .map_or_else(|| FIRST_PREV_HASH.to_owned(), ck_crypto::sha256_hex);
+    let prev = match tail[..whole].strip_suffix(b"\n") {
+        None => FIRST_PREV_HASH.to_owned(),
+        Some(lines) => match lines.iter().rposition(|byte| *byte == b'\n') {
+            Some(newline) => ck_crypto::sha256_hex(&lines[newline + 1..]),
+            // The last line starts before the window: it cannot be hashed whole.
+            None if start > 0 => {
+                return Err(io::Error::other("the evidence log has an oversized line"));
+            }
+            None => ck_crypto::sha256_hex(lines),
+        },
+    };
     let plain = serde_json::to_vec(&Line {
         prev_sha256: &prev,
         at,
@@ -122,30 +129,37 @@ fn picture_path(root: &Path, boot_id: &str, name: &str) -> PathBuf {
     folder(root).join(format!("{boot_id}-{name}.age"))
 }
 
-/// Keeps the encrypted picture beside the log and logs its hash and name.
+/// Keeps the encrypted picture beside the log and logs its hash and name. A picture sent again after a
+/// failed upload keeps its first copy: returns the bytes to send, which are those of the kept file.
 pub(crate) fn keep_picture(
     root: &Path,
     recipient: &str,
     boot_id: &str,
     at: Timestamp,
     name: &str,
-    ciphertext: &[u8],
-) -> io::Result<()> {
+    ciphertext: Vec<u8>,
+) -> io::Result<Vec<u8>> {
     if !valid_boot(boot_id) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad boot id"));
     }
-    private_folder(root)?;
+    let folder = private_folder(root)?;
     let path = picture_path(root, boot_id, name);
-    let mut file = OpenOptions::new()
+    let mut file = match OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(ciphertext)?;
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return fs::read(path),
+        Err(error) => return Err(error),
+    };
+    file.write_all(&ciphertext)?;
     file.sync_all()?;
-    let item = serde_json::json!({"file": name, "sha256": ck_crypto::sha256_hex(ciphertext)});
-    append(root, recipient, boot_id, at, "screenshot", &item).map(|_| ())
+    File::open(folder)?.sync_all()?;
+    let item = serde_json::json!({"file": name, "sha256": ck_crypto::sha256_hex(&ciphertext)});
+    append(root, recipient, boot_id, at, "screenshot", &item)?;
+    Ok(ciphertext)
 }
 
 /// The reference of a picture kept by [`keep_picture`], if it is there.
@@ -261,9 +275,21 @@ mod tests {
             "boot-1",
             at(),
             "screenshot-a.jpg",
-            b"cipher",
+            b"cipher".to_vec(),
         )
         .expect("picture");
+        // A second try keeps the first copy and logs nothing more.
+        let again = keep_picture(
+            dir.path(),
+            &recipient,
+            "boot-1",
+            at(),
+            "screenshot-a.jpg",
+            b"other".to_vec(),
+        )
+        .expect("again");
+        assert_eq!(again, b"cipher");
+        assert_eq!(lines(dir.path(), "boot-1").len(), 2);
         for entry in fs::read_dir(folder(dir.path())).expect("dir") {
             let bytes = fs::read(entry.expect("entry").path()).expect("read");
             assert!(!String::from_utf8_lossy(&bytes).contains(MARKER));
