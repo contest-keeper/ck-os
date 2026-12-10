@@ -202,11 +202,21 @@ fn apply_firefox(root: &Root, config: &StickConfig) -> Result<(), Error> {
     keep_image_copy(root, FIREFOX_POLICIES)?;
 
     if !branding.bookmarks.is_empty() {
-        let bookmarks: Vec<Value> = branding
+        let mut bookmarks: Vec<Value> = branding
             .bookmarks
             .iter()
             .map(|b| json!({ "Placement": "toolbar", "Title": b.title, "URL": b.url }))
             .collect();
+        if let Some(bookmark) = policies
+            .get("Bookmarks")
+            .and_then(Value::as_array)
+            .and_then(|list| {
+                list.iter()
+                    .find(|bookmark| bookmark["URL"] == crate::docs::INDEX_URL)
+            })
+        {
+            bookmarks.push(bookmark.clone());
+        }
         policies.insert("Bookmarks".to_owned(), Value::Array(bookmarks));
     }
     if let Some(url) = &branding.home_page {

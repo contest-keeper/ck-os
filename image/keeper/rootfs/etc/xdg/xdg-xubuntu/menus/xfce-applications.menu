@@ -13,5 +13,6 @@
         <Filename>codium.desktop</Filename>
         <Filename>codeblocks.desktop</Filename>
         <Filename>ck-how-to.desktop</Filename>
+        <Filename>ck-documentation.desktop</Filename>
     </Include>
 </Menu>

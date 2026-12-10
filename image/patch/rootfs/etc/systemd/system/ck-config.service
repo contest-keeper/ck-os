@@ -5,7 +5,7 @@ Wants=ck\x2dconfig.mount
 After=ck\x2dconfig.mount
 Requires=ck-fallback-reset.service
 After=ck-fallback-reset.service
-RequiresMountsFor=/boot/efi
+RequiresMountsFor=/boot/efi /var/lib/ck
 # Squid, the desktop and the recorder read the applied settings at start.
 Before=squid.service display-manager.service ck-recorder.service
 # The venue Wi-Fi file must be there when NetworkManager reads its connections; a reload after it started can miss.
