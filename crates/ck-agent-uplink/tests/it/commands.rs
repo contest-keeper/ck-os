@@ -710,3 +710,96 @@ fn enrolment_pending_skips_screenshot_upload_and_alert_picture() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].1.payload, serde_json::json!({"what": "outside"}));
 }
+
+fn events(queue: &Queue, kind: EventKind) -> Vec<serde_json::Value> {
+    queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.kind == kind)
+        .map(|(_, event)| event.payload)
+        .collect()
+}
+
+fn pause(id: &str, minutes: u16) -> SignedCommand {
+    signed(command(
+        id,
+        Action::Pause {
+            minutes,
+            reason: Some("Power cut in the hall".to_owned()),
+        },
+    ))
+}
+
+#[test]
+fn a_pause_locks_with_the_reason_and_resume_unlocks() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    uplink.process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    let text = fs::read_to_string(stick.dir.path().join("run/ck/pause.txt")).expect("text");
+    assert_eq!(text, "Paused by the organiser\n\nPower cut in the hall");
+    assert_eq!(
+        events(&stick.queue, EventKind::Pause),
+        [serde_json::json!({"state": "started", "command_id": "c-p"})]
+    );
+
+    let resume = signed(command("c-r", Action::Resume));
+    uplink.process_commands(&stick.queue, &[resume], now(), &executor);
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert!(!stick.dir.path().join("run/ck/pause.txt").exists());
+    assert_eq!(
+        events(&stick.queue, EventKind::Pause)[1],
+        serde_json::json!({"state": "ended"})
+    );
+}
+
+#[test]
+fn a_second_pause_and_a_resume_without_a_pause_fail() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    let resume = signed(command("c-r", Action::Resume));
+    let first = [resume, pause("c-1", 10), pause("c-2", 5)];
+    let ran = uplink.process_commands(&stick.queue, &first, now(), &executor);
+    assert_eq!(ran, 1);
+    assert_eq!(executor.actions(), [Action::LockScreen]);
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 1);
+}
+
+#[test]
+fn a_pause_ends_by_itself_even_after_a_restart() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    stick
+        .uplink()
+        .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    // A new Uplink stands for the restarted agent: the state comes from the file.
+    let restarted = stick.uplink();
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:10:59Z"));
+    assert_eq!(executor.actions(), [Action::LockScreen]);
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:11:00Z"));
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:12:00Z"));
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 2);
+}
+
+#[test]
+fn a_pause_that_cannot_lock_leaves_nothing_behind() {
+    let stick = stick();
+    let executor = FakeExecutor {
+        fail: true,
+        ..FakeExecutor::default()
+    };
+    stick
+        .uplink()
+        .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    assert!(!stick.dir.path().join("var/lib/ck/pause.json").exists());
+    assert!(events(&stick.queue, EventKind::Pause).is_empty());
+}

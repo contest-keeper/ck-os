@@ -689,6 +689,11 @@ fn report_uplink(
                 .capabilities
                 .push(ck_protocol::capability::FALLBACK.to_owned());
         }
+        if queue.is_some() && ck_agent_uplink::screen_unlock_supported(root) {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::PAUSE.to_owned());
+        }
         let sent_at = now();
         let result = uplink.send_heartbeat(url, &heartbeat);
         let received = countdown::midpoint(sent_at, now());
@@ -718,6 +723,9 @@ fn report_uplink(
             // Unsigned Hub time corrects the display only, never command freshness.
             let ran = uplink.process_commands(queue, &reply.commands, now(), &executor);
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
+        }
+        if let Some(queue) = &queue {
+            uplink.end_pause_if_due(queue, &executor, now());
         }
         let window = uplink.contest_window();
         let hub = result.as_ref().ok().and_then(|reply| reply.hub_time);

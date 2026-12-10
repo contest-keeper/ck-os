@@ -230,6 +230,15 @@ impl Uplink {
                 self.update_contest_window(*start, *end, command.issued_at)
             }
             Action::Note { text } => self.keep_note(text, now),
+            Action::Pause { minutes, reason } => self.start_pause(
+                queue,
+                executor,
+                &command.id,
+                *minutes,
+                reason.as_deref(),
+                now,
+            ),
+            Action::Resume => self.resume(queue, executor, now),
             action => executor.run(action),
         };
         Some(match outcome {
@@ -358,6 +367,8 @@ fn kind_of(action: &Action) -> &'static str {
         Action::SelfTest => "self_test",
         Action::SetContestWindow { .. } => "set_contest_window",
         Action::Note { .. } => "note",
+        Action::Pause { .. } => "pause",
+        Action::Resume => "resume",
         _ => "unknown",
     }
 }

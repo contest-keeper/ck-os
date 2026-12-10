@@ -4,6 +4,10 @@ set -euo pipefail
 
 (
   sleep 1
+  # An approved pause (ck-agent writes the text before it locks) replaces the privacy notice until it ends.
+  if [[ -s /run/ck/pause.txt ]]; then
+    exec zenity --text-info --title="Paused by the organiser" --filename=/run/ck/pause.txt --width=640 --height=420 --no-cancel
+  fi
   exec /usr/local/bin/ck-privacy
 ) &
 notice=$!
