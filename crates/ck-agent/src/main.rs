@@ -223,10 +223,11 @@ fn apply_config(root: &Root) -> ExitCode {
         failed = true;
     }
     if docs_ready {
-        let result = if booted.trust == Trust::Verified {
-            apply_docs(root, &loaded)
-        } else {
-            clear_docs_cache(root)
+        // A refused or missing file keeps the last verified cache; only a stick with no key to check clears it.
+        let result = match booted.trust {
+            Trust::Verified => apply_docs(root, &loaded),
+            Trust::Unchecked => clear_docs_cache(root),
+            _ => Ok(()),
         };
         if let Err(error) = result {
             tracing::warn!("offline documentation is unavailable: {error}");

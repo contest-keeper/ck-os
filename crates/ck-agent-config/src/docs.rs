@@ -68,10 +68,10 @@ fn clear_cache(root: &Root) -> io::Result<()> {
     let store = root.path(STORE);
     let current = store.join("current");
     // Never delete a tree that is already mounted under /opt/ck-docs.
-    if root.is_real_root() && is_published(root, &current)? {
-        return Ok(());
-    }
     let staging = clear_tree(&store.join("staging"));
+    if root.is_real_root() && is_published(root, &current)? {
+        return staging;
+    }
     clear_tree(&current).and(staging)
 }
 
