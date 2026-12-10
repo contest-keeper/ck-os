@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -148,9 +149,11 @@ def cppreference(working):
     if text.count(strip_references) != 1:
         raise ValueError("could not find the pinned cppreference cross-reference filter")
     preprocessor.write_text(text.replace(strip_references, ""), encoding="utf-8")
+    # The upstream shebang must find the interpreter that has the build's pinned lxml installed.
+    env = dict(os.environ, PATH=os.pathsep.join((str(Path(sys.executable).parent), os.environ["PATH"])))
     try:
         subprocess.run(["make", "doc_html"], cwd=source, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, text=True, check=True)
+                       stderr=subprocess.STDOUT, text=True, env=env, check=True)
     except subprocess.CalledProcessError as error:
         diagnostics = "\n".join(error.stdout.splitlines()[-25:])
         raise ValueError(f"cppreference HTML build failed:\n{diagnostics}") from error
