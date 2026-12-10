@@ -73,6 +73,11 @@ class WelcomeTests(unittest.TestCase):
         self.assertIn("NOTĂ DE INFORMARE", windows[1])
         self.assertNotIn("PRIVACY NOTICE", windows[1])
 
+    def test_a_hostile_dialog_answer_only_closes_the_window(self):
+        for label in ("Nope", "$(touch pwned)", "`touch pwned`; rm -rf /", "x\nRomână", "--help"):
+            with self.subTest(label):
+                self.assertEqual(len(self.run_welcome("MODE=off\n", click=label)), 1)
+
     def test_how_to_shows_one_language_with_its_own_title(self):
         windows = self.run_welcome("MODE=off\n", how_to=True, click="Română")
         self.assertIn("--title=How to", self.args[0])
