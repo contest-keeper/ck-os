@@ -801,5 +801,5 @@ fn a_pause_that_cannot_lock_leaves_nothing_behind() {
         .uplink()
         .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
     assert!(!stick.dir.path().join("var/lib/ck/pause.json").exists());
-    assert!(events(&stick.queue, EventKind::Pause).is_empty());
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 0);
 }
