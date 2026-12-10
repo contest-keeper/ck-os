@@ -160,6 +160,29 @@ class TeamResetTests(unittest.TestCase):
         self.assertIn("ipcrm -m 7", calls)
         self.assertNotIn("ipcrm -m 8", calls, "another account's shared memory was removed")
 
+    def test_a_reset_wipes_recordings_events_and_proxy_logs_but_not_the_counter(self):
+        files = {}
+        for name in ("var/lib/ck/recordings/upload-ready/a/x.mkv", "var/lib/ck/queue/event-000000000001.json",
+                     "var/lib/ck/queue/event-000000000002.sent", "var/lib/ck/queue/event-000000000003.refused",
+                     "var/lib/ck/queue/state.json", "var/lib/ck/queue/.lock", "var/log/squid/access.log",
+                     "var/log/squid/access.log.1", "var/log/squid/cache.log", "var/log/squid/access.log-20261210"):
+            files[name] = self.root / name
+            files[name].parent.mkdir(parents=True, exist_ok=True)
+            files[name].write_text("secret")
+        result = self.run_reset()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("var/lib/ck/recordings/upload-ready/a/x.mkv", "var/lib/ck/queue/event-000000000001.json",
+                     "var/lib/ck/queue/event-000000000002.sent", "var/lib/ck/queue/event-000000000003.refused",
+                     "var/log/squid/access.log.1", "var/log/squid/access.log-20261210"):
+            self.assertFalse(files[name].exists(), name)
+        for name in ("var/lib/ck/queue/state.json", "var/lib/ck/queue/.lock"):
+            self.assertTrue(files[name].exists(), name)
+        for name in ("var/log/squid/access.log", "var/log/squid/cache.log"):
+            self.assertEqual(files[name].read_text(), "", name)
+        calls = self.calls_text()
+        self.assertLess(calls.index("systemctl stop ck-recorder.service"), calls.index("userdel"))
+        self.assertLess(calls.index("useradd"), calls.index("systemctl start ck-uplink.service ck-recorder.service"))
+
     def test_a_reset_after_a_power_cut_between_userdel_and_useradd_still_makes_the_account(self):
         first = self.run_reset()  # saves the uid
         self.assertEqual(first.returncode, 0, first.stderr)
