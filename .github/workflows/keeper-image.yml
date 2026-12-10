@@ -1,6 +1,11 @@
 name: Keeper OS image
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/keeper-image.yml'
+      - 'tools/build-docs'
+      - 'tools/publish-image'
   push:
     branches: [develop]
     # A develop push only builds and boots the images. Uploads are billed per block, so the develop Hub gets new
@@ -35,10 +40,77 @@ defaults:
 
 # One run at a time: all jobs update the same image index, which a second writer must not overwrite.
 concurrency:
-  group: keeper-os-image-${{ inputs.tag != '' && 'production' || 'develop' }}
+  group: keeper-os-image-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || inputs.tag != '' && 'production' || 'develop' }}
   cancel-in-progress: false
 
 jobs:
+  build-docs:
+    if: github.event_name == 'pull_request' || inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - name: Build and verify the offline documentation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/docs-python"
+          "$RUNNER_TEMP/docs-python/bin/pip" install lxml==6.2.1
+          "$RUNNER_TEMP/docs-python/bin/python" tools/build-docs "$RUNNER_TEMP/keeper-docs"
+          python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs
+      - name: Sign documentation build provenance
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/keeper-docs/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs/*
+          if-no-files-found: error
+
+  publish-docs:
+    needs: build-docs
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
+    env:
+      PUBLISH: ${{ vars.CK_IMAGE_PUBLISH_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.PUBLISH == 'true'
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: env.PUBLISH == 'true'
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs
+      - name: Sign in to the private downloads account
+        if: env.PUBLISH == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.CK_IMAGE_PUBLISH_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Publish the documentation archives and catalog
+        if: env.PUBLISH == 'true'
+        env:
+          DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
+        run: |
+          : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
+          python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs --account "$DOWNLOAD_ACCOUNT"
+
   build-agent:
     if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
@@ -82,7 +154,7 @@ jobs:
     if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    # Only this job signs in to Azure (azure/login, OIDC); the agent build above has no use for an identity token.
+    # Scope the identity token to jobs that sign provenance or publish to the authorized storage environment.
     permissions:
       contents: read
       id-token: write

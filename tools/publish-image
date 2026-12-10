@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage a Keeper OS manifest entry or publish a verified release to Azure."""
+"""Stage or publish Keeper OS images and curated documentation."""
 
 import argparse
 import hashlib
@@ -14,6 +14,7 @@ import time
 
 
 INDEX = "images/images.json"
+DOCS_INDEX = "docs/docs.json"
 MAX_IMAGES = 200
 MAX_INDEX_BYTES = 1024 * 1024
 # The newest image of a family and the one before it (for a rollback); older ones are deleted after a publish.
@@ -126,7 +127,7 @@ def release_blobs(image):
             f"images/{image['id']}.uki-cert.der"]
 
 
-def publish(account, entry, files):
+def downloads(account):
     def blob(action, name, *options):
         return subprocess.check_output(
             ["az", "storage", "blob", action, "--account-name", account,
@@ -141,6 +142,65 @@ def publish(account, entry, files):
             raise ValueError(f"unexpected Azure existence response for {name}")
         return value == "true"
 
+    return blob, exists
+
+
+def publish_immutable(blob, exists, path, name, media_type, digest, disposition=()):
+    # A retry may reuse bytes from an earlier run. A versioned blob never changes in place.
+    if exists(name):
+        if blob("show", name, "--query", "metadata.sha256", "-o", "tsv") != digest:
+            raise ValueError(f"a different release file already exists at {name}")
+        return
+    blob("upload", name, "--file", str(path), "--content-type", media_type,
+         "--metadata", f"sha256={digest}", "--if-none-match", "*", "--no-progress",
+         *disposition, "-o", "none")
+
+
+def prepare_docs(directory):
+    manifest = directory / "docs.json"
+    if manifest.stat().st_size > MAX_INDEX_BYTES:
+        raise ValueError("the documentation catalog exceeds the Hub's size limit")
+    document = json.loads(manifest.read_text(encoding="utf-8"))
+    packages = document.get("packages") if isinstance(document, dict) else None
+    if not isinstance(packages, list) or not packages:
+        raise ValueError("the documentation catalog has no packages")
+    files = []
+    seen = set()
+    for package in packages:
+        if not isinstance(package, dict):
+            raise ValueError("invalid documentation entry")
+        filename = package.get("filename")
+        digest = package.get("sha256")
+        size = package.get("size")
+        # A manifest can address only one versioned archive in this directory and the curated prefix.
+        if (not isinstance(filename, str) or not isinstance(digest, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", digest)
+                or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.tar\.zst", filename)
+                or not filename.endswith(f"-{digest[:16]}.tar.zst")
+                or package.get("id") != filename.removesuffix(".tar.zst")
+                or package.get("blob") != f"docs/{filename}" or filename in seen
+                or type(size) is not int or not 0 < size <= 512 * 1024 * 1024):
+            raise ValueError("invalid documentation entry")
+        archive = directory / filename
+        if archive.stat().st_size != size or sha256(archive) != digest:
+            raise ValueError(f"the size or SHA-256 does not match for {filename}")
+        seen.add(filename)
+        files.append((archive, package["blob"], digest))
+    return manifest, files
+
+
+def publish_docs(account, manifest, files):
+    blob, exists = downloads(account)
+    for archive, name, digest in files:
+        disposition = ("--content-disposition", f'attachment; filename="{archive.name}"')
+        publish_immutable(blob, exists, archive, name, "application/zstd", digest, disposition)
+    # Publisher workflows for an environment are serialized. Replace the catalog only after all of its archives exist.
+    blob("upload", DOCS_INDEX, "--file", str(manifest), "--content-type", "application/json",
+         "--content-cache-control", "no-cache", "--overwrite", "true", "--no-progress", "-o", "none")
+
+
+def publish(account, entry, files):
+    blob, exists = downloads(account)
     with tempfile.TemporaryDirectory(prefix="keeper-image-publish-") as working:
         index = Path(working) / "images.json"
         document = {"images": []}
@@ -180,17 +240,10 @@ def publish(account, entry, files):
             raise ValueError("the updated image index exceeds the Hub's size limit")
 
         for path, name, media_type, digest in files:
-            # A retry can reuse bytes from an interrupted run. An image ID cannot replace a release.
-            if exists(name):
-                if blob("show", name, "--query", "metadata.sha256", "-o", "tsv") != digest:
-                    raise ValueError(f"a different release file already exists at {name}")
-                continue
             disposition = ()
             if name == entry["blob"]:
                 disposition = ("--content-disposition", f'attachment; filename="{entry["filename"]}"')
-            blob("upload", name, "--file", str(path), "--content-type", media_type,
-                 "--metadata", f"sha256={digest}", "--if-none-match", "*", "--no-progress",
-                 *disposition, "-o", "none")
+            publish_immutable(blob, exists, path, name, media_type, digest, disposition)
         if not matches:
             index.write_bytes(data)
             # A concurrent writer must never overwrite a newer image index.
@@ -213,10 +266,20 @@ def publish(account, entry, files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="build-image output directory")
-    parser.add_argument("version", help="version used by build-image")
+    parser.add_argument("version", nargs="?", help="version used by build-image")
+    parser.add_argument("--docs", action="store_true", help="verify or publish the curated documentation catalog")
     parser.add_argument("--account", help="Azure storage account; omit to print the staged manifest")
     args = parser.parse_args()
+    if args.docs == bool(args.version):
+        parser.error("supply the image version or --docs")
     try:
+        if args.docs:
+            manifest, files = prepare_docs(args.directory)
+            if args.account:
+                publish_docs(args.account, manifest, files)
+            else:
+                print(manifest.read_text(encoding="utf-8"), end="")
+            return
         entry, files = prepare(args.directory, args.version, publishing=bool(args.account))
         if args.account:
             for attempt in range(1, INDEX_ATTEMPTS + 1):
@@ -231,7 +294,8 @@ def main():
         else:
             print(json.dumps({"images": [entry]}, indent=2))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        parser.exit(1, f"could not publish image: {error}\n")
+        artifact = "documentation" if args.docs else "image"
+        parser.exit(1, f"could not publish {artifact}: {error}\n")
 
 
 if __name__ == "__main__":
