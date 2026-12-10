@@ -99,7 +99,7 @@ class ImagePublishTests(unittest.TestCase):
         azure.write_text(FAKE_AZ)
         azure.chmod(0o755)
 
-    def write_build_info(self, profile="ubuntu", debug_login="0", serial_console="0", config_public_keys="supplied"):
+    def write_build_info(self, profile="debian", debug_login="0", serial_console="0", config_public_keys="supplied"):
         (self.files / "keeper-os-1.2.3.build.txt").write_text(
             f"profile={profile}\ndebug_login={debug_login}\nserial_console={serial_console}\n"
             f"config_public_keys={config_public_keys}\n")
@@ -158,7 +158,7 @@ class ImagePublishTests(unittest.TestCase):
         self.assertEqual(json.loads(run.stdout), {"images": [{
             "id": "keeper-os-1.2.3", "name": "Keeper OS", "version": "1.2.3",
             "filename": NAME, "blob": f"images/{NAME}", "size": self.size, "sha256": self.sha,
-            "family": "ubuntu", "profile": "generic",
+            "family": "debian", "profile": "generic",
             "source_offer": "images/keeper-os-1.2.3.SOURCE-OFFER.txt",
         }]})
         self.assertEqual(self.storage()["calls"], [])
@@ -186,7 +186,7 @@ class ImagePublishTests(unittest.TestCase):
 
     def protect(self, der=b"public certificate"):
         (self.files / "keeper-os-1.2.3.build.txt").write_text(
-            "profile=ubuntu\ndebug_login=0\nserial_console=0\nconfig_public_keys=supplied\nsigned_uki=1\n")
+            "profile=debian\ndebug_login=0\nserial_console=0\nconfig_public_keys=supplied\nsigned_uki=1\n")
         if der is not None:
             (self.files / "keeper-os-1.2.3.uki-cert.der").write_bytes(der)
 
@@ -224,8 +224,8 @@ class ImagePublishTests(unittest.TestCase):
             return {"id": image_id, "version": version, "family": family, "filename": f"{image_id}.img.zst",
                     "blob": f"images/{image_id}.img.zst", "source_offer": f"images/{image_id}.SOURCE-OFFER.txt"}
 
-        old = [listed("ubuntu", "1.2.0"), listed("debian", "1.2.0-debian"), listed("ubuntu", "1.2.1"),
-               listed("ubuntu", "1.2.2")]
+        old = [listed("debian", "1.2.0"), listed("ubuntu", "1.2.0-ubuntu"), listed("debian", "1.2.1"),
+               listed("debian", "1.2.2")]
         blobs = {INDEX: {"data": json.dumps({"images": old}).encode().hex(), "properties": {"etag": "e"}}}
         for image in old:
             for name in (image["blob"], f"images/{image['filename']}.sha256", f"images/{image['id']}.packages.txt",
@@ -237,11 +237,11 @@ class ImagePublishTests(unittest.TestCase):
         state = self.storage()
         index = json.loads(bytes.fromhex(state["blobs"][INDEX]["data"]))
         self.assertEqual([image["id"] for image in index["images"]],
-                         ["keeper-os-1.2.0-debian", "keeper-os-1.2.2", "keeper-os-1.2.3"])
+                         ["keeper-os-1.2.0-ubuntu", "keeper-os-1.2.2", "keeper-os-1.2.3"])
         self.assertNotIn("images/keeper-os-1.2.0.img.zst", state["blobs"])
         self.assertNotIn("images/keeper-os-1.2.1.SOURCE-OFFER.txt", state["blobs"])
         self.assertIn("images/keeper-os-1.2.2.img.zst", state["blobs"])
-        self.assertIn("images/keeper-os-1.2.0-debian.img.zst", state["blobs"])
+        self.assertIn("images/keeper-os-1.2.0-ubuntu.img.zst", state["blobs"])
         actions = [(action, name) for action, name, _ in state["calls"] if action in ("upload", "delete")]
         self.assertLess(actions.index(("upload", INDEX)), actions.index(("delete", "images/keeper-os-1.2.0.img.zst")))
 
@@ -339,6 +339,18 @@ class ImagePublishTests(unittest.TestCase):
         self.write_build_info(profile="debian-light")
         self.assertEqual(json.loads(self.run_publish().stdout)["images"][0]["family"], "debian-light")
         self.assertIn("experimental", json.loads(self.run_publish().stdout)["images"][0]["name"])
+
+    def test_a_release_publishes_only_the_debian_profile(self):
+        for profile in ("ubuntu", "mint", "debian-light"):
+            with self.subTest(profile):
+                self.write_build_info(profile=profile)
+                self.assertEqual(self.run_publish().returncode, 0)  # staging is not publishing
+                run = self.run_publish("--account", "cktest")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("only publish the debian profile", run.stderr)
+                self.assertEqual(self.storage()["calls"], [])
+        module = runpy.run_path(str(PUBLISH))
+        module["refuse_non_debian_release"]({"profile": "mint"}, "1.2.3-dev.4.1-mint")
 
     def test_a_test_build_is_staged_but_never_published(self):
         for field in ({"debug_login": "1"}, {"serial_console": "1"}, {"config_public_keys": "test"},
