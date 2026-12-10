@@ -786,6 +786,10 @@ fn device_summary(event: &Event) -> Value {
         "devices": devices.len(),
         "not_allowed": count("allowed", false),
         "blocked": count("blocked", true),
+        // Tells two reports with the same counts apart; the Hub's history has the devices themselves.
+        "devices_sha256": serde_json::from_value::<ck_protocol::DeviceReport>(event.payload.clone())
+            .ok()
+            .map(|report| ck_protocol::devices_sha256(&report.devices)),
     })
 }
 
@@ -908,6 +912,7 @@ mod tests {
         assert_eq!(summary["not_allowed"], 1);
         assert_eq!(summary["blocked"], 1);
         assert_eq!(summary["trigger"], "change");
+        assert_eq!(summary["devices_sha256"].as_str().map(str::len), Some(64));
         assert!(summary.get("payload").is_none());
         let kinds: Vec<_> = queue
             .pending()
