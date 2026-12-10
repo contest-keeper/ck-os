@@ -21,7 +21,7 @@ ZENITY = (
 
 
 class WelcomeTests(unittest.TestCase):
-    def run_welcome(self, conf, welcome="", notice=None, how_to=False, click=""):
+    def run_welcome(self, conf, welcome="", notice=None, how_to=False, click="", language=None):
         with tempfile.TemporaryDirectory(prefix="ck-welcome-test-") as temp:
             base = Path(temp)
             (base / "etc/ck").mkdir(parents=True)
@@ -29,6 +29,8 @@ class WelcomeTests(unittest.TestCase):
             (base / "etc/ck/welcome.txt").write_text(welcome)
             if notice is not None:
                 (base / "etc/ck/privacy-notice.txt").write_text(notice, encoding="utf-8")
+            if language is not None:
+                (base / "etc/ck/notice-language").write_text(language)
             (base / "zenity").write_text(ZENITY)
             (base / "zenity").chmod(0o755)
             env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_CLICK=click)
@@ -62,6 +64,23 @@ class WelcomeTests(unittest.TestCase):
         self.assertEqual(len(windows), 1)
         self.assertIn("PRIVACY NOTICE", windows[0])
         self.assertNotIn("NOTĂ DE INFORMARE", windows[0])
+
+    def test_the_configured_language_is_shown_first_with_a_button_back_to_english(self):
+        windows = self.run_welcome("MODE=off\n", language="ro\n")
+        self.assertEqual(len(windows), 1)
+        self.assertIn("NOTĂ DE INFORMARE", windows[0])
+        self.assertNotIn("PRIVACY NOTICE", windows[0])
+        self.assertIn("--extra-button=English", self.args[0])
+        windows = self.run_welcome("MODE=off\n", language="ro\n", how_to=True)
+        self.assertIn("Cum se folosește", self.args[0])
+        self.assertIn("Deschide VSCodium", windows[0])
+
+    def test_a_language_the_stick_has_no_text_for_or_a_bad_code_leaves_english_first(self):
+        for language in ("de\n", "", "\n", "RO\n", "ro/../x\n", "romanian\n", "en\n"):
+            with self.subTest(language):
+                windows = self.run_welcome("MODE=off\n", language=language)
+                self.assertIn("PRIVACY NOTICE", windows[0])
+                self.assertNotIn("NOTĂ DE INFORMARE", windows[0])
 
     def test_a_button_per_other_language_reopens_the_window_in_it(self):
         windows = self.run_welcome("MODE=off\n", click="Română")

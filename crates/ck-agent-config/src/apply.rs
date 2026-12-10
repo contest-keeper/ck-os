@@ -15,6 +15,8 @@ use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb
 const CONFIG_COPY: &str = "/etc/ck/config.json";
 const CONFIG_HASH: &str = "/etc/ck/config.sha256";
 const PRIVACY_NOTICE: &str = "/etc/ck/privacy-notice.txt";
+/// The language `ck-privacy` shows first: one code and a newline. Absent means English.
+const NOTICE_LANGUAGE: &str = "/etc/ck/notice-language";
 const RECORDING_CONF: &str = "/etc/ck/recording.conf";
 const TEAM: &str = "/etc/ck/team";
 const SITE: &str = "/etc/ck/site";
@@ -126,6 +128,12 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         write(root, PRIVACY_NOTICE, notice.as_bytes(), 0o644)?;
     } else {
         remove(root, PRIVACY_NOTICE)?;
+    }
+    // The settings are validated on load, so the code is 2 or 3 lowercase ASCII letters here.
+    if let Some(code) = settings.notice_language.as_deref() {
+        write(root, NOTICE_LANGUAGE, format!("{code}\n").as_bytes(), 0o644)?;
+    } else {
+        remove(root, NOTICE_LANGUAGE)?;
     }
 
     write(

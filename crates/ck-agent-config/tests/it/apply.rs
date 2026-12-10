@@ -53,6 +53,19 @@ fn publishes_only_the_notice_text_and_removes_it_if_the_settings_drop_it() {
 }
 
 #[test]
+fn publishes_the_notice_language_and_removes_it_if_the_settings_drop_it() {
+    let mut settings: serde_json::Value = serde_json::from_str(SETTINGS).expect("settings");
+    settings["notice_language"] = "ro".into();
+    let (dir, root) = stick(&settings.to_string());
+    apply_basics(&root, &load(&root).expect("settings with language")).expect("apply language");
+    assert_eq!(read(&dir, "etc/ck/notice-language"), "ro\n");
+
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("old settings");
+    apply_basics(&root, &load(&root).expect("settings without language")).expect("apply settings");
+    assert!(!dir.path().join("etc/ck/notice-language").exists());
+}
+
+#[test]
 fn first_boot_keeps_the_same_private_key_without_putting_it_in_config() {
     let (dir, root) = stick(SETTINGS);
     let config_path = dir.path().join("ck-config");
