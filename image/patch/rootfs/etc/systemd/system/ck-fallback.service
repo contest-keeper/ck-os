@@ -18,6 +18,6 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/etc/ck /etc/polkit-1/rules.d /etc/squid /usr/lib/firefox/distribution
+ReadWritePaths=/etc/ck /etc/polkit-1/rules.d /etc/squid -/usr/lib/firefox/distribution -/etc/chromium/policies/managed
 CapabilityBoundingSet=CAP_NET_ADMIN
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

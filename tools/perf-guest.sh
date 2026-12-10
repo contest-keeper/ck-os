@@ -64,13 +64,14 @@ sync; w0=$(mb 7)
 top -b -n 2 -d 60 -o %CPU | awk '/^top -/{n++} n==2' | head -n 20
 sync; echo "written to the disk in 60 idle seconds: $(awk -v a="$(mb 7)" -v b="$w0" 'BEGIN{print a - b}') MB"
 # Warm first: the cold launches below empty the caches the boot filled.
+browser=firefox; command -v chromium >/dev/null && browser=chromium
 warm=-warm
-launch firefox firefox about:blank
+launch 'firefox|chromium' "$browser" about:blank
 launch 'codium|codeoss' codium
 d=$(as_user mktemp -d); printf '#include <bits/stdc++.h>\nint main(){std::puts("x");}\n' >"$d/a.cpp"; chmod 0644 "$d/a.cpp"
 timed g++ g++ -O2 -o "$d/a" "$d/a.cpp"
 warm=
-launch firefox firefox about:blank
+launch 'firefox|chromium' "$browser" about:blank
 launch 'codium|codeoss' codium
 launch codeblocks /usr/local/bin/ck-codeblocks
 d=$(as_user mktemp -d); printf '#include <bits/stdc++.h>\nint main(){std::puts("x");}\n' >"$d/a.cpp"; echo 'class A{public static void main(String[] a){}}' >"$d/A.java"; chmod 0644 "$d"/*

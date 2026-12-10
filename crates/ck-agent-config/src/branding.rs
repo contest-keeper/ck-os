@@ -21,6 +21,10 @@ const HOSTS: &str = "/etc/hosts";
 /// image's default wallpaper otherwise.
 const TEAM_WALLPAPER: &str = "/etc/ck/team-wallpaper.png";
 const FIREFOX_POLICIES: &str = "/usr/lib/firefox/distribution/policies.json";
+/// The debian image's Chromium reads every `*.json` in this folder; its absence means a Firefox image.
+const CHROMIUM_POLICY_DIR: &str = "/etc/chromium/policies/managed";
+const CHROMIUM_BRANDING: &str = "/etc/chromium/policies/managed/20-ck-branding.json";
+const CHROMIUM_FALLBACK: &str = "/etc/chromium/policies/managed/30-ck-fallback.json";
 /// `ck-welcome`, which the image starts with the desktop, shows these two files when the text exists.
 const WELCOME_TEXT: &str = "/etc/ck/welcome.txt";
 const WELCOME_TITLE: &str = "/etc/ck/welcome-title";
@@ -35,6 +39,7 @@ pub fn apply_branding(root: &Root, loaded: &Loaded) -> Result<(), Error> {
     apply_computer_name(root, config)?;
     apply_wallpaper(root, loaded)?;
     apply_firefox(root, config)?;
+    apply_chromium(root, config)?;
     apply_welcome(root, config)
 }
 
@@ -141,6 +146,7 @@ fn looks_like_picture(bytes: &[u8]) -> bool {
 pub fn set_fallback_https(root: &Root, enabled: bool) -> Result<(), Error> {
     let backup = format!("{FIREFOX_POLICIES}.ck-fallback");
     if !enabled {
+        remove(root, CHROMIUM_FALLBACK)?;
         return match fs::rename(root.path(&backup), root.path(FIREFOX_POLICIES)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
@@ -148,8 +154,21 @@ pub fn set_fallback_https(root: &Root, enabled: bool) -> Result<(), Error> {
         };
     }
 
-    let original = fs::read(root.path(FIREFOX_POLICIES))
-        .map_err(|error| Error::io("reading Firefox policies", error))?;
+    let chromium = has_chromium(root);
+    if chromium {
+        write(
+            root,
+            CHROMIUM_FALLBACK,
+            b"{ \"HttpsOnlyMode\": \"force_enabled\" }\n",
+            0o644,
+        )?;
+    }
+    let original = match fs::read(root.path(FIREFOX_POLICIES)) {
+        Ok(original) => original,
+        // A Chromium-only image has no Firefox policies.
+        Err(error) if chromium && error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Error::io("reading Firefox policies", error)),
+    };
     let mut document: Value = serde_json::from_slice(&original)
         .map_err(|error| Error::PoliciesUnreadable(error.to_string()))?;
     let policies = document["policies"]
@@ -160,6 +179,68 @@ pub fn set_fallback_https(root: &Root, enabled: bool) -> Result<(), Error> {
         .map_err(|error| Error::PoliciesUnreadable(error.to_string()))?;
     write(root, &backup, &original, 0o644)?;
     write(root, FIREFOX_POLICIES, &updated, 0o644)
+}
+
+fn has_chromium(root: &Root) -> bool {
+    root.path(CHROMIUM_POLICY_DIR).is_dir()
+}
+
+/// The Chromium twin of `apply_firefox`: the same bookmarks and home page, in the image's
+/// `20-ck-branding.json`. Does nothing on an image without Chromium.
+fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
+    if !has_chromium(root) {
+        return Ok(());
+    }
+    let branding = &config.settings.branding;
+    if branding.bookmarks.is_empty() && branding.home_page.is_none() {
+        return restore_image_copy(root, CHROMIUM_BRANDING);
+    }
+    let image_copy = format!("{CHROMIUM_BRANDING}.ck-image");
+    let source = if root
+        .path(&image_copy)
+        .try_exists()
+        .map_err(|e| Error::io(format!("checking {image_copy}"), e))?
+    {
+        image_copy.as_str()
+    } else {
+        CHROMIUM_BRANDING
+    };
+    let text = fs::read_to_string(root.path(source))
+        .map_err(|e| Error::io(format!("reading {source}"), e))?;
+    let mut document: Value =
+        serde_json::from_str(&text).map_err(|e| Error::PoliciesUnreadable(e.to_string()))?;
+    let policies = document
+        .as_object_mut()
+        .ok_or_else(|| Error::PoliciesUnreadable("the policies are not an object".to_owned()))?;
+    keep_image_copy(root, CHROMIUM_BRANDING)?;
+
+    if !branding.bookmarks.is_empty() {
+        let mut bookmarks: Vec<Value> = branding
+            .bookmarks
+            .iter()
+            .map(|b| json!({ "name": b.title, "url": b.url }))
+            .collect();
+        if let Some(bookmark) = policies
+            .get("ManagedBookmarks")
+            .and_then(Value::as_array)
+            .and_then(|list| {
+                list.iter()
+                    .find(|bookmark| bookmark["url"] == crate::docs::INDEX_URL)
+            })
+        {
+            bookmarks.push(bookmark.clone());
+        }
+        policies.insert("ManagedBookmarks".to_owned(), Value::Array(bookmarks));
+    }
+    if let Some(url) = &branding.home_page {
+        policies.insert("HomepageLocation".to_owned(), json!(url));
+        policies.insert("RestoreOnStartup".to_owned(), json!(4));
+        policies.insert("RestoreOnStartupURLs".to_owned(), json!([url]));
+    }
+    let mut output = serde_json::to_string_pretty(&document)
+        .map_err(|e| Error::PoliciesUnreadable(e.to_string()))?;
+    output.push('\n');
+    write(root, CHROMIUM_BRANDING, output.as_bytes(), 0o644)
 }
 
 /// Sets the bookmarks and the home page. Everything else in the image's policies, such as the proxy
@@ -278,5 +359,24 @@ mod tests {
             hosts_with_name("127.0.1.1 a\n127.0.1.1 b\n", "x"),
             "127.0.1.1 x\n"
         );
+    }
+
+    #[test]
+    fn the_fallback_policy_is_written_for_chromium_and_removed_with_a_missing_firefox_file() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let root = Root::new(dir.path());
+        // Neither browser: still an error, as before.
+        assert!(set_fallback_https(&root, true).is_err());
+
+        let managed = dir.path().join("etc/chromium/policies/managed");
+        fs::create_dir_all(&managed).expect("folder");
+        set_fallback_https(&root, true).expect("chromium only");
+        let text = fs::read_to_string(managed.join("30-ck-fallback.json")).expect("policy");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("json")["HttpsOnlyMode"],
+            "force_enabled"
+        );
+        set_fallback_https(&root, false).expect("close");
+        assert!(!managed.join("30-ck-fallback.json").exists());
     }
 }
