@@ -94,6 +94,10 @@ fn hash_key(root: &Path) -> Option<String> {
             ck_crypto::generate_stick_token().expose().as_bytes(),
         )?;
         file.sync_all()?;
+        // A key that exists but is cut short is not a key: clear it so the link can take its place.
+        if read().is_none() {
+            let _ = fs::remove_file(&path);
+        }
         // A link does not replace a key a racing caller just made; the loser reads the winner's.
         let linked = fs::hard_link(&temp, &path);
         let _ = fs::remove_file(&temp);
@@ -594,6 +598,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&key).expect("key"), before);
         let two = machine(false);
         assert_ne!(nic_hash(two.path(), &stick()), Some(first));
+    }
+
+    #[test]
+    fn a_cut_short_key_file_is_replaced() {
+        let dir = machine(false);
+        put(dir.path(), HASH_KEY, "short");
+        assert!(nic_hash(dir.path(), &stick()).is_some());
     }
 
     #[test]
