@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The greeter, first desktop login and How to use the same plain-text notice. One language at a time, English first
-# (the stick settings carry no language yet), with a button for each other language.
+# The greeter, first desktop login and How to use the same plain-text notice. One language at a time, with a button
+# for each other language. English first, unless the organiser chose a language the stick has a text for.
 set -euo pipefail
 
 root=${CK_ROOT:-}
@@ -88,6 +88,12 @@ EOF
 
 languages=$(compgen -A function text_ | sed 's/^text_//')
 lang=en
+# The organiser's choice (Settings.notice_language, written by ck-agent-config). A code with no text here, or one that is
+# not 2 or 3 lowercase letters, leaves English first.
+chosen_language=$(head -n 1 "$root/etc/ck/notice-language" 2>/dev/null || true)
+if [[ $chosen_language =~ ^[a-z]{2,3}$ ]] && declare -F "text_$chosen_language" >/dev/null; then
+  lang=$chosen_language
+fi
 
 shown=$(mktemp)
 chosen=$(mktemp)
