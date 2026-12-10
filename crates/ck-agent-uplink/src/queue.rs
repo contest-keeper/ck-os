@@ -12,8 +12,8 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use ck_protocol::{
-    Event, EventHead, EventKind, FIRST_PREV_HASH, GapCause, QueueGap, QueueState, StickId,
-    Timestamp,
+    EVENT_SIGNATURE_DOMAIN, Event, EventHead, EventKind, FIRST_PREV_HASH, GapCause, QueueGap,
+    QueueState, StickId, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -200,7 +200,7 @@ impl Queue {
             .root
             .as_ref()
             .and_then(|root| BootSigner::load(root, stick_id, &event.boot_id))
-            .map(|session| session.sign(&event.canonical_bytes()));
+            .map(|session| session.sign(EVENT_SIGNATURE_DOMAIN, &event.canonical_bytes()));
         Self::write_event(
             &self.dir.join(event_file(state.counter)),
             &event,
@@ -481,7 +481,7 @@ impl Queue {
             {
                 let signature = uplink
                     .offline_signer(&event.boot_id)
-                    .sign(&event.canonical_bytes());
+                    .sign(EVENT_SIGNATURE_DOMAIN, &event.canonical_bytes());
                 Self::write_event(&path, &event, Some(&signature))?;
             }
         }
