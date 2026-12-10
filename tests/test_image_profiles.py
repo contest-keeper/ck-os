@@ -54,7 +54,7 @@ class DebianImageProfileTests(unittest.TestCase):
                 f'source image/profiles/{profile}/profile.sh; {configure}; printf "%s\\n" "$BROWSER" "$BROWSER_PACKAGES"'
             )
             self.assertEqual(output.splitlines()[0], browser)
-            self.assertEqual(output.splitlines()[1] if package else "", package)
+            self.assertEqual(output.splitlines()[1], package)
 
     def test_finish_debian_chromium_points_every_launcher_at_chromium(self):
         with tempfile.TemporaryDirectory() as root:
