@@ -24,7 +24,7 @@ fn build_image_looks_for_the_same_marker() {
     ))
     .expect("read tools/build-image");
     assert!(
-        script.contains(DOCS_MARKER),
-        "tools/build-image no longer names the docs marker"
+        script.contains(&format!("grep -aFq '{DOCS_MARKER}'")),
+        "tools/build-image no longer greps for the docs marker (also update the agent's long_about)"
     );
 }
