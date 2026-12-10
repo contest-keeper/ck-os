@@ -214,15 +214,20 @@ fn close(live: bool) -> Result<(), String> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("reading the fallback profile list: {error}")),
     };
-    let (venue, profiles) = saved
-        .split_once('\n')
-        .ok_or("incomplete fallback profile list")?;
+    // A cut list cannot say which profiles pre-existed, so none are touched: the rule is revoked and
+    // the marker must still go, or every later boot would fail on it.
+    let list = saved.split_once('\n');
+    let (venue, profiles) = list.unwrap_or_default();
     let before: BTreeSet<&str> = profiles.lines().collect();
     if live {
         capture_for(6, "systemctl", &["try-restart", "polkit.service"])?;
-        delete_live_profiles(&before)?;
+        if list.is_some() {
+            delete_live_profiles(&before)?;
+        }
     }
-    delete_saved_profiles(&before)?;
+    if list.is_some() {
+        delete_saved_profiles(&before)?;
+    }
     set_fallback_https(&Root::new("/"), false).map_err(|error| error.to_string())?;
     remove(Path::new(SQUID))?;
     if live {
@@ -294,8 +299,11 @@ fn delete_saved_profiles(before: &BTreeSet<&str>) -> Result<(), String> {
             {
                 continue;
             }
-            let content = fs::read_to_string(file.path()).map_err(|error| error.to_string())?;
-            if is_fallback_profile(&content, before) {
+            // The contestant picks the SSID, so a profile may hold invalid UTF-8: match it lossily.
+            let Ok(bytes) = fs::read(file.path()) else {
+                continue;
+            };
+            if is_fallback_profile(&String::from_utf8_lossy(&bytes), before) {
                 remove(&file.path())?;
             }
         }
@@ -429,6 +437,17 @@ mod tests {
             &before
         ));
         assert!(!is_fallback_profile(&profile("venue", ""), &before));
+    }
+
+    #[test]
+    fn a_profile_with_invalid_utf8_is_still_recognised() {
+        let bytes =
+            b"[connection]\nuuid=new\npermissions=user:contestant:;\n[wifi]\nssid=\xff\xfe\n";
+        let before = BTreeSet::new();
+        assert!(is_fallback_profile(
+            &String::from_utf8_lossy(bytes),
+            &before
+        ));
     }
 
     #[test]

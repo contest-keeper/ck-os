@@ -208,7 +208,9 @@ impl Monitor {
         match self.state {
             State::Normal => return wait,
             State::Suspect { .. } => return wait.min(Duration::from_secs(10)),
-            State::Open { .. } | State::Closing => {}
+            // The close runs on a worker thread; polling its result needs no tighter loop.
+            State::Closing => return wait.min(Duration::from_secs(5)),
+            State::Open { .. } => {}
         }
         // An offline backoff must not keep the rule installed past the contest deadline.
         let remaining = window.map_or(Duration::ZERO, |window| {
@@ -253,6 +255,72 @@ impl Monitor {
     }
 }
 
+/// A close that keeps failing is retried this often, not every loop.
+const CLOSE_RETRY: Duration = Duration::from_secs(15);
+
+type CloseHandle = std::thread::JoinHandle<Result<(), String>>;
+
+#[derive(Default)]
+struct CloseJob {
+    running: Option<CloseHandle>,
+    retry_at: Option<Instant>,
+}
+
+static CLOSE_JOB: std::sync::Mutex<CloseJob> = std::sync::Mutex::new(CloseJob {
+    running: None,
+    retry_at: None,
+});
+
+impl CloseJob {
+    /// True once a close has finished; a failed one is retried after `CLOSE_RETRY`.
+    fn poll(&mut self, now: Instant, spawn: impl FnOnce() -> Option<CloseHandle>) -> bool {
+        if let Some(handle) = self.running.take() {
+            if !handle.is_finished() {
+                self.running = Some(handle);
+                return false;
+            }
+            match handle.join() {
+                Ok(Ok(())) => {
+                    self.retry_at = None;
+                    return true;
+                }
+                Ok(Err(error)) => tracing::warn!("fallback close will retry: {error}"),
+                Err(_) => tracing::warn!("fallback close panicked; it will retry"),
+            }
+            self.retry_at = Some(now + CLOSE_RETRY);
+            return false;
+        }
+        if self.retry_at.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.running = spawn();
+        false
+    }
+}
+
+/// The close can block for about two minutes, so it runs on a worker thread that the main loop
+/// polls instead of freezing heartbeats and commands.
+fn closed_off_loop() -> bool {
+    let mut job = CLOSE_JOB.lock().unwrap_or_else(|error| error.into_inner());
+    job.poll(Instant::now(), || {
+        std::thread::Builder::new()
+            .name("fallback-close".to_owned())
+            .spawn(close_fallback)
+            .inspect_err(|error| tracing::warn!("cannot start the fallback close: {error}"))
+            .ok()
+    })
+}
+
+fn close_fallback() -> Result<(), String> {
+    capture_for(65, "systemctl", &["stop", "ck-fallback.service"])
+        .map_err(|error| format!("stopping the fallback: {error}"))?;
+    if fallback_actions::needs_cleanup() {
+        capture_for(48, "systemctl", &["start", "ck-fallback-close.service"])
+            .map_err(|error| format!("cleaning up the fallback: {error}"))?;
+    }
+    Ok(())
+}
+
 fn report_transition(
     queue: &Queue,
     uplink: &Uplink,
@@ -260,7 +328,6 @@ fn report_transition(
     deadline: Option<time::OffsetDateTime>,
 ) -> bool {
     let opening = reason == FallbackReason::HubAndJudgesUnreachable;
-    let verb = if opening { "start" } else { "stop" };
     let (ssid, bssid_sha256) = fallback_actions::access_point();
     if opening {
         let Some(deadline) = deadline else {
@@ -277,19 +344,14 @@ fn report_transition(
             return false;
         }
     }
-    let result = capture_for(65, "systemctl", &[verb, "ck-fallback.service"]);
     if opening {
+        let result = capture_for(65, "systemctl", &["start", "ck-fallback.service"]);
         let _ = std::fs::remove_file(fallback_actions::DEADLINE);
-    }
-    if let Err(error) = result {
-        tracing::warn!("could not {verb} fallback: {error}");
-        return false;
-    }
-    if !opening
-        && fallback_actions::needs_cleanup()
-        && let Err(error) = capture_for(48, "systemctl", &["start", "ck-fallback-close.service"])
-    {
-        tracing::warn!("fallback cleanup will retry: {error}");
+        if let Err(error) = result {
+            tracing::warn!("could not start fallback: {error}");
+            return false;
+        }
+    } else if !closed_off_loop() {
         return false;
     }
     let at = crate::now();
@@ -633,6 +695,30 @@ mod tests {
             monitor.apply_transition(start + DELAY, Some(DELAY), OUTAGE, |_| false),
             State::Normal
         );
+    }
+
+    #[test]
+    fn a_failed_close_is_not_retried_before_the_backoff_and_runs_off_the_loop() {
+        let mut job = CloseJob::default();
+        let start = Instant::now();
+        let failing = || Some(std::thread::spawn(|| Err("stuck".to_owned())));
+        assert!(!job.poll(start, failing));
+        while job.running.as_ref().is_some_and(|h| !h.is_finished()) {
+            std::thread::yield_now();
+        }
+        assert!(!job.poll(start, || panic!("no second spawn while finished")));
+        assert!(!job.poll(start + CLOSE_RETRY / 2, || panic!("backoff not over")));
+        let mut spawned = false;
+        assert!(!job.poll(start + CLOSE_RETRY, || {
+            spawned = true;
+            Some(std::thread::spawn(|| Ok(())))
+        }));
+        assert!(spawned);
+        while job.running.as_ref().is_some_and(|h| !h.is_finished()) {
+            std::thread::yield_now();
+        }
+        assert!(job.poll(start + CLOSE_RETRY, || panic!("done")));
+        assert!(job.retry_at.is_none());
     }
 
     #[test]
