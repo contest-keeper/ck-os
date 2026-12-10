@@ -1,33 +1,30 @@
 use std::fs;
-use std::process::Command;
 
-/// The marker `tools/build-image` greps for to give the stick the 576 MiB CKCONFIG layout (offline docs).
-/// Changing it means changing the agent's `long_about` and the script together; this test fails if they drift.
+/// The marker `tools/build-image` greps for in the agent binary to give the stick the 576 MiB CKCONFIG layout
+/// (offline docs). Changing it means changing the agent's `long_about` and the script together; these tests
+/// fail if they drift.
 const DOCS_MARKER: &str = "Unpacks signed archives (offline docs 1).";
 
 #[test]
-fn agent_help_advertises_the_docs_marker() {
-    let out = Command::new(env!("CARGO_BIN_EXE_ck-agent"))
-        .arg("--help")
-        .output()
-        .expect("run ck-agent --help");
-    let help = String::from_utf8_lossy(&out.stdout);
+fn agent_binary_holds_the_docs_marker() {
+    // The script runs `grep -aF` on the raw binary, so look for the contiguous bytes, not the wrapped --help text.
+    let binary = fs::read(env!("CARGO_BIN_EXE_ck-agent")).expect("read ck-agent binary");
+    let marker = DOCS_MARKER.as_bytes();
     assert!(
-        help.contains(DOCS_MARKER),
-        "ck-agent --help lost the build-image marker:\n{help}"
+        binary.windows(marker.len()).any(|w| w == marker),
+        "ck-agent no longer contains the docs marker tools/build-image looks for"
     );
 }
 
 #[test]
-fn build_image_greps_for_the_same_marker() {
+fn build_image_looks_for_the_same_marker() {
     let script = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tools/build-image"
     ))
     .expect("read tools/build-image");
-    let grep = format!("grep -aFq '{DOCS_MARKER}'");
     assert!(
-        script.contains(&grep),
-        "tools/build-image no longer greps for the docs marker"
+        script.contains(DOCS_MARKER),
+        "tools/build-image no longer names the docs marker"
     );
 }
