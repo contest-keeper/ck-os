@@ -301,7 +301,7 @@ impl CloseJob {
 /// The close can block for about two minutes, so it runs on a worker thread that the main loop
 /// polls instead of freezing heartbeats and commands.
 fn closed_off_loop() -> bool {
-    let mut job = CLOSE_JOB.lock().unwrap_or_else(|error| error.into_inner());
+    let mut job = CLOSE_JOB.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     job.poll(Instant::now(), || {
         std::thread::Builder::new()
             .name("fallback-close".to_owned())
