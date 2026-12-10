@@ -592,7 +592,7 @@ run_recording() {
   while IFS= read -r line; do printf '%s%s' "$line" "$cr" >&3; done <<'PROBE'
 set -euo pipefail
 trap 'echo "CK115 failed at line $LINENO"; journalctl -u ck-recorder -n 15 --no-pager' ERR
-mkdir -p -m 700 /var/lib/ck/recordings
+(umask 077; mkdir -p /var/lib/ck/recordings)
 recordings=$(mktemp -d /var/lib/ck/recordings/ck-vm-test.XXXXXXXX)
 ready=$recordings/upload-ready/ck-vm-test
 partial=$recordings/.capturing.age
@@ -626,6 +626,8 @@ only_age_files() {
     test "$(head -c 22 "$file")" = age-encryption.org/v1 || return 1
   done < <(find "$recordings" -type f -print0)
 }
+# The greeter can answer X11 probes before LightDM switches to the contestant's session.
+await pgrep -u contestant -x 'icewm|xfce4-session' >/dev/null
 systemctl start ck-recorder
 await test -s "$partial"
 await grep -qx recording /run/ck-recorder/state
