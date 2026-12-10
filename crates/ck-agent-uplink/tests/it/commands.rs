@@ -823,7 +823,12 @@ fn a_damaged_pause_file_is_ended_by_the_next_round() {
 fn a_failed_resume_is_retried_by_the_next_round() {
     let stick = stick();
     let uplink = stick.uplink();
-    uplink.process_commands(&stick.queue, &[pause("c-p", 120)], now(), &FakeExecutor::default());
+    uplink.process_commands(
+        &stick.queue,
+        &[pause("c-p", 120)],
+        now(),
+        &FakeExecutor::default(),
+    );
     let broken = FakeExecutor {
         fail: true,
         ..FakeExecutor::default()
@@ -831,7 +836,7 @@ fn a_failed_resume_is_retried_by_the_next_round() {
     let resume = signed(command("c-r", Action::Resume));
     uplink.process_commands(&stick.queue, &[resume], now(), &broken);
     let working = FakeExecutor::default();
-    uplink.end_pause_if_due(&stick.queue, &working, now());
+    uplink.end_pause_if_due(&stick.queue, &working, at("2026-11-18T10:02:00Z"));
     assert_eq!(working.actions(), [Action::UnlockScreen]);
     assert!(!stick.dir.path().join("run/ck/pause.json").exists());
 }
