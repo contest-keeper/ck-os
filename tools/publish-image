@@ -60,6 +60,12 @@ def refuse_test_build(info, version):
         raise ValueError("this is a test build and must not be published: " + "; ".join(problems))
 
 
+def refuse_non_debian_release(info, version):
+    """A production release (no -dev. in its version) is Debian only (legal review); other profiles stay for develop."""
+    if "-dev." not in version and info.get("profile") != "debian":
+        raise ValueError(f"a release may only publish the debian profile, not {info.get('profile')!r}")
+
+
 def prepare(directory, version, publishing=False):
     image_id = f"keeper-os-{version}"
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?", version):
@@ -81,6 +87,7 @@ def prepare(directory, version, publishing=False):
         raise ValueError(f"{build.name} does not name the image profile")
     if publishing:
         refuse_test_build(info, version)
+        refuse_non_debian_release(info, version)
     # build-image writes the DER public certificate (laptops enrol it as the boot key) only for a signed image.
     signed = info.get("signed_uki") == "1"
     if signed != certificate.exists():
