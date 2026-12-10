@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/keeper-image.yml'
       - 'tools/build-docs'
+      - 'tools/cppreference-licences/**'
       - 'tools/publish-image'
   push:
     branches: [develop]
