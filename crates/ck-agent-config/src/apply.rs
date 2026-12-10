@@ -343,6 +343,10 @@ fn recording_conf(
     if let Some(interval) = recording.snapshot_interval_s {
         let _ = writeln!(conf, "SNAPSHOT_INTERVAL={interval}");
     }
+    if let Some(recipient) = &config.settings.data_recipient {
+        // Settings validation restricts the recipient to the age public key alphabet.
+        let _ = writeln!(conf, "DATA_RECIPIENT={recipient}");
+    }
     if matches!(
         recording.upload,
         UploadMode::AfterContest | UploadMode::DuringContest

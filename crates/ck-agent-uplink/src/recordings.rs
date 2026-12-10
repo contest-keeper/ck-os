@@ -1,7 +1,7 @@
 //! Uploads completed clips separately from heartbeats.
 
 use std::fs::{self, DirEntry, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -43,6 +43,8 @@ pub enum RecordingError {
     Reply,
     #[error("The picture is too large to upload at once.")]
     TooLarge,
+    #[error("The picture could not be encrypted: {0}")]
+    Encrypt(#[source] io::Error),
     #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
     #[error("The stick has not completed enrolment yet.")]
@@ -79,6 +81,31 @@ struct Complete {
     complete: bool,
 }
 
+/// Streams a nonempty clip or picture to the recipient from the stick's settings.
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+pub fn encrypt_recording(
+    recipient: &str,
+    mut input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    let recipient = recipient
+        .parse::<age::x25519::Recipient>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // ffmpeg may fail before producing any footage. Do not publish an authenticated empty clip.
+    if input.fill_buf()?.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "no footage was captured",
+        ));
+    }
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(io::Error::other)?;
+    let mut output = encryptor.wrap_output(output)?;
+    io::copy(&mut input, &mut output)?;
+    output.finish()?.flush()
+}
+
 impl Uplink {
     pub(crate) fn pending_recordings(&self) -> io::Result<usize> {
         let folder = self
@@ -99,19 +126,26 @@ impl Uplink {
             return Err(RecordingError::EnrolmentPending);
         }
         let url = self.address(PATH).ok_or(RecordingError::Connection)?;
-        let sha256 = ck_crypto::sha256_hex(jpeg);
+        let mut ciphertext = Vec::new();
+        let bytes = if let Some(recipient) = &self.config.settings.data_recipient {
+            encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
+            ciphertext.as_slice()
+        } else {
+            jpeg
+        };
+        let sha256 = ck_crypto::sha256_hex(bytes);
         let name = screenshot_file(command_id);
         let start = Start {
             file: &name,
             kind: "snapshot",
-            size: jpeg.len() as u64,
+            size: bytes.len() as u64,
             sha256: &sha256,
             duration_s: None,
         };
         let mut hub = RecordingHub::new(self, url);
         hub.chunk_timeout = SCREENSHOT_CHUNK_TIMEOUT;
         let mut chunks = SCREENSHOT_CHUNKS;
-        if hub.upload(&mut Cursor::new(jpeg), &start, &mut chunks)? {
+        if hub.upload(&mut Cursor::new(bytes), &start, &mut chunks)? {
             Ok(())
         } else {
             Err(RecordingError::TooLarge)
@@ -189,7 +223,7 @@ impl Uplink {
             };
             let duration_s = video_seconds(name, &file);
             let start = Start {
-                file: name,
+                file: upload_name(name),
                 kind,
                 size,
                 sha256: &sha256,
@@ -233,14 +267,11 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
     if !first.try_exists()? {
         return Ok(first);
     }
-    let path = Path::new(name);
+    let path = Path::new(upload_name(name));
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
+    let suffix = &name[stem.len()..];
     for number in 1_u32.. {
-        let candidate = folder.join(format!("{stem}-{number}.{extension}"));
+        let candidate = folder.join(format!("{stem}-{number}{suffix}"));
         if !candidate.try_exists()? {
             return Ok(candidate);
         }
@@ -302,11 +333,16 @@ fn recording_kind(path: &Path) -> Option<&'static str> {
     {
         return None;
     }
-    match path.extension()?.to_str()? {
+    match Path::new(upload_name(name)).extension()?.to_str()? {
         "mkv" => Some("video"),
         "jpg" => Some("snapshot"),
         _ => None,
     }
+}
+
+/// The Hub identifies a recording by its media extension and recognizes age by its header.
+fn upload_name(name: &str) -> &str {
+    name.strip_suffix(".age").unwrap_or(name)
 }
 
 /// How long a video is: from the local start time in its name (`screen-YYYYmmdd-HHMMSS-...`, set by
@@ -592,6 +628,48 @@ fn validate(status: &Progress, size: u64) -> Result<u32, RecordingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn interrupted_recording_stream_has_no_plaintext_and_cannot_be_decrypted_as_complete() {
+        let identity = age::x25519::Identity::generate();
+        let recipient = identity.to_public().to_string();
+        let marker = b"generated footage";
+        let footage = marker.repeat(10_000);
+        let input = footage.as_slice().chain(BrokenPipe);
+        let mut ciphertext = Vec::new();
+        let error = encrypt_recording(&recipient, io::BufReader::new(input), &mut ciphertext)
+            .expect_err("the interruption propagates");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(ciphertext.starts_with(b"age-encryption.org/v1\n"));
+        assert!(
+            !ciphertext
+                .windows(marker.len())
+                .any(|bytes| bytes == marker)
+        );
+        assert!(age::decrypt(&identity, &ciphertext).is_err());
+    }
+
+    struct BrokenPipe;
+
+    impl Read for BrokenPipe {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn empty_footage_and_invalid_recipients_leave_no_output() {
+        let mut output = Vec::new();
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        let empty = encrypt_recording(&recipient, &[][..], &mut output).expect_err("empty footage");
+        assert_eq!(empty.kind(), io::ErrorKind::UnexpectedEof);
+        let invalid = encrypt_recording("age1broken", &b"plain footage"[..], &mut output)
+            .expect_err("invalid recipient");
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(output.as_slice(), b"");
+    }
 
     fn old_file(path: &Path, age_days: u64) {
         fs::create_dir_all(path.parent().expect("parent")).expect("folder");

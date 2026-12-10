@@ -643,6 +643,164 @@ fn recording_settings(root: &Path, mode: &str, end: Option<&str>, retention: Opt
     fs::write(config, value.to_string()).expect("config");
 }
 
+fn picture_upload_replies() -> [(u16, Vec<u8>); 3] {
+    [
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 4096, "next_chunk": 0, "complete": false}),
+        ),
+        recording_reply(200, &json!({"next_chunk": 1})),
+        recording_reply(200, &json!({"complete": true})),
+    ]
+}
+
+fn assert_media_upload(requests: &[Captured], file: &str, kind: &str) {
+    let start = &requests[0];
+    let chunk = &requests[1];
+    let digest = ck_crypto::sha256_hex(&chunk.body);
+    assert_eq!(start.path, "/api/v1/recordings");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&start.body).expect("start"),
+        json!({"file": file, "kind": kind, "size": chunk.body.len(), "sha256": digest})
+    );
+    assert_eq!(
+        start.header("x-ck-signature"),
+        Some(ck_crypto::sign(&Token::new(TOKEN), &start.body).as_str())
+    );
+    assert_eq!(chunk.header("x-ck-chunk-sha256"), Some(digest.as_str()));
+    assert_eq!(
+        chunk.header("x-ck-signature"),
+        Some(
+            ck_crypto::sign(
+                &Token::new(TOKEN),
+                format!("ck-recording-chunk\n{RECORDING_ID}\n0\n{digest}").as_bytes(),
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        requests[2].path,
+        format!("/api/v1/recordings/{RECORDING_ID}/complete")
+    );
+}
+
+#[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+fn encrypted_recordings_keep_the_hub_filename_and_sign_the_ciphertext() {
+    let hub = fake_hub_replies(picture_upload_replies().into());
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    let identity = age::x25519::Identity::generate();
+    let encrypted =
+        age::encrypt(&identity.to_public(), b"generated recording").expect("encryption");
+    let name = "screen-1.mkv.age";
+    fs::write(pending.join(name), &encrypted).expect("encrypted recording");
+    fs::write(pending.join(".capturing.age"), b"unfinished").expect("in-progress file");
+
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+    let requests = hub.requests.lock().expect("requests");
+    assert_media_upload(&requests, "screen-1.mkv", "video");
+    assert_eq!(requests[1].body, encrypted);
+    assert_eq!(
+        fs::read(root.join(RECORDINGS).join("uploaded/03c9f556").join(name)).expect("local copy"),
+        encrypted
+    );
+    assert!(pending.join(".capturing.age").exists());
+}
+
+#[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
+    struct Camera;
+    impl Executor for Camera {
+        fn run(&self, _: &Action) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn picture(&self) -> Result<Vec<u8>, String> {
+            Ok(b"generated picture".to_vec())
+        }
+    }
+
+    for encrypt in [false, true] {
+        let hub = fake_hub_replies(
+            picture_upload_replies()
+                .into_iter()
+                .chain(picture_upload_replies())
+                .collect(),
+        );
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        machine(root, &hub.base);
+        let identity = age::x25519::Identity::generate();
+        if encrypt {
+            let path = root.join("etc/ck/config.json");
+            let mut config: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
+            config["data_recipient"] = json!(identity.to_public().to_string());
+            fs::write(path, config.to_string()).expect("update settings");
+        }
+        let uplink = Uplink::load(root).expect("load");
+        let queue = Queue::open(root.join("var/lib/ck/queue")).expect("queue");
+        let time: Timestamp = "2026-11-18T10:01:00Z".parse().expect("time");
+        let signed = ck_crypto::sign_command(
+            &Token::new(TOKEN),
+            Command {
+                id: "shot-1".to_owned(),
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                issued_at: "2026-11-18T10:00:00Z".parse().expect("time"),
+                expires_at: "2026-11-18T10:05:00Z".parse().expect("time"),
+                action: Action::Screenshot,
+            },
+        );
+        assert_eq!(uplink.process_commands(&queue, &[signed], time, &Camera), 1);
+        uplink
+            .network_alert(
+                &queue,
+                &Camera,
+                ck_agent_uplink::AlertKind::Blocked,
+                "example.test",
+                time,
+            )
+            .expect("alert");
+        let events = queue.pending().expect("queued events");
+        let ack: CommandAck = serde_json::from_value(events[0].1.payload.clone()).expect("ack");
+        assert_eq!(ack.result, AckResult::Ok);
+        let alert: ck_protocol::NetworkAlert =
+            serde_json::from_value(events[1].1.payload.clone()).expect("alert");
+        let requests = hub.requests.lock().expect("requests");
+        assert_media_upload(&requests[..3], "screenshot-shot-1.jpg", "snapshot");
+        assert_media_upload(
+            &requests[3..],
+            &alert.screenshot.expect("alert picture"),
+            "snapshot",
+        );
+        for request in [&requests[1], &requests[4]] {
+            if encrypt {
+                assert_ne!(request.body, b"generated picture");
+                assert!(age::decrypt(&age::x25519::Identity::generate(), &request.body).is_err());
+                assert_eq!(
+                    age::decrypt(&identity, &request.body).expect("decrypt picture"),
+                    b"generated picture"
+                );
+            } else {
+                assert_eq!(request.body, b"generated picture");
+            }
+        }
+        assert!(!root.join(RECORDINGS).exists());
+    }
+}
+
 #[test]
 fn recordings_resume_with_signed_requests_after_the_hub_fails() {
     let hub = fake_hub_replies(vec![

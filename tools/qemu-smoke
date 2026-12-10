@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot a built image in QEMU and wait for the login prompt on the serial console.
 # Usage: tools/qemu-smoke IMAGE [MODE] [timeout-seconds]
-#   MODE: uefi | secureboot | bios | all (default all) | checks | perf. "all" runs the three boot modes at once (one after
+#   MODE: uefi | secureboot | bios | all (default all) | checks | recording | perf. "all" runs the three boot modes at once (one after
 #   another when CK_SMOKE_LOG is set) and exits non-zero if any of them fails.
 #   MODE layout | verity: for an image built with --read-only-root (layout) or --verity (verity, UEFI only). Boots UEFI, logs in as root and checks the memory layer over the
 #   read-only root and the state partition. Needs --debug-login.
@@ -23,6 +23,8 @@
 #   MODE checks: boots UEFI, logs in as root on the serial console and checks the Keeper parts from inside
 #   (network lock, Squid, capture, allowlist, CA trust). Needs an image built with --debug-login, QEMU's
 #   user network and internet access (it fetches https://example.com through Squid). Linux only.
+#   MODE recording: checks encrypted ffmpeg video and snapshots on CKSTATE, including an interrupted capture.
+#     Needs an image built with --read-only-root, --debug-login and --serial-console. Linux only.
 #   MODE perf: boots UEFI with the disk slowed to about a USB 3 stick (CK_PERF_DRIVE overrides the QEMU limits), logs in
 #   as root and prints boot times, memory, processes and program start times (tools/perf-guest.sh). Fails only when
 #   the numbers cannot be taken. Needs --debug-login. Linux only.
@@ -33,7 +35,7 @@
 # skipped Secure Boot cannot pass.
 set -euo pipefail
 
-image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|perf|report] [timeout]}
+image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|recording|perf|report] [timeout]}
 mode=${2:-all}
 timeout_s=${3:-240}
 # The measuring alone waits for more than four minutes in the guest.
@@ -127,7 +129,7 @@ drive="file=$image,format=raw,snapshot=on"
 args=(-m "$mem" -smp 2 -display none -drive "$drive" -no-reboot)
 serial=(-serial "file:$log")
 fifo=
-if [[ $mode == checks || $mode == perf || $mode == layout || $mode == verity || $mode == signed ]]; then
+if [[ $mode == checks || $mode == recording || $mode == perf || $mode == layout || $mode == verity || $mode == signed ]]; then
   # A pipe lets this script type into the guest's serial console as well as read it.
   fifo=$(mktemp -u)
   mkfifo "$fifo.in" "$fifo.out"
@@ -139,7 +141,7 @@ if [[ $mode == checks || $mode == perf || $mode == layout || $mode == verity || 
 fi
 
 case $mode in
-  uefi | checks | perf | layout | verity | tamper)
+  uefi | checks | recording | perf | layout | verity | tamper)
     cp "$ovmf_dir/OVMF_VARS_4M.fd" "$vars"
     args+=(-machine "q35,accel=$accel"
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.fd"
@@ -580,6 +582,87 @@ run_layout() {
   return "$failed"
 }
 
+# Run the installed recorder in an isolated folder on the real state partition.
+run_recording() {
+  exec 3<>"$fifo.in"
+  local cr=$'\r' line
+  printf 'root%s' "$cr" >&3
+  wait_for 'root@' 60 || return 1
+  printf 'stty -echo; cat >/run/ck-recording-probe <<"CKEOF"%s' "$cr" >&3
+  while IFS= read -r line; do printf '%s%s' "$line" "$cr" >&3; done <<'PROBE'
+set -euo pipefail
+trap 'echo "CK115 failed at line $LINENO"; journalctl -u ck-recorder -n 15 --no-pager' ERR
+(umask 077; mkdir -p /var/lib/ck/recordings)
+recordings=$(mktemp -d /var/lib/ck/recordings/ck-vm-test.XXXXXXXX)
+ready=$recordings/upload-ready/ck-vm-test
+partial=$recordings/.capturing.age
+config=/etc/ck/recording.conf
+test "$(findmnt -no LABEL --target "$recordings")" = CKSTATE
+systemctl stop ck-recorder
+# Use the booted settings when configured. The fallback public key was generated for this probe.
+recipient=
+if [ -r "$config" ]; then recipient=$(sed -n 's/^DATA_RECIPIENT=//p' "$config"); fi
+cat >"$config" <<EOF
+MODE=low
+START_DELAY=0
+MIN_FREE_MB=0
+SEGMENT=90
+SNAPSHOT_INTERVAL=1
+OUT=$recordings
+UPLOAD_STICK=ck-vm-test
+DATA_RECIPIENT=${recipient:-age1nqrnypnstedflvjusrx6xkfpz97am8ejjq82ftq4z5yj8rpuzsrqfqzy38}
+EOF
+await() {
+  local attempt
+  for ((attempt=0; attempt<240; attempt++)); do
+    "$@" && return 0
+    sleep .25
+  done
+  return 1
+}
+only_age_files() {
+  local file
+  while IFS= read -r -d '' file; do
+    test "$(head -c 22 "$file")" = age-encryption.org/v1 || return 1
+  done < <(find "$recordings" -type f -print0)
+}
+# The greeter can answer X11 probes before LightDM switches to the contestant's session.
+await pgrep -u contestant -x 'icewm|xfce4-session' >/dev/null
+systemctl start ck-recorder
+await test -s "$partial"
+await grep -qx recording /run/ck-recorder/state
+only_age_files
+test -z "$(find "$ready" -type f -print -quit)"
+systemctl stop ck-recorder
+shopt -s nullglob
+videos=("$ready"/*.mkv.age)
+test "${#videos[@]}" -eq 1
+only_age_files
+echo CK115_video
+
+systemctl start ck-recorder
+await test -s "$partial"
+systemctl kill -s KILL --kill-whom=all ck-recorder
+systemctl stop ck-recorder
+test -s "$partial"
+only_age_files
+videos=("$ready"/*.mkv.age)
+test "${#videos[@]}" -eq 1
+echo CK115_interrupted
+
+sed -i 's/^MODE=low$/MODE=snapshots/' "$config"
+systemctl start ck-recorder
+await compgen -G "$ready/*.jpg.age" >/dev/null
+systemctl stop ck-recorder
+only_age_files
+echo CK115_snapshot
+PROBE
+  printf 'CKEOF%sbash /run/ck-recording-probe; echo CK115_done_$?%s' "$cr" "$cr" >&3
+  wait_for '^CK115_done_[0-9]' 150 || return 1
+  grep -aE '^CK115_(video|interrupted|snapshot|done_)' "$log" | tr -d '\r'
+  grep -aq '^CK115_done_0' "$log"
+}
+
 # The published build has no root shell and no console: it must be protected, and the report is its only output.
 if [[ $mode == report ]]; then
   build_info=${image%.img}.build.txt
@@ -635,16 +718,16 @@ for _ in $(seq 1 "$timeout_s"); do
     tail -40 "$log" >&2
     exit 1
   fi
-  if [[ $mode == perf ]] && grep -q 'login:' "$log"; then
+  if [[ $mode == perf || $mode == recording ]] && grep -q 'login:' "$log"; then
     rc=0
-    run_perf || rc=1
+    if [[ $mode == recording ]]; then run_recording || rc=1; else run_perf || rc=1; fi
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     if [[ $rc -eq 0 ]]; then
-      echo "PASS [perf, $accel]"
+      echo "PASS [$mode, $accel]"
       exit 0
     fi
-    echo "FAIL [perf, $accel]; last console lines:" >&2
+    echo "FAIL [$mode, $accel]; last console lines:" >&2
     tail -40 "$log" >&2
     exit 1
   fi

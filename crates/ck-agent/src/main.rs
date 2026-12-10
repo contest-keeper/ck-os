@@ -74,6 +74,12 @@ enum Command {
         #[arg(long, default_value = "/")]
         root: PathBuf,
     },
+    /// Encrypt one recording from standard input to standard output.
+    EncryptRecording {
+        /// The age X25519 public key from the stick's settings.
+        #[arg(long)]
+        recipient: String,
+    },
     /// Add an event to the queue `uplink` sends from, for tools and tests
     Enqueue {
         /// The folder that stands for `/` (only for tests; the stick uses `/`)
@@ -135,6 +141,7 @@ fn main() -> ExitCode {
         Command::ApplyConfig { root } => apply_config(&Root::new(root)),
         Command::Uplink { root, once } => uplink(&root, once),
         Command::UploadRecordings { root } => upload_recordings(&root),
+        Command::EncryptRecording { recipient } => encrypt_recording(&recipient),
         Command::Enqueue {
             root,
             kind,
@@ -532,6 +539,20 @@ fn upload_recordings(root: &std::path::Path) -> ExitCode {
         }
         Err(error) => {
             tracing::warn!("recording upload or retention will retry later: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn encrypt_recording(recipient: &str) -> ExitCode {
+    match ck_agent_uplink::encrypt_recording(
+        recipient,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("cannot encrypt recording: {error}");
             ExitCode::FAILURE
         }
     }
