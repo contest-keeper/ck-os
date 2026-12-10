@@ -35,6 +35,9 @@ STATE_FILE=/run/ck-recorder/state
 # The contest image supplies this configuration at runtime.
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
+# An encrypted segment is only readable once age has closed it, so a kill or power cut loses all of it:
+# keep each one short (the unencrypted ones stay readable to the cut).
+[ -n "$DATA_RECIPIENT" ] && [ "$SEGMENT" -gt 60 ] && SEGMENT=60
 
 set_state() {
   echo "$1" >"$STATE_FILE" 2>/dev/null || true

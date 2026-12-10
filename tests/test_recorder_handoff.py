@@ -223,6 +223,7 @@ class RecorderHandoffTests(unittest.TestCase):
     def test_encrypted_video_never_writes_plaintext_even_when_killed(self):
         args = self.start("low", upload=True, encrypt=True)
         self.assertEqual(args[-1], "pipe:1")
+        self.assertEqual(args[args.index("-t") + 1], "60", "a cut loses the whole encrypted segment")
         partial = self.folder / ".capturing.age"
         self.wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
         self.assertEqual(list(self.pending.iterdir()), [])
