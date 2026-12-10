@@ -7,6 +7,7 @@
 mod boot;
 mod commands;
 mod enrolment;
+mod evidence;
 mod messages;
 mod queue;
 mod recordings;
@@ -297,10 +298,16 @@ impl Uplink {
             event_head: None,
             // Filled in by the agent, which knows the network and Bluetooth tools.
             connectivity: None,
-            capabilities: if self.session.is_some() {
-                vec![ck_protocol::capability::SESSION.to_owned()]
-            } else {
-                Vec::new()
+            capabilities: {
+                let mut capabilities = Vec::new();
+                if self.session.is_some() {
+                    capabilities.push(ck_protocol::capability::SESSION.to_owned());
+                }
+                // Without a recipient the stick keeps no evidence and cannot take a `Note`.
+                if settings.data_recipient.is_some() {
+                    capabilities.push(ck_protocol::capability::EVIDENCE.to_owned());
+                }
+                capabilities
             },
             contest_window_sha256: self.contest_window().map(|window| window.sha256()),
             queue: None,
