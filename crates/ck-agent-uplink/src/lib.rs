@@ -177,6 +177,7 @@ impl Uplink {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(Error::SessionState(error)),
         }
+        session::clear_stale_staging(root, &config.stick_id, &settings_sha256);
         let session = BootSigner::load(root, &config.stick_id, &boot_id)
             .filter(|signer| signer.matches_config(&settings_sha256));
         Ok(Self {

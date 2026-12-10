@@ -620,6 +620,8 @@ impl Queue {
         event: &Event,
         signature: &ReportSignature,
     ) -> Result<(), Error> {
+        // Under the lock, like `finish`: a file archived meanwhile must not be recreated as pending.
+        let _lock = self.lock()?;
         let path = self.dir.join(event_file(counter));
         let path = if path.exists() {
             path
@@ -663,6 +665,9 @@ impl Queue {
     }
 
     fn finish(&self, counter: u64, extension: &str) -> std::io::Result<()> {
+        let _lock = self
+            .lock()
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
         let path = self.dir.join(event_file(counter));
         let target = path.with_extension(extension);
         match fs::rename(&path, &target) {
