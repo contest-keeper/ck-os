@@ -59,7 +59,13 @@ fn prepare(root: &Root, config: &Loaded) -> io::Result<()> {
             .iter()
             .find(|file| file.name == package.file)
             .ok_or_else(|| invalid("the package has no matching file"))?;
-        if matches!(package.name.as_str(), "index.html" | "how-to.html")
+        if matches!(
+            package.name.as_str(),
+            "" | "." | ".." | "index.html" | "how-to.html"
+        ) || !package
+            .name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
             || package.size > MAX_DOCS_ARCHIVE_BYTES
         {
             return Err(invalid("the package name or size is out of bounds"));

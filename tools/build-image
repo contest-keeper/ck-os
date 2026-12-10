@@ -480,9 +480,8 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
-if [[ $config_fat -eq 32 ]]; then
-  install -m 0755 "$MNT/usr/share/applications/ck-documentation.desktop" "$MNT/etc/skel/Desktop/ck-documentation.desktop"
-fi
+# Always present, like the menu entries: without docs the page says none are installed.
+install -m 0755 "$MNT/usr/share/applications/ck-documentation.desktop" "$MNT/etc/skel/Desktop/ck-documentation.desktop"
 if [[ $PROFILE == debian-light ]]; then
   install_payload "$REPO/image/profiles/debian-light/rootfs" light
   finish_debian_light "$MNT"
