@@ -21,6 +21,7 @@ use ck_protocol::{
 };
 use ck_selftest::{Applied, Report, UnitState};
 
+use crate::devices::Inventory;
 use crate::{QUEUE_FOLDER, hub_commands, now};
 
 /// The services the VM test cares about.
@@ -234,7 +235,8 @@ impl Scheduler {
             thread::Builder::new()
                 .name("self-test".to_owned())
                 .spawn(move || {
-                    let report = event_report(&root, trigger, &health);
+                    let inventory = crate::devices::collect(&root, &stick);
+                    let report = event_report(&root, trigger, &health, &inventory);
                     let payload =
                         serde_json::to_value(report).expect("a self-test always serializes");
                     if let Err(error) =
@@ -245,7 +247,7 @@ impl Scheduler {
                     crate::devices::report(
                         &queue,
                         (&stick, &boot),
-                        crate::devices::collect(&root, &stick),
+                        inventory,
                         ck_protocol::DeviceTrigger::SelfTest,
                     );
                 })?,
@@ -298,11 +300,19 @@ fn write_marker(path: &Path, text: &str) -> io::Result<()> {
     ck_agent_uplink::write_atomically(path, text.as_bytes()).map_err(io::Error::other)
 }
 
-fn event_report(root: &Path, trigger: SelfTestTrigger, health: &HubChecks) -> SelfTestReport {
+fn event_report(
+    root: &Path,
+    trigger: SelfTestTrigger,
+    health: &HubChecks,
+    inventory: &Inventory,
+) -> SelfTestReport {
     let hub_fresh = health
         .reply_at
         .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
     let mut checks = collect(root, &systemctl_state, &hub_commands::capture_for).checks;
+    checks.push(timed("devices.policy".to_owned(), || {
+        devices_policy(inventory)
+    }));
     checks.push(timed("hub".to_owned(), || {
         if hub_fresh {
             Ok(())
@@ -336,6 +346,18 @@ fn event_report(root: &Path, trigger: SelfTestTrigger, health: &HubChecks) -> Se
     SelfTestReport {
         trigger,
         checks: checks_for_wire(checks),
+    }
+}
+
+/// The configured USB storage and Bluetooth controls are in force (the inventory itself goes in the `devices` event).
+fn devices_policy(inventory: &Inventory) -> Result<(), String> {
+    if inventory.unapplied.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "configured but not applied: {}",
+            inventory.unapplied.join(", ")
+        ))
     }
 }
 
@@ -844,6 +866,25 @@ mod tests {
             })
             .collect();
         assert_eq!(triggers, [SelfTestTrigger::Boot, SelfTestTrigger::Schedule]);
+    }
+
+    #[test]
+    fn the_devices_policy_row_names_the_controls_that_are_not_applied() {
+        let mut inventory = Inventory {
+            devices: Vec::new(),
+            policy_in_force: true,
+            unapplied: Vec::new(),
+        };
+        assert_eq!(devices_policy(&inventory), Ok(()));
+        inventory.policy_in_force = false;
+        inventory.unapplied = vec!["USB storage", "Bluetooth"];
+        let row = timed("devices.policy".to_owned(), || devices_policy(&inventory));
+        assert!(!row.ok);
+        assert!(row.is_valid());
+        assert_eq!(
+            row.detail.as_deref(),
+            Some("configured but not applied: USB storage, Bluetooth")
+        );
     }
 
     fn scheduler(dir: &Path, window: Option<ContestWindow>) -> Scheduler {

@@ -24,6 +24,8 @@ const SCAN_EVERY: Duration = Duration::from_secs(60);
 pub struct Inventory {
     pub devices: Vec<Device>,
     pub policy_in_force: bool,
+    /// The configured controls that are not applied, for the self-test's `devices.policy` row.
+    pub unapplied: Vec<&'static str>,
 }
 
 fn sysfs(root: &Path, folder: &str) -> Vec<std::path::PathBuf> {
@@ -319,9 +321,14 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
     devices.truncate(MAX_DEVICES);
     let usb_ok = !usb_requested || usb_storage_blocked(&Root::new(root)) != Some(false);
     let bluetooth_ok = !bluetooth_requested || bluetooth_blocked != Some(false);
+    let unapplied = [(usb_ok, "USB storage"), (bluetooth_ok, "Bluetooth")]
+        .into_iter()
+        .filter_map(|(ok, name)| (!ok).then_some(name))
+        .collect();
     Inventory {
         devices,
         policy_in_force: usb_ok && bluetooth_ok,
+        unapplied,
     }
 }
 
@@ -534,6 +541,7 @@ mod tests {
         put(dir.path(), "sys/bus/usb/devices/1-2:1.0/authorized", "1");
         let inventory = collect(dir.path(), &stick());
         assert!(!inventory.policy_in_force);
+        assert_eq!(inventory.unapplied, ["USB storage"]);
         let other = inventory
             .devices
             .iter()
@@ -546,7 +554,7 @@ mod tests {
     fn bluetooth_requested_but_on_is_not_in_force() {
         let dir = machine(false);
         put(dir.path(), "etc/ck/block-bluetooth", "");
-        assert!(!collect(dir.path(), &stick()).policy_in_force);
+        assert_eq!(collect(dir.path(), &stick()).unapplied, ["Bluetooth"]);
         put(dir.path(), "sys/class/rfkill/rfkill0/soft", "1");
         assert!(collect(dir.path(), &stick()).policy_in_force);
     }
