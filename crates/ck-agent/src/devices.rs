@@ -294,8 +294,11 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
     let mut devices = found.devices;
     // Sorted before the cut, so the same machine always sends the same 128 and the same digest.
     // shortcut: a machine with more than 128 devices loses the last ones; raise the protocol limit if one exists.
+    // The devices the controls act on come first: PCI functions and input nodes are cut before them.
+    let rank = |d: &Device| !matches!(d.bus.as_str(), "usb" | "thunderbolt" | "bluetooth");
     devices.sort_by(|a, b| {
         (
+            rank(a),
             &a.bus,
             &a.class,
             &a.vendor_product,
@@ -303,6 +306,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             &a.serial_sha256,
         )
             .cmp(&(
+                rank(b),
                 &b.bus,
                 &b.class,
                 &b.vendor_product,
@@ -345,12 +349,13 @@ pub fn report(
 #[derive(Default)]
 pub struct Reporter {
     last_scan: Option<Instant>,
-    reported: Option<String>,
-    current: Option<String>,
+    /// What the Hub was last sent: the digest and whether the controls were in force.
+    reported: Option<(String, bool)>,
 }
 
 impl Reporter {
-    /// The digest to put in the heartbeat: that of the inventory as last read.
+    /// The digest to put in the heartbeat: that of the last report the queue took, so the Hub never
+    /// sees a digest it has no event for.
     pub fn round(
         &mut self,
         root: &Path,
@@ -358,23 +363,27 @@ impl Reporter {
         identity: (&StickId, &str),
     ) -> Option<String> {
         if self.last_scan.is_some_and(|at| at.elapsed() < SCAN_EVERY) {
-            return self.current.clone();
+            return self.digest();
         }
         self.last_scan = Some(Instant::now());
         let inventory = collect(root, identity.0);
         let digest = devices_sha256(&inventory.devices);
+        let now = (digest, inventory.policy_in_force);
         let trigger = match &self.reported {
             None => Some(DeviceTrigger::Boot),
-            Some(old) if *old != digest => Some(DeviceTrigger::Change),
+            Some(old) if *old != now => Some(DeviceTrigger::Change),
             Some(_) => None,
         };
         if let Some(trigger) = trigger
             && report(queue, identity, inventory, trigger)
         {
-            self.reported = Some(digest.clone());
+            self.reported = Some(now);
         }
-        self.current = Some(digest);
-        self.current.clone()
+        self.digest()
+    }
+
+    fn digest(&self) -> Option<String> {
+        self.reported.as_ref().map(|(digest, _)| digest.clone())
     }
 }
 
@@ -592,5 +601,12 @@ mod tests {
             [DeviceTrigger::Boot, DeviceTrigger::Change]
         );
         assert_eq!(devices_sha256(&reports[1].devices), changed);
+        // The controls going out of force is a change too, though no device differs.
+        put(dir.path(), "etc/ck/block-bluetooth", "");
+        reporter.last_scan = None;
+        reporter.round(dir.path(), &queue, (&stick, "boot-1"));
+        let last = queue.pending().expect("pending").pop().expect("event").1;
+        let last: DeviceReport = serde_json::from_value(last.payload).expect("report");
+        assert!(!last.policy_in_force);
     }
 }
