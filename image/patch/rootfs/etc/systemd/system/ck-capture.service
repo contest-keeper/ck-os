@@ -7,6 +7,7 @@ Description=Keeper OS: tell the Hub who logs in, what they submit and what the p
 # reports it in batches (host, path without query, answer, size), so it may read that log, which
 # belongs to Squid's own user, and nothing else beyond its own folders.
 After=network.target ck-config.service
+RequiresMountsFor=/var/log/squid
 Before=squid.service
 
 [Service]

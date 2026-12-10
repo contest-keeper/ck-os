@@ -35,6 +35,26 @@ class SquidConfTests(unittest.TestCase):
         self.assertIn("acl Safe_ports port 80 443", CONF)
         self.assertIn("ssl_bump terminate numeric_host", CONF)
 
+    def test_the_access_log_keeps_no_headers_and_no_query_strings(self):
+        for line in ("log_mime_hdrs off", "strip_query_terms on"):
+            self.assertIn(line + "\n", CAPTURE)
+        for text in (CONF, CAPTURE):
+            self.assertNotRegex(text, r"(?m)^\s*logformat\b")
+
+    def test_the_journal_is_capped(self):
+        journald = (ROOT / "patch/rootfs/etc/systemd/journald.conf.d/10-ck.conf").read_text(encoding="utf-8")
+        self.assertRegex(journald, r"(?m)^SystemMaxUse=\d+M$")
+        self.assertRegex(journald, r"(?m)^RuntimeMaxUse=\d+M$")
+
+    def test_squid_logs_are_on_a_tmpfs_that_squid_and_capture_wait_for(self):
+        units = ROOT / "patch/rootfs/etc/systemd/system"
+        mount = (units / "var-log-squid.mount").read_text(encoding="utf-8")
+        self.assertIn("Where=/var/log/squid\n", mount)
+        self.assertIn("Type=tmpfs\n", mount)
+        self.assertRegex(mount, r"(?m)^Options=.*\bsize=\d+M\b")
+        for unit in ("squid.service.d/30-logs-in-ram.conf", "ck-capture.service"):
+            self.assertIn("RequiresMountsFor=/var/log/squid\n", (units / unit).read_text(encoding="utf-8"), unit)
+
     def test_only_the_cloudflare_challenge_skips_capture(self):
         self.assertIn("acl ck_cloudflare dstdomain challenges.cloudflare.com\n", CAPTURE)
         self.assertIn("acl ck_cdn_cgi urlpath_regex ^/cdn-cgi/challenge-platform/\n", CAPTURE)
