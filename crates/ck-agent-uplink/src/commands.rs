@@ -126,6 +126,7 @@ impl Uplink {
         ran
     }
 
+    #[allow(clippy::too_many_lines)] // One check after the other, then one arm per action.
     fn run_command(
         &self,
         queue: &Queue,
