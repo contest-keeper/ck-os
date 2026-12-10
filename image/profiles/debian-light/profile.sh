@@ -9,6 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/../debian/profile.sh"
 
 configure_debian_light_profile() {
   configure_debian_profile
+  BROWSER=firefox
+  BROWSER_PACKAGES=
   # IceWM draws the taskbar and menu; idesk the desktop icons (it has no file manager or "create launcher" menu);
   # dex runs the autostart entries and dunst shows notifications, which a bare window manager does neither of.
   # x11-utils has xdpyinfo: without it ck-recorder never sees the screen and records nothing.

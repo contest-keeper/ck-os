@@ -45,6 +45,37 @@ class DebianImageProfileTests(unittest.TestCase):
         self.assertIn("/archive/debian-security/", sources[2])
         self.assertIn("trixie-security main", sources[2])
 
+    def test_debian_uses_chromium_and_the_light_profile_keeps_firefox(self):
+        for profile, configure, browser, package in (
+            ("debian", "configure_debian_profile", "chromium", "chromium"),
+            ("debian-light", "configure_debian_light_profile", "firefox", ""),
+        ):
+            output = self.shell(
+                f'source image/profiles/{profile}/profile.sh; {configure}; printf "%s\\n" "$BROWSER" "$BROWSER_PACKAGES"'
+            )
+            self.assertEqual(output.splitlines()[0], browser)
+            self.assertEqual(output.splitlines()[1] if package else "", package)
+
+    def test_finish_debian_chromium_points_every_launcher_at_chromium(self):
+        with tempfile.TemporaryDirectory() as root:
+            output = self.shell(f'''
+                source image/profiles/debian/profile.sh
+                root={root}
+                mkdir -p "$root/usr/lib/firefox/distribution" "$root/etc/skel/Desktop" "$root/usr/share/applications" \
+                  "$root/usr/local/bin" "$root/etc/xdg/xdg-xubuntu/menus" "$root/etc/xdg/xdg-xubuntu/xfce4/whiskermenu"
+                touch "$root/etc/skel/Desktop/firefox.desktop"
+                echo "<Filename>firefox.desktop</Filename>" >"$root/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu"
+                echo WebBrowser=firefox >"$root/etc/xdg/xdg-xubuntu/xfce4/helpers.rc"
+                echo favorites=firefox.desktop >"$root/etc/xdg/xdg-xubuntu/xfce4/whiskermenu/defaults.rc"
+                echo Exec=firefox >"$root/usr/share/applications/ck-documentation.desktop"
+                cp "$root/usr/share/applications/ck-documentation.desktop" "$root/etc/skel/Desktop/"
+                echo 'required="/usr/lib/firefox /usr/share/codium"' >"$root/usr/local/bin/ck-warm-up"
+                finish_debian_chromium "$root"
+                grep -rl firefox "$root" || echo none
+                test ! -e "$root/usr/lib/firefox" && echo gone
+            ''')
+        self.assertEqual(output.split(), ["none", "gone"])
+
     def test_light_profile_is_debian_with_icewm_and_no_xfce(self):
         output = self.shell(
             'source image/profiles/debian-light/profile.sh; configure_debian_light_profile; '

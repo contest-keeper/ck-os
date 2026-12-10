@@ -35,6 +35,14 @@ chown root:proxy "$dir/ca.key"
 chmod 0640 "$dir/ca.key"
 chmod 0644 "$dir/ca.crt"
 
+# Chromium takes the certificate itself in its policy (Firefox gets a path). Only images with Chromium have this folder.
+managed=$root/etc/chromium/policies/managed
+if [ -d "$managed" ]; then
+  printf '{"CACertificates":["%s"]}\n' "$(openssl x509 -in "$dir/ca.crt" -outform DER | base64 -w0)" >"$managed/.ck-ca.tmp"
+  chmod 0644 "$managed/.ck-ca.tmp"
+  mv "$managed/.ck-ca.tmp" "$managed/05-ck-ca.json"
+fi
+
 # The system store, for tools on this machine. Firefox is told about the certificate by its policy file.
 if [ ! -e "$trusted" ]; then
   cp "$dir/ca.crt" "$trusted"

@@ -22,7 +22,7 @@ text_en() {
     title) echo "Privacy notice" ;;
     how-to-title) echo "How to" ;;
     how-to) cat <<'EOF'
-Use the menu or desktop icons to open VSCodium, Code::Blocks and Firefox.
+Use the menu or desktop icons to open VSCodium, Code::Blocks and the web browser.
 Log in and submit on the contest site your organiser gave you.
 Open Messages to contact the organisers. Resetting the stick deletes your files.
 
@@ -57,7 +57,7 @@ text_ro() {
     title) echo "Notă de informare" ;;
     how-to-title) echo "Cum se folosește" ;;
     how-to) cat <<'EOF'
-Deschide VSCodium, Code::Blocks și Firefox din meniu sau de pe desktop.
+Deschide VSCodium, Code::Blocks și browserul din meniu sau de pe desktop.
 Autentifică-te pe site-ul concursului și trimite soluțiile acolo.
 Folosește Messages pentru a scrie organizatorilor. Resetarea stick-ului șterge fișierele tale.
 

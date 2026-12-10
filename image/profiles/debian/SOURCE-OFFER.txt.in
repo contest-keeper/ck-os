@@ -31,8 +31,6 @@ The pinned downloads are recorded in tools/build-image:
   Native Debug extension @GDB_EXT_VERSION@ (Unlicense, public domain)  https://open-vsx.org/extension/webfreak/debug
     Modified: out/src/backend/linux/console.js is patched by image/keeper/fix-debug-terminal.py
     (terminal support on the locked desktop).
-  Firefox @FIREFOX_VERSION@ (MPL 2.0 and others), https://hg.mozilla.org/mozilla-central/
-    (develop and private builds; being replaced by Chromium from Debian main, BSD-3-Clause)
   Kotlin compiler (Apache 2.0), https://github.com/JetBrains/kotlin/
 
 The Open VSX extensions are pinned, checked against a SHA-256 and do not update themselves.

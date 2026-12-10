@@ -142,6 +142,9 @@ PANEL_PACKAGES=xfce4-genmon-plugin
 SESSION_PACKAGE=xfce4-session
 # The JDK and the Kotlin compiler; the light profile leaves both out.
 WITH_JVM=1
+# firefox: Mozilla's deb, pinned below. chromium: Debian's package (main), installed by apt.
+BROWSER=firefox
+BROWSER_PACKAGES=
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
 APT_SOURCES=(
@@ -390,7 +393,11 @@ fi
 echo "== mount and install base system"
 mount "${LOOP}p4" "$MNT"
 mkdir -p "$MNT/boot/efi"
-fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
+BROWSER_DEB=
+if [[ $BROWSER == firefox ]]; then
+  fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
+  BROWSER_DEB=firefox.deb
+fi
 fetch_pinned "$CODIUM_URL" "$CODIUM_SHA256" codium.deb
 fetch_pinned "$CLANGD_VSIX_URL" "$CLANGD_VSIX_SHA256" clangd.vsix
 fetch_pinned "$GDB_EXT_URL" "$GDB_EXT_SHA256" gdb-debug.vsix
@@ -444,14 +451,14 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
-  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
-  --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${BROWSER_PACKAGES:+,$BROWSER_PACKAGES}${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --customize-hook="copy-in ${BROWSER_DEB:+$WORK/$BROWSER_DEB }$WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
+  --customize-hook="chroot \"\$1\" apt-get -y install ${BROWSER_DEB:+/tmp/$BROWSER_DEB }/tmp/codium.deb" \
   "${JVM_HOOKS[@]}" \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd; mkdir "$ext" && chroot "$1" unzip -q /tmp/clangd.vsix "extension/*" -d /tmp/clangd-x && cp -r "$1"/tmp/clangd-x/extension/. "$ext" && rm -rf "$1"/tmp/clangd-x' \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/webfreak.debug; mkdir "$ext" && chroot "$1" unzip -q /tmp/gdb-debug.vsix "extension/*" -d /tmp/gdb-x && cp -r "$1"/tmp/gdb-x/extension/. "$ext" && rm -rf "$1"/tmp/gdb-x' \
   "${LOCAL_HOOKS[@]}" \
-  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix' \
+  --customize-hook="rm -f ${BROWSER_DEB:+\"\$1\"/tmp/$BROWSER_DEB }\"\$1\"/tmp/codium.deb \"\$1\"/tmp/clangd.vsix \"\$1\"/tmp/gdb-debug.vsix" \
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
@@ -482,6 +489,10 @@ install_payload "$REPO/image/patch/rootfs" patch
 install_payload "$REPO/image/keeper/rootfs" keeper
 # Always present, like the menu entries: without docs the page says none are installed.
 install -m 0755 "$MNT/usr/share/applications/ck-documentation.desktop" "$MNT/etc/skel/Desktop/ck-documentation.desktop"
+if [[ $PROFILE == debian ]]; then
+  install_payload "$REPO/image/profiles/debian/rootfs" debian
+  finish_debian_chromium "$MNT"
+fi
 if [[ $PROFILE == debian-light ]]; then
   install_payload "$REPO/image/profiles/debian-light/rootfs" light
   finish_debian_light "$MNT"
@@ -802,14 +813,18 @@ fi
 # The two pinned downloads ship no copyright file in the Debian places, so give them one. VSCodium's own licence
 # (MIT) and its third-party notices are inside the program; Firefox is under the MPL 2.0 (its notices are in
 # about:license, and base-files has the MPL text).
-mkdir -p "$MNT/usr/share/doc/codium" "$MNT/usr/share/doc/firefox"
+mkdir -p "$MNT/usr/share/doc/codium"
 cp "$MNT/usr/share/codium/resources/app/LICENSE.txt" "$MNT/usr/share/doc/codium/copyright"
+chmod 0644 "$MNT/usr/share/doc/codium/copyright"
+if [[ $BROWSER == firefox ]]; then
+mkdir -p "$MNT/usr/share/doc/firefox"
 cat >"$MNT/usr/share/doc/firefox/copyright" <<'EOF'
 Firefox is made by the Mozilla Foundation and its contributors and is licensed under the Mozilla Public
 License 2.0 (text: /usr/share/common-licenses/MPL-2.0), with some parts under other licences. The notices of
 all parts are shown in Firefox at about:license. Source code: https://hg.mozilla.org/mozilla-central/
 EOF
-chmod 0644 "$MNT/usr/share/doc/codium/copyright" "$MNT/usr/share/doc/firefox/copyright"
+chmod 0644 "$MNT/usr/share/doc/firefox/copyright"
+fi
 # One network manager (NetworkManager): systemd-networkd would also configure the links, so it is masked.
 chroot "$MNT" systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
 chroot "$MNT" systemctl enable ck-grow-root.service ck-quota.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service

@@ -6,6 +6,8 @@ install, systemctl, timedatectl, keytool) is a stub that logs its call. This doe
 (CK55 to CK58 in tools/qemu-smoke).
 """
 
+import base64
+import json
 import os
 import shutil
 import subprocess
@@ -122,6 +124,17 @@ class SquidCaTests(unittest.TestCase):
         result = self.run_script("ck-squid-ca-renew", certgen_fails=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("systemctl start squid.service", self.calls.read_text())
+
+    def test_chromium_is_given_the_current_ca_in_its_policy(self):
+        managed = self.root / "etc/chromium/policies/managed"
+        managed.mkdir(parents=True)
+        result = self.run_script("ck-squid-ca")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        der = subprocess.run(["openssl", "x509", "-in", str(self.ca / "ca.crt"), "-outform", "DER"],
+                             capture_output=True).stdout
+        policy = json.loads((managed / "05-ck-ca.json").read_text())
+        self.assertEqual(policy, {"CACertificates": [base64.b64encode(der).decode()]})
+        self.assertEqual([f.name for f in managed.iterdir()], ["05-ck-ca.json"], "a temporary file was left")
 
     def test_a_ca_that_is_fine_keeps_its_database(self):
         self.make_ca()
