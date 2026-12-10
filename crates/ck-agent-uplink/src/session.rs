@@ -174,7 +174,12 @@ impl Uplink {
         if self.session_secret_id != ENROL_SECRET_ID {
             self.use_offline_key()?;
         }
-        // A queue producer could otherwise create a historical gap during the snapshot.
+        // The probes wait on the network up to 5 s each, so producers are not held for them.
+        if let Some(queue) = queue {
+            self.bind_overflow_boots(queue)?;
+        }
+        // A queue producer could otherwise create a historical gap during the snapshot. The lock
+        // now covers the one rotation request and the install, not the probes.
         let _queue_lock = queue.map(Queue::lock).transpose()?;
         let reply = self.rotate_with_history(queue, &url, now);
         match reply {
@@ -246,16 +251,14 @@ impl Uplink {
         }
     }
 
-    fn rotate_with_history(
-        &mut self,
-        queue: Option<&Queue>,
-        url: &str,
-        now: Timestamp,
-    ) -> Result<SessionReply, Error> {
-        let mut boots = queue
-            .map(|queue| queue.offline_boots(self))
-            .transpose()?
-            .unwrap_or_default();
+    /// Confirms a few of the oldest boots over the network when too many are waiting, so that the
+    /// rotation below can name the rest. Runs without the queue lock: the next snapshot, taken under
+    /// it, leaves out every boot bound here.
+    fn bind_overflow_boots(&mut self, queue: &Queue) -> Result<(), Error> {
+        let mut boots = {
+            let _lock = queue.lock()?;
+            queue.offline_boots(self)?
+        };
         for _ in 0..MAX_BOOT_PROBES {
             if boots.len() <= MAX_OFFLINE_BOOTS {
                 break;
@@ -271,6 +274,19 @@ impl Uplink {
                 boots.remove(&id);
             }
         }
+        Ok(())
+    }
+
+    fn rotate_with_history(
+        &mut self,
+        queue: Option<&Queue>,
+        url: &str,
+        now: Timestamp,
+    ) -> Result<SessionReply, Error> {
+        let boots = queue
+            .map(|queue| queue.offline_boots(self))
+            .transpose()?
+            .unwrap_or_default();
         // An ingress receipt alone cannot guarantee that an old boot will survive rotation.
         if boots.len() > MAX_OFFLINE_BOOTS {
             return Err(Error::SessionBacklog);
