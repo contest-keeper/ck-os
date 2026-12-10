@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Executor, Queue, Uplink, write_atomically};
 
-const STATE_FILE: &str = "var/lib/ck/pause.json";
+/// On tmpfs like the text: a reboot ends the lock, so it must end the pause record too, or a stick that
+/// booted into a normal desktop would still be "paused" and refuse every new pause.
+const STATE_FILE: &str = "run/ck/pause.json";
 /// The text the sign-in screen shows while the pause lasts (`ck-greeter`). The folder is world readable.
 const TEXT_FILE: &str = "run/ck/pause.txt";
 
@@ -42,19 +44,18 @@ impl Uplink {
             text.push_str("\n\n");
             text.push_str(reason);
         }
-        let io = |error: std::io::Error| error.to_string();
         let text_path = self.root.join(TEXT_FILE);
-        fs::create_dir_all(text_path.parent().expect("a file has a folder")).map_err(io)?;
-        fs::write(&text_path, text).map_err(io)?;
-        // The state first: if the agent dies after the lock, the next round still ends the pause.
+        let state_path = self.root.join(STATE_FILE);
         let state = serde_json::to_vec(&State { ends_at }).expect("the state serializes");
-        let kept = write_atomically(&self.root.join(STATE_FILE), &state);
-        let outcome = kept
+        // The state before the lock: if the agent dies after the lock, the next round still ends the pause.
+        let outcome = fs::create_dir_all(text_path.parent().expect("a file has a folder"))
+            .and_then(|()| fs::write(&text_path, text))
             .map_err(|error| error.to_string())
+            .and_then(|()| write_atomically(&state_path, &state).map_err(|e| e.to_string()))
             .and_then(|()| executor.run(&Action::LockScreen));
         if let Err(error) = outcome {
             let _ = fs::remove_file(&text_path);
-            let _ = fs::remove_file(self.root.join(STATE_FILE));
+            let _ = fs::remove_file(&state_path);
             return Err(error);
         }
         self.pause_event(queue, PauseState::Started, Some(command_id), now);
@@ -91,16 +92,18 @@ impl Uplink {
     ) -> Result<(), String> {
         executor.run(&Action::UnlockScreen)?;
         let _ = fs::remove_file(self.root.join(TEXT_FILE));
-        fs::remove_file(self.root.join(STATE_FILE)).map_err(|error| error.to_string())?;
-        // After the state is gone: a failed queue push loses an event, never leaves the screen locked.
+        // The screen is unlocked now: a state file that will not go must not turn the end into a failure.
+        let _ = fs::remove_file(self.root.join(STATE_FILE));
         self.pause_event(queue, PauseState::Ended, None, now);
         Ok(())
     }
 
-    /// A missing or unreadable file counts as no pause, so a damaged one cannot lock the stick for ever.
+    /// A damaged file counts as a pause that is over, so the next round unlocks and clears it.
     fn pause_state(&self) -> Option<State> {
         let bytes = fs::read(self.root.join(STATE_FILE)).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        Some(serde_json::from_slice(&bytes).unwrap_or(State {
+            ends_at: Timestamp::from(time::OffsetDateTime::UNIX_EPOCH),
+        }))
     }
 
     fn pause_event(

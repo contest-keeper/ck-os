@@ -800,6 +800,21 @@ fn a_pause_that_cannot_lock_leaves_nothing_behind() {
     stick
         .uplink()
         .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
-    assert!(!stick.dir.path().join("var/lib/ck/pause.json").exists());
+    assert!(!stick.dir.path().join("run/ck/pause.json").exists());
     assert_eq!(events(&stick.queue, EventKind::Pause).len(), 0);
+}
+
+#[test]
+fn a_damaged_pause_file_is_ended_by_the_next_round() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    uplink.process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    fs::write(stick.dir.path().join("run/ck/pause.json"), "{garbled").expect("damage");
+    uplink.end_pause_if_due(&stick.queue, &executor, now());
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert!(!stick.dir.path().join("run/ck/pause.json").exists());
 }
