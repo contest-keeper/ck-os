@@ -252,7 +252,7 @@ run_checks() {
 " "_")$(runuser -u contestant -- ls /home/admin >/dev/null 2>&1 && echo readable || echo denied)'
     'rm -f /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; a=$?; ck-reset-allow >/dev/null; PAM_USER=ckreset ck-screen pam; b=$?; touch -d "90 seconds ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; d=$?; touch -d "5 minutes ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; c=$?; rm -f /run/ck-reset-allowed; echo CK50_resetlogin_${a}_${b}_${d}_$c'
     'echo CK51_lockdown_$(grep -c lockdown=integrity /proc/cmdline)_$(grep -o "\[[a-z]*\]" /sys/kernel/security/lockdown | tr -d "[]")'
-    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; echo CK52_rootnet_${r}_slices_$(for u in squid NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -cx cknet.slice)'
+    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; squid=$(systemctl show -p ControlGroup --value squid.service); test "$squid" = /cknet.slice/cknet-squid.slice/squid.service; s=$?; echo CK52_rootnet_${r}_slices_$(for u in NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -Fxc cknet.slice)_squid_$s'
     'echo CK53_hardened_$(for u in ck-uplink ck-config ck-recording-upload ck-capture; do systemctl show -p LockPersonality -p RestrictNamespaces -p SystemCallArchitectures --value $u.service | grep -cE "yes|native"; done | tr "
 " "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service ck-capture.service | grep -c failed)'
     'echo CK54_mounts_$(findmnt -no OPTIONS /tmp | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /home | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /tmp | grep -c noexec)_$(findmnt -no OPTIONS /var/tmp | grep nosuid | grep -c nodev)'
@@ -389,7 +389,7 @@ run_checks() {
   expect 'CK49_homes_750_750_denied' 'home folders are 0750 and the contestant cannot read the admin home'
   expect 'CK50_resetlogin_1_0_0_1' 'the reset login is refused unless the organizer allowed it with ck-reset-allow, and only for two minutes'
   expect 'CK51_lockdown_1_integrity' 'the kernel runs with lockdown=integrity'
-  expect 'CK52_rootnet_124_slices_4' 'a root shell outside the network slice has no network, and Squid, NetworkManager, the clock and the agent uplink are in that slice'
+  expect 'CK52_rootnet_124_slices_3_squid_0' 'a root shell outside the network slice has no network, NetworkManager, the clock and uplink are inside it, and Squid uses its dedicated child slice'
   expect 'CK53_hardened_3_3_3_3_failed_0' 'ck-uplink, ck-config, ck-recording-upload and ck-capture run with the native-only syscall architecture, no personality changes and no namespaces, and none has failed'
   expect 'CK54_mounts_1_1_0_1' '/tmp, /home and /var/tmp are mounted nosuid and nodev, and /tmp is not noexec'
   expect 'CK59_usbstorage_1_0' 'a USB mass-storage interface is switched off by the rule the agent writes for block_usb_storage'
