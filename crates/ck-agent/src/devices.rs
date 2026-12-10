@@ -258,7 +258,9 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             None,
             text(&radio, "name"),
             None,
-            (!bluetooth_requested, blocked),
+            // The Hub flags a device whose allowed and blocked are the same, so a radio the user switched
+            // off while no block is asked for is still reported as not blocked.
+            (!bluetooth_requested, bluetooth_requested && blocked),
         );
     }
 
@@ -547,6 +549,15 @@ mod tests {
         assert!(!collect(dir.path(), &stick()).policy_in_force);
         put(dir.path(), "sys/class/rfkill/rfkill0/soft", "1");
         assert!(collect(dir.path(), &stick()).policy_in_force);
+    }
+
+    #[test]
+    fn a_radio_that_is_off_without_a_block_asked_for_is_not_a_mismatch() {
+        let dir = machine(false);
+        put(dir.path(), "sys/class/rfkill/rfkill0/soft", "1");
+        let inventory = collect(dir.path(), &stick());
+        // The Hub flags `allowed == blocked`.
+        assert!(inventory.devices.iter().all(|d| d.allowed != d.blocked));
     }
 
     #[test]
