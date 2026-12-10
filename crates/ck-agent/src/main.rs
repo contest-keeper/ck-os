@@ -12,7 +12,7 @@ use ck_agent_config::{
     clear_docs_ready, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
     write_trust,
 };
-use ck_agent_uplink::{Queue, Uplink, recorder_state};
+use ck_agent_uplink::{QUEUE_FOLDER, Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
 
 mod admin_account;
@@ -30,8 +30,6 @@ mod self_test;
 /// The settings file is missing, so the image keeps its defaults. The service treats this
 /// differently from a real failure.
 const EXIT_NO_SETTINGS: u8 = 3;
-/// Where waiting events are kept, below the root.
-const QUEUE_FOLDER: &str = "var/lib/ck/queue";
 /// Where the contestant's messages window connects; systemd makes the folder on the stick.
 const MESSAGES_SOCKET: &str = "run/ck-messages/socket";
 const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
