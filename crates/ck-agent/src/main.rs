@@ -8,8 +8,9 @@ use std::process::ExitCode;
 
 use ck_agent_config::{
     Error, Root, Trust, apply_basics, apply_branding, apply_docs, apply_files,
-    apply_saved_replacement, block_bluetooth_wanted, bluetooth_unblock_needed, clear_docs_ready,
-    finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded, write_trust,
+    apply_saved_replacement, block_bluetooth_wanted, bluetooth_unblock_needed, clear_docs_cache,
+    clear_docs_ready, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
+    write_trust,
 };
 use ck_agent_uplink::{Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -221,11 +222,15 @@ fn apply_config(root: &Root) -> ExitCode {
         tracing::error!("placing the files failed: {error}");
         failed = true;
     }
-    if docs_ready
-        && booted.trust == Trust::Verified
-        && let Err(error) = apply_docs(root, &loaded)
-    {
-        tracing::warn!("offline documentation is unavailable: {error}");
+    if docs_ready {
+        let result = if booted.trust == Trust::Verified {
+            apply_docs(root, &loaded)
+        } else {
+            clear_docs_cache(root)
+        };
+        if let Err(error) = result {
+            tracing::warn!("offline documentation is unavailable: {error}");
+        }
     }
     if root.is_real_root() {
         set_running_hostname(&loaded.config.computer_name());
