@@ -23,6 +23,8 @@ SNAPSHOT_INTERVAL=10
 OUT=/var/lib/ck/recordings
 UPLOAD_STICK=""
 DATA_RECIPIENT=""
+# Plaintext only when ck-config says so (a stick with no Hub). A missing or unreadable conf refuses.
+ALLOW_PLAINTEXT=""
 SEGMENT=600 # seconds per file
 MIN_FREE_MB=1500
 PROVE_S=5 # how long the encoder must run before the stick says it records
@@ -33,6 +35,21 @@ STATE_FILE=/run/ck-recorder/state
 # The contest image supplies this configuration at runtime.
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
+# An encrypted segment is only readable once age has closed it, so a kill or power cut loses all of it:
+# keep each one short (the unencrypted ones stay readable to the cut).
+[ -n "$DATA_RECIPIENT" ] && [ "$SEGMENT" -gt 60 ] && SEGMENT=60
+
+set_state() {
+  echo "$1" >"$STATE_FILE" 2>/dev/null || true
+}
+
+# Fail closed: without an organisation key (and no explicit no-Hub allowance) nothing is recorded, and the
+# legacy plaintext segment below is left alone. Exit 0 so systemd does not restart it in a loop.
+if [ "$MODE" != off ] && [ -z "$DATA_RECIPIENT" ] && [ "$ALLOW_PLAINTEXT" != 1 ]; then
+  echo "screen-record: no data recipient in the settings, refusing to record in the clear" >&2
+  set_state refused
+  exit 0
+fi
 
 case "$MODE" in
   off)
@@ -65,10 +82,6 @@ case "$MODE" in
     ;;
 esac
 
-set_state() {
-  echo "$1" >"$STATE_FILE" 2>/dev/null || true
-}
-
 # Claims "recording" only once the encoder has stayed up, so one that keeps failing at once never shows as recording.
 claim_recording() {
   (sleep "$PROVE_S" && set_state recording) >/dev/null 2>&1 &
@@ -81,6 +94,8 @@ drop_claim() {
 }
 
 encoder_failed() {
+  # $1 says which stage failed, so the journal tells a bad capture from a bad encryption or a failed move.
+  [ "$stopping" = 1 ] || echo "screen-record: ${1:-the capture} failed" >&2
   drop_claim
   [ "$stopping" = 1 ] || set_state failed
 }
@@ -171,6 +186,7 @@ capture_encrypted() {
   ffmpeg "$@" pipe:1 | (trap '' TERM; encrypt_recording) >"$encrypted_partial"
   statuses=("${PIPESTATUS[@]}")
   if [ "${statuses[1]}" != 0 ] || { [ "$MODE" = snapshots ] && [ "${statuses[0]}" != 0 ]; }; then
+    echo "screen-record: ffmpeg exited ${statuses[0]}, encryption exited ${statuses[1]}" >&2
     rm -f -- "$encrypted_partial"
     return 1
   fi
@@ -218,7 +234,7 @@ while true; do
       -f image2 -atomic_writing 1 "$snapshot_out/snapshot-$stamp-%08d.jpg"; then
       drop_claim
     else
-      encoder_failed
+      encoder_failed "the snapshot capture"
       [ "$stopping" = 1 ] || sleep 5
     fi
   else
@@ -229,7 +245,7 @@ while true; do
       if capture_encrypted "$video_out/screen-$stamp.mkv.age" "${video[@]}"; then
         drop_claim
       else
-        encoder_failed
+        encoder_failed "the encrypted capture"
         [ "$stopping" = 1 ] || sleep 5
       fi
       continue
@@ -243,7 +259,7 @@ while true; do
       drop_claim
       mv -T -- "$partial" "$video_out/screen-$stamp.mkv" || true
     else
-      encoder_failed
+      encoder_failed "the video capture"
       # Whatever the encoder wrote before it failed is still footage of the screen (Matroska reads without its
       # end): publish it, so a crash that a contestant can cause does not delete the recording of the moment.
       if [ -s "$partial" ]; then

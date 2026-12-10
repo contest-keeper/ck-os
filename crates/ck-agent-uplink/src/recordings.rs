@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ck_protocol::{
-    ENROL_SECRET_ID, LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode,
-    screenshot_file,
+    LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode, screenshot_file,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime};
@@ -46,6 +45,8 @@ pub enum RecordingError {
     Reply,
     #[error("The picture is too large to upload at once.")]
     TooLarge,
+    #[error("The settings name no recipient, so the picture is not sent in the clear.")]
+    NoRecipient,
     #[error("The picture could not be encrypted: {0}")]
     Encrypt(#[source] io::Error),
     #[error("The enrolment status of the stick could not be checked: {0}")]
@@ -130,7 +131,11 @@ impl Uplink {
         }
         let mut ciphertext = Vec::new();
         let name = screenshot_file(command_id);
-        let bytes = if let Some(recipient) = &self.config.settings.data_recipient {
+        // Fail closed: a picture never leaves the stick unencrypted, whatever the settings lost.
+        let Some(recipient) = &self.config.settings.data_recipient else {
+            return Err(RecordingError::NoRecipient);
+        };
+        let bytes = {
             encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
             // Kept before the upload: a stick that never reaches the Hub still holds its pictures.
             let at = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
@@ -151,8 +156,6 @@ impl Uplink {
                 }
             }
             ciphertext.as_slice()
-        } else {
-            jpeg
         };
         let url = self.address(PATH).ok_or(RecordingError::Connection)?;
         let sha256 = ck_crypto::sha256_hex(bytes);
@@ -653,7 +656,7 @@ impl<'a> RecordingHub<'a> {
         };
         let auth = session.as_ref().map(|session| session.sign(domain, signed));
         // A rotating stick never uses its next credential as an upload key.
-        if auth.is_none() && self.stick.session_secret_id != ENROL_SECRET_ID {
+        if self.stick.must_wait_for_session(auth.is_some()) {
             return Err(RecordingError::SessionPending);
         }
         let builder = Request::builder()

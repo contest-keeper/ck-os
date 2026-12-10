@@ -152,6 +152,13 @@ fn runtime_file(root: &Path, stick: &StickId, online: bool) -> PathBuf {
 /// secret, which must not stay on flash; the credential it would replace is still the valid one.
 /// /run is empty after a reboot, so the lock file is created here. Skipped while another process
 /// rotates.
+///
+/// Deleting a staged next secret loses nothing: the Hub has not seen it used, and the stick then
+/// restarts on the old secret and a new boot id. The Hub's lost-reply rule (`stick_sessions.rs`,
+/// test `a_reply_lost_to_a_power_cut_is_recovered_on_the_next_boot_until_the_next_secret_is_used`)
+/// answers that request with the same next secret, for the same machine fingerprint, until the next
+/// secret is used. The stick uses it only after the rename, so it is unused. A stick that is then
+/// started on other hardware is flagged as a clone, as after any lost reply.
 pub(crate) fn clear_stale_staging(root: &Path, stick: &StickId, settings_sha256: &str) {
     let guard = || -> io::Result<File> {
         let folder = root.join(RUNTIME_DIR);
@@ -169,7 +176,7 @@ pub(crate) fn clear_stale_staging(root: &Path, stick: &StickId, settings_sha256:
     };
     let secret = boot_secret_path(&Root::new(root), settings_sha256);
     for online in [true, false] {
-        let _ = fs::remove_file(runtime_file(root, stick, online).with_extension("pending"));
+        remove_staged(&runtime_file(root, stick, online).with_extension("pending"));
     }
     // Any settings hash: an older one may have been interrupted too.
     for entry in secret
@@ -180,8 +187,16 @@ pub(crate) fn clear_stale_staging(root: &Path, stick: &StickId, settings_sha256:
         .flatten()
     {
         if entry.path().extension().is_some_and(|ext| ext == "pending") {
-            let _ = fs::remove_file(entry.path());
+            remove_staged(&entry.path());
         }
+    }
+}
+
+fn remove_staged(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!(?path, "a stale staging file could not be removed: {error}");
     }
 }
 
@@ -271,7 +286,9 @@ impl Uplink {
             .truncate(false)
             .open(folder.join("upload.lock"))
             .map_err(Error::SessionState)?;
-        file.lock().map_err(Error::SessionState)?;
+        // A held upload lock must not stall the reporting loop; the next retry takes it.
+        file.try_lock()
+            .map_err(|error| Error::SessionState(io::Error::other(error)))?;
         Ok(file)
     }
 
@@ -600,5 +617,32 @@ mod tests {
             assert!(!contains(&file, starting.expose()));
             assert!(!contains(&file, &nonce));
         }
+    }
+
+    #[test]
+    fn a_kill_after_staging_the_next_secret_is_cleared_and_the_old_secret_stays() {
+        const CONFIG: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let stick = StickId::parse("test-stick").expect("stick ID");
+        let dir = tempfile::tempdir().expect("machine");
+        let root = dir.path();
+        let credential = boot_secret_path(&Root::new(root), CONFIG);
+        let old = ck_crypto::generate_stick_token();
+        write_private(&credential, format!("old\n{}", old.expose()).as_bytes()).expect("live");
+        let next = ck_crypto::generate_stick_token();
+        let staged = stage_private(&credential, format!("next\n{}", next.expose()).as_bytes())
+            .expect("stage");
+        // The upload service holds the lock: the staged file is not touched.
+        let lock_path = root.join(RUNTIME_DIR);
+        fs::create_dir_all(&lock_path).expect("runtime dir");
+        let held = File::create(lock_path.join("upload.lock")).expect("lock file");
+        held.lock().expect("lock");
+        clear_stale_staging(root, &stick, CONFIG);
+        assert!(staged.exists(), "skipped while the lock is held");
+        drop(held);
+        clear_stale_staging(root, &stick, CONFIG);
+        assert!(!staged.exists());
+        // The old id is what the next session request carries, which the Hub answers again.
+        let (id, _) = read_boot_secret(&credential).expect("old secret");
+        assert_eq!(id, "old");
     }
 }

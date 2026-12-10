@@ -21,7 +21,7 @@ pub use messages::serve as serve_messages;
 pub use messages::{
     Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
 };
-pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue, write_atomically};
+pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, QUEUE_FOLDER, Queue, write_atomically};
 pub use recordings::{RecordingError, encrypt_recording};
 
 use std::collections::{BTreeSet, hash_map::RandomState};
@@ -515,6 +515,11 @@ impl Uplink {
         Ok(sent)
     }
 
+    /// A stick that is rotating its credential has no key to sign a report or an upload with yet: it must wait.
+    pub(crate) fn must_wait_for_session(&self, signed: bool) -> bool {
+        !signed && self.session_secret_id != ENROL_SECRET_ID
+    }
+
     /// Posts `body` signed with the stick's secret and returns the answer's body, at most
     /// `MAX_ANSWER_BYTES` of it.
     fn post(
@@ -524,7 +529,7 @@ impl Uplink {
         auth: Option<&ReportSignature>,
     ) -> Result<(StatusCode, Vec<u8>), Error> {
         // A stored next credential can only sign a session request, never a boot report.
-        if auth.is_none() && self.session_secret_id != ENROL_SECRET_ID {
+        if self.must_wait_for_session(auth.is_some()) {
             return Err(Error::SessionPending);
         }
         let builder = self.report_headers(Builder::new(), body, auth);
