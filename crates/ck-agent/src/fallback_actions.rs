@@ -178,7 +178,8 @@ fn squid_config(resolvers: &[IpAddr], hub: &str) -> String {
 
 fn restrict_dns(resolvers: &[IpAddr]) -> Result<(), String> {
     use std::fmt::Write as _;
-    let mut batch = String::new();
+    // Rules are added below, so start from an empty chain: a repeat call must not stack them.
+    let mut batch = String::from("flush chain inet ck_netlock fallback_dns\n");
     for (set, network, ipv4) in [
         ("fallback_dns4", "ip", true),
         ("fallback_dns6", "ip6", false),

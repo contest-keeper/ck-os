@@ -110,6 +110,9 @@ pub struct Queue {
     sent_cap: u64,
 }
 
+/// Where waiting events are kept, below the root.
+pub const QUEUE_FOLDER: &str = "var/lib/ck/queue";
+
 impl Queue {
     /// Opens the queue in `dir`, creating the folder when it is not there.
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
@@ -132,7 +135,7 @@ impl Queue {
     }
 
     pub fn open_system(root: &Path) -> Result<Self, Error> {
-        let mut queue = Self::open(root.join("var/lib/ck/queue"))?;
+        let mut queue = Self::open(root.join(QUEUE_FOLDER))?;
         queue.root = Some(root.to_path_buf());
         queue.recipient = fs::read(root.join("etc/ck/config.json"))
             .ok()
