@@ -137,6 +137,31 @@ fn looks_like_picture(bytes: &[u8]) -> bool {
     MAGIC.iter().any(|magic| bytes.starts_with(magic))
 }
 
+/// Applies the temporary policy on top of the current branding and restores it byte for byte.
+pub fn set_fallback_https(root: &Root, enabled: bool) -> Result<(), Error> {
+    let backup = format!("{FIREFOX_POLICIES}.ck-fallback");
+    if !enabled {
+        return match fs::rename(root.path(&backup), root.path(FIREFOX_POLICIES)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(Error::io("restoring Firefox policies", error)),
+        };
+    }
+
+    let original = fs::read(root.path(FIREFOX_POLICIES))
+        .map_err(|error| Error::io("reading Firefox policies", error))?;
+    let mut document: Value = serde_json::from_slice(&original)
+        .map_err(|error| Error::PoliciesUnreadable(error.to_string()))?;
+    let policies = document["policies"]
+        .as_object_mut()
+        .ok_or_else(|| Error::PoliciesUnreadable("there is no \"policies\" object".to_owned()))?;
+    policies.insert("HttpsOnlyMode".to_owned(), json!("force_enabled"));
+    let updated = serde_json::to_vec_pretty(&document)
+        .map_err(|error| Error::PoliciesUnreadable(error.to_string()))?;
+    write(root, &backup, &original, 0o644)?;
+    write(root, FIREFOX_POLICIES, &updated, 0o644)
+}
+
 /// Sets the bookmarks and the home page. Everything else in the image's policies, such as the proxy
 /// certificate, stays as it is. Settings the admin left empty keep the image's own.
 fn apply_firefox(root: &Root, config: &StickConfig) -> Result<(), Error> {

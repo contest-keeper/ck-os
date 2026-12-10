@@ -3,6 +3,8 @@ Description=Keeper OS: apply the admin's settings
 # Try CKCONFIG before reading settings. Older images only have the EFI partition.
 Wants=ck\x2dconfig.mount
 After=ck\x2dconfig.mount
+Requires=ck-fallback-reset.service
+After=ck-fallback-reset.service
 RequiresMountsFor=/boot/efi
 # Squid, the desktop and the recorder read the applied settings at start.
 Before=squid.service display-manager.service ck-recorder.service

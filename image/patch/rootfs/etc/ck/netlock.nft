@@ -17,6 +17,8 @@ table inet ck_netlock {
 	chain output {
 		type filter hook output priority 0; policy drop;
 
+		# Apply the fallback DNS restrictions before any of the ordinary allowances.
+		jump fallback_dns
 		ct state established,related accept
 		socket cgroupv2 level 1 "cknet.slice" accept
 		# The kernel sends these itself, from a socket that is in no slice, so the rule above never matches them.
@@ -24,6 +26,17 @@ table inet ck_netlock {
 		icmpv6 type { 133, 135, 136 } accept
 		# Everyone else may only talk to Squid, not to the local name resolver.
 		oifname "lo" tcp dport 3128 accept
+	}
+
+	set fallback_dns4 {
+		type ipv4_addr
+	}
+
+	set fallback_dns6 {
+		type ipv6_addr
+	}
+
+	chain fallback_dns {
 	}
 
 	# Nothing may connect in from outside either: a helper on the network could otherwise

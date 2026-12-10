@@ -4,13 +4,15 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ck_agent_uplink::Error;
+use ck_agent_uplink::{Error, Queue, Uplink};
 use ck_protocol::Settings;
+use ck_protocol::event::{FallbackReason, FallbackReport, FallbackState};
 use ck_protocol::fallback::{MAX_FALLBACK_AFTER_S, MIN_FALLBACK_AFTER_S};
 use ck_protocol::network::is_valid_domain;
 use ck_protocol::wifi::Wifi;
 
 use crate::connectivity::{Interface, parse_interfaces, terse_fields};
+use crate::fallback_actions;
 use crate::hub_commands::{capture_for, program_output};
 use crate::self_test::{Runner, allowed_domains, judge_probe_args};
 
@@ -123,11 +125,13 @@ impl Monitor {
     pub(crate) fn after_heartbeat(
         &mut self,
         root: &Path,
-        settings: &Settings,
+        uplink: &Uplink,
+        queue: &Queue,
         window: Option<ck_protocol::ContestWindow>,
         // The heartbeat error, whether events got through, and the stick clock minus the Hub's in ms.
         (error, events_delivered, clock_offset_ms): (Option<&Error>, bool, Option<i64>),
-    ) {
+    ) -> bool {
+        let settings: &Settings = uplink.settings();
         let delay = settings
             .fallback
             .as_ref()
@@ -156,7 +160,86 @@ impl Monitor {
             inputs.venue = self.venue.sample(settings.wifi.as_ref(), &capture_for);
             inputs.contest_over = contest_over();
         }
-        self.advance_state(Instant::now(), delay, inputs);
+        let state = self.apply_transition(Instant::now(), delay, inputs, |reason| {
+            report_transition(queue, uplink, reason)
+        });
+        matches!(state, State::Open { .. })
+    }
+
+    fn apply_transition(
+        &mut self,
+        now: Instant,
+        delay: Option<Duration>,
+        inputs: Inputs,
+        apply: impl FnOnce(FallbackReason) -> bool,
+    ) -> State {
+        let before = self.state;
+        self.advance_state(now, delay, inputs);
+        match (before, self.state) {
+            (State::Suspect { .. }, State::Open { .. }) => {
+                if !apply(FallbackReason::HubAndJudgesUnreachable) {
+                    self.state = State::Normal;
+                }
+            }
+            (_, State::Closing) | (State::Closing, _) => {
+                let reason = if inputs.contest_over {
+                    FallbackReason::ContestOver
+                } else {
+                    FallbackReason::HubBack
+                };
+                self.state = if apply(reason) {
+                    State::Normal
+                } else {
+                    State::Closing
+                };
+            }
+            _ => {}
+        }
+        self.state
+    }
+
+    pub(crate) fn wait(
+        &self,
+        wait: Duration,
+        window: Option<ck_protocol::ContestWindow>,
+        clock_offset_ms: Option<i64>,
+    ) -> Duration {
+        match self.state {
+            State::Normal => return wait,
+            State::Suspect { .. } => return wait.min(Duration::from_secs(10)),
+            State::Open { .. } | State::Closing => {}
+        }
+        // An offline backoff must not keep the rule installed past the contest deadline.
+        let remaining = window.map_or(Duration::ZERO, |window| {
+            let now = crate::now().as_offset_date_time();
+            let ahead =
+                time::Duration::milliseconds(clock_offset_ms.unwrap_or(0).saturating_neg().max(0));
+            Duration::try_from(window.end.as_offset_date_time() - now - ahead).unwrap_or_default()
+        });
+        wait.min(remaining.max(Duration::from_secs(1)))
+    }
+
+    pub(crate) fn close_at_deadline(
+        &mut self,
+        queue: &Queue,
+        uplink: &Uplink,
+        window: Option<ck_protocol::ContestWindow>,
+        offset: Option<i64>,
+    ) -> bool {
+        let open = matches!(self.state, State::Open { .. });
+        if !open || window.is_some_and(|window| !past_end(window.end, crate::now(), offset)) {
+            return open;
+        }
+        let inputs = Inputs {
+            hub: Hub::Unknown,
+            judges_unreachable: false,
+            venue: Venue::Unverified,
+            contest_over: true,
+        };
+        self.apply_transition(Instant::now(), None, inputs, |reason| {
+            report_transition(queue, uplink, reason)
+        });
+        false
     }
 
     fn advance_state(&mut self, now: Instant, delay: Option<Duration>, inputs: Inputs) {
@@ -168,6 +251,85 @@ impl Monitor {
             self.venue.user_disconnected = true;
         }
     }
+}
+
+fn report_transition(queue: &Queue, uplink: &Uplink, reason: FallbackReason) -> bool {
+    let opening = reason == FallbackReason::HubAndJudgesUnreachable;
+    let verb = if opening { "start" } else { "stop" };
+    let (ssid, bssid_sha256) = fallback_actions::access_point();
+    if let Err(error) = capture_for(65, "systemctl", &[verb, "ck-fallback.service"]) {
+        tracing::warn!("could not {verb} fallback: {error}");
+        return false;
+    }
+    if !opening
+        && fallback_actions::needs_cleanup()
+        && let Err(error) = capture_for(48, "systemctl", &["start", "ck-fallback-close.service"])
+    {
+        tracing::warn!("fallback cleanup will retry: {error}");
+        return false;
+    }
+    let at = crate::now();
+    let mut report = FallbackReport {
+        state: if opening {
+            FallbackState::Opened
+        } else {
+            FallbackState::Closed
+        },
+        at,
+        ssid,
+        bssid_sha256,
+        reason,
+    };
+    if !report.is_valid() {
+        // The access point supplies the SSID, so omit it when it cannot be sent to the Hub.
+        report.ssid = None;
+    }
+    let (stick, boot) = uplink.identity();
+    let payload = serde_json::to_value(report).expect("a fallback report serializes");
+    if let Err(error) = queue.push(stick, boot, ck_protocol::EventKind::Fallback, payload, at) {
+        tracing::warn!("cannot queue the fallback report: {error}");
+        if opening {
+            // Temporary privileges must not be granted when the window cannot be recorded.
+            let _ = capture_for(65, "systemctl", &["stop", "ck-fallback.service"]);
+            return false;
+        }
+    }
+    let notice = if opening {
+        "The contest server cannot be reached. You may join another Wi-Fi network; everything you do is still recorded. Sign-in pages for captive portals are unavailable."
+    } else {
+        "Network fallback has closed. Keeper OS is returning to the venue network."
+    };
+    if let Err(error) = crate::hub_commands::tell_contestant(notice) {
+        tracing::warn!("cannot show the fallback notice: {error}");
+    }
+    true
+}
+
+pub(crate) fn venue_allows_grant(wifi: bool) -> bool {
+    let Some(devices) = device_snapshot(&capture_for) else {
+        return false;
+    };
+    let kind = if wifi { "wifi" } else { "ethernet" };
+    let mut relevant = devices
+        .iter()
+        .filter(|device| device.kind == kind)
+        .peekable();
+    // Unknown or user-driven changes after the outage sample cannot grant permissions.
+    relevant.peek().is_some()
+        && relevant.all(|device| {
+            if wifi {
+                matches!(device.reason, Some(0 | SSID_NOT_FOUND))
+            } else {
+                matches!(device.reason, Some(0 | CARRIER_CHANGED))
+            }
+        })
+        && (!wifi
+            || capture_for(
+                4,
+                "nmcli",
+                &["-t", "-f", "WIFI-HW,WIFI", "general", "status"],
+            )
+            .is_ok_and(|radio| radio.trim() == "enabled:enabled"))
 }
 
 /// Over when either clock says so: a stick clock that runs behind must not keep the window open,
@@ -214,8 +376,8 @@ fn judge_unreachable(host: &str) -> bool {
         return false;
     };
     outage_confirmed(&output, || {
-        // The proxy refuses a host that is not on its list at once, so an answer proves it is up.
-        probe("https://ck-proxy-check.invalid/").is_some_and(|answer| proxy_refused(&answer))
+        // A denied plain request proves the local proxy is up without an SSL-bump handshake.
+        probe("http://ck-proxy-check.invalid/").is_some_and(|answer| proxy_refused(&answer))
     })
 }
 
@@ -239,7 +401,7 @@ fn outage_confirmed(output: &str, proxy_alive: impl FnOnce() -> bool) -> bool {
 }
 
 fn proxy_refused(output: &str) -> bool {
-    output.split_ascii_whitespace().eq(["56", "403", "000"])
+    output.split_ascii_whitespace().eq(["0", "000", "403"])
 }
 
 #[derive(Default)]
@@ -429,6 +591,34 @@ mod tests {
         venue: Venue::Addressed,
         contest_over: false,
     };
+
+    #[test]
+    fn a_failed_open_cannot_publish_an_open_window() {
+        let start = Instant::now();
+        let mut monitor = Monitor::default();
+        monitor.advance_state(start, Some(DELAY), OUTAGE);
+        assert_eq!(
+            monitor.apply_transition(start + DELAY, Some(DELAY), OUTAGE, |_| false),
+            State::Normal
+        );
+    }
+
+    #[test]
+    fn a_user_disconnect_never_calls_the_privileged_open_action() {
+        let start = Instant::now();
+        let mut monitor = Monitor::default();
+        monitor.advance_state(start, Some(DELAY), OUTAGE);
+        let off = Inputs {
+            venue: Venue::Unverified,
+            ..OUTAGE
+        };
+        assert_eq!(
+            monitor.apply_transition(start + DELAY, Some(DELAY), off, |_| panic!(
+                "must stay closed"
+            )),
+            State::Normal
+        );
+    }
 
     #[test]
     fn an_addressed_venue_opens_only_at_the_configured_delay() {
@@ -775,7 +965,8 @@ mod tests {
             !outage_confirmed("28 000 000", || false),
             "a dead or hung proxy is not the outage"
         );
-        assert!(proxy_refused("56 403 000"));
+        assert!(proxy_refused("0 000 403"));
+        assert!(!proxy_refused("0 200 403"));
         assert!(!proxy_refused("28 000 000"));
         assert!(!proxy_refused("0 200 404"));
     }

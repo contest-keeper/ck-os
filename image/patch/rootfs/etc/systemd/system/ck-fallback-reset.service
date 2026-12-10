@@ -1,0 +1,15 @@
+[Unit]
+Description=Keeper OS: clean up any interrupted network fallback
+Before=NetworkManager.service ck-config.service squid.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=20s
+ExecStartPre=/usr/local/bin/ck-agent fallback reset
+ExecStart=/usr/bin/true
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/ck /etc/NetworkManager -/etc/polkit-1/rules.d -/etc/squid -/usr/lib/firefox/distribution

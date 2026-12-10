@@ -534,11 +534,16 @@ class ImagePatchTests(unittest.TestCase):
         self.assertNotIn("skuid", lock)
         self.assertTrue((unit_dir / "cknet.slice").is_file())
         for unit in ("ck-uplink.service", "ck-recording-upload.service", "NetworkManager.service.d/10-ck.conf", "systemd-networkd.service.d/10-ck.conf",
-                     "squid.service.d/20-cknet.conf", "systemd-timesyncd.service.d/20-cknet.conf"):
+                     "systemd-timesyncd.service.d/20-cknet.conf"):
             with self.subTest(unit=unit):
                 text = (unit_dir / unit).read_text()
                 self.assertIn("\nSlice=cknet.slice\n", text)
                 self.assertIn("\nRequires=cknet.slice\n", text)
+        self.assertIn("\nSlice=cknet.slice\n", (unit_dir / "ck-fallback.service").read_text())
+        squid = (unit_dir / "squid.service.d/20-cknet.conf").read_text()
+        self.assertIn("\nSlice=cknet-squid.slice\n", squid)
+        self.assertTrue((unit_dir / "cknet-squid.slice").is_file())
+        self.assertLess(lock.index("jump fallback_dns"), lock.index("ct state established"))
         self.assertIn("\nRequires=cknet.slice\n", (unit_dir / "ck-netlock.service").read_text())
 
     def test_the_lock_lets_the_kernels_ipv6_neighbour_messages_out_and_nothing_can_flush_it(self):

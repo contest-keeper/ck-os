@@ -10,6 +10,8 @@ servers() { grep '^nameserver[[:space:]]' "$resolv" 2>/dev/null | sort | cksum; 
 case "$2" in
 squid-start) servers >"$stamp" ;;
 up | dhcp4-change | dhcp6-change | dns-change)
+	# Squid uses its pinned resolvers until the fallback service restores system DNS.
+	[ ! -f /etc/ck/fallback-profiles ] || exit 0
 	# NetworkManager hands the servers to systemd-resolved around the time this runs, so wait for them to differ
 	# from Squid's (a non-empty file may still hold the old ones). If they never do, nothing needs restarting.
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
