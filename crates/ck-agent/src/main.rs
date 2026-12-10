@@ -168,7 +168,7 @@ fn main() -> ExitCode {
 fn apply_config(root: &Root) -> ExitCode {
     let docs_ready = clear_docs_ready(root)
         .inspect_err(|error| {
-            tracing::warn!("cannot clear the offline documentation marker: {error}")
+            tracing::warn!("cannot clear the offline documentation marker: {error}");
         })
         .is_ok();
     if let Err(error) = apply_saved_replacement(root) {
