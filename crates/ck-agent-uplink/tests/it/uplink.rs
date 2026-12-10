@@ -1847,6 +1847,17 @@ fn the_status_page_is_read_without_the_sticks_name_or_signature() {
 }
 
 #[test]
+fn the_status_page_with_added_fields_is_still_read() {
+    // Extra top-level keys the Hub now adds (shapes abridged); only "hub" is read.
+    let page = br#"{"hub":"up","hours":[{"hour":"2026-12-10T10:00:00Z","state":"ok"}],"components":{"downloads":"ok"},"days":[{"day":"2026-12-10","state":"ok"}],"incidents":[{"title":"x","components":["downloads"]}]}"#.to_vec();
+    let hub = fake_hub_replies(vec![(200, page)]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert_eq!(uplink.hub_up_by_status_page(), Some(true));
+}
+
+#[test]
 fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), "https://hub.example.org");
