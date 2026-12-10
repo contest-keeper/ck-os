@@ -5,10 +5,16 @@ set -euo pipefail
 (
   sleep 1
   # An approved pause (ck-agent writes the text before it locks) replaces the privacy notice until it ends.
+  # The greeter may already show the privacy notice when the pause starts, so the text is watched for.
+  if [[ ! -s /run/ck/pause.txt ]]; then
+    /usr/local/bin/ck-privacy &
+    privacy=$!
+    while kill -0 "$privacy" 2>/dev/null && [[ ! -s /run/ck/pause.txt ]]; do sleep 1; done
+    kill "$privacy" 2>/dev/null || true
+  fi
   if [[ -s /run/ck/pause.txt ]]; then
     exec zenity --text-info --title="Paused by the organiser" --filename=/run/ck/pause.txt --width=640 --height=420 --no-cancel
   fi
-  exec /usr/local/bin/ck-privacy
 ) &
 notice=$!
 trap 'kill "$notice" 2>/dev/null || true' EXIT

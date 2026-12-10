@@ -90,6 +90,9 @@ impl Uplink {
         executor: &dyn Executor,
         now: Timestamp,
     ) -> Result<(), String> {
+        // Due now, so a failed unlock is retried by the next round even when the pause had hours left.
+        let state = serde_json::to_vec(&State { ends_at: now }).expect("the state serializes");
+        write_atomically(&self.root.join(STATE_FILE), &state).map_err(|e| e.to_string())?;
         executor.run(&Action::UnlockScreen)?;
         let _ = fs::remove_file(self.root.join(TEXT_FILE));
         // The screen is unlocked now: a state file that will not go must not turn the end into a failure.
