@@ -242,6 +242,12 @@ impl Scheduler {
                     {
                         tracing::warn!("the self-test report cannot be queued: {error}");
                     }
+                    crate::devices::report(
+                        &queue,
+                        (&stick, &boot),
+                        crate::devices::collect(&root, &stick),
+                        ck_protocol::DeviceTrigger::SelfTest,
+                    );
                 })?,
         );
         Ok(())
@@ -789,12 +795,14 @@ mod tests {
         last.start_due(due).expect("already ran this window");
         assert!(last.worker.borrow().is_none());
 
-        let triggers: Vec<_> = queue
-            .pending()
-            .expect("reports")
+        // Each self-test also reports the devices.
+        let events = queue.pending().expect("reports");
+        let devices = events.iter().filter(|(_, e)| e.kind == EventKind::Devices);
+        assert_eq!(devices.count(), 2);
+        let triggers: Vec<_> = events
             .into_iter()
+            .filter(|(_, event)| event.kind == EventKind::SelfTest)
             .map(|(_, event)| {
-                assert_eq!(event.kind, EventKind::SelfTest);
                 serde_json::from_value::<SelfTestReport>(event.payload)
                     .expect("report")
                     .trigger

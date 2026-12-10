@@ -306,6 +306,8 @@ impl Uplink {
             queue: None,
             protection: Some(boot::protection(&self.root)),
             clock_offset_ms: None,
+            // Filled in by the agent, which reads the devices.
+            devices_sha256: None,
         }
     }
 

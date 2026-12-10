@@ -131,6 +131,25 @@ fn publishes_the_hub_clock_for_the_desktop_and_preserves_it_without_a_new_sample
             .iter()
             .any(|name| name == ck_protocol::capability::COUNTDOWN)
     );
+    assert!(
+        heartbeat
+            .capabilities
+            .iter()
+            .any(|name| name == ck_protocol::capability::DEVICES)
+    );
+    let queue = ck_agent_uplink::Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
+    let report: ck_protocol::DeviceReport = queue
+        .pending()
+        .expect("events")
+        .into_iter()
+        .find(|(_, event)| event.kind == ck_protocol::EventKind::Devices)
+        .map(|(_, event)| serde_json::from_value(event.payload).expect("device report"))
+        .expect("a boot device report");
+    assert_eq!(report.trigger, ck_protocol::DeviceTrigger::Boot);
+    assert_eq!(
+        heartbeat.devices_sha256,
+        Some(ck_protocol::devices_sha256(&report.devices))
+    );
     let path = dir.path().join("run/ck/countdown.json");
     let countdown = ck_countdown::Countdown::read(&path).expect("countdown");
     assert_eq!(
