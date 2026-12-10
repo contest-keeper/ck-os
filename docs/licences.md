@@ -11,7 +11,7 @@ Where it matters, ask a lawyer or the vendor. The decisions it touches are 1 (th
   non-endorsement notice in `SOURCE-OFFER.txt` (the Debian profile template, `image/profiles/debian/SOURCE-OFFER.txt.in`).
   Required before the first production release, **not built yet:** a CI guard that refuses to publish a non-Debian profile, and an
   audit that no Debian logo or artwork is left in the Debian image (the build already names the system Keeper OS in `os-release`
-  and GRUB). `image/profiles/debian-light/SOURCE-OFFER.txt.in` does not carry the SPI notice yet.
+  and GRUB).
 - **Firefox is being replaced by Chromium** (Debian main, BSD-3-Clause); a later PR does it. No branded Firefox in production releases.
 - **Not built yet, required before the first production release:** the CI archive of the exact Debian source packages (see "Source
   offer") and the local CC BY-SA text inside the cppreference package (see "Attribution page").

@@ -335,13 +335,9 @@ class ImagePublishTests(unittest.TestCase):
         run = self.run_publish()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout)["images"][0]["family"], "debian")
-        # The light image is its own family, so retention keeps its releases apart from Debian's.
-        self.write_build_info(profile="debian-light")
-        self.assertEqual(json.loads(self.run_publish().stdout)["images"][0]["family"], "debian-light")
-        self.assertIn("experimental", json.loads(self.run_publish().stdout)["images"][0]["name"])
 
     def test_a_release_publishes_only_the_debian_profile(self):
-        for profile in ("ubuntu", "mint", "debian-light"):
+        for profile in ("ubuntu", "mint"):
             with self.subTest(profile):
                 self.write_build_info(profile=profile)
                 self.assertEqual(self.run_publish().returncode, 0)  # staging is not publishing

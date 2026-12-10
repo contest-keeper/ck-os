@@ -1,4 +1,0 @@
-# Keeper OS: no shortcut starts a terminal, a browser address or a run box. Only the windows the menu offers.
-key "XF86AudioLowerVolume"  amixer -q sset Master 5%-
-key "XF86AudioRaiseVolume"  amixer -q sset Master 5%+
-key "XF86AudioMute"         amixer -q sset Master toggle

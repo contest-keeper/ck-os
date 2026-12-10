@@ -1,9 +1,0 @@
-#!/bin/sh
-# Shut down or restart from the start menu, after a question: a stray click must not end a contestant's session.
-case ${1:-} in
-  off) question="Shut down the computer now?" action=poweroff ;;
-  restart) question="Restart the computer now?" action=reboot ;;
-  *) echo "usage: ck-power off|restart" >&2; exit 2 ;;
-esac
-zenity --question --title="Keeper OS" --text="$question" --width=320 || exit 0
-exec systemctl "$action"

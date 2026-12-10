@@ -4,8 +4,6 @@
 # at once changes nothing, so wait (up to two minutes) until they exist.
 picture=/etc/ck/team-wallpaper.png
 [ -f "$picture" ] || exit 0
-# The IceWM image: its wallpaper program takes the picture directly.
-if command -v icewmbg >/dev/null; then exec icewmbg --replace --scaled 1 --image "$picture"; fi
 i=0
 while [ "$i" -lt 120 ]; do
   if pgrep -x xfdesktop >/dev/null && xfconf-query --channel xfce4-desktop --list | grep -q last-image; then
