@@ -1,6 +1,13 @@
 Keeper OS @VERSION@: offer of source code
 ===========================================
 
+Operator: Robert-Andrei Popa, Strada Ion Tuculescu, Craiova, Dolj, 200746, Romania
+Contact: support@contestkeeper.com
+
+Keeper OS is an independent operating system image built from Debian packages. It is not
+affiliated with, endorsed by or sponsored by the Debian Project. Debian is a registered
+trademark owned by Software in the Public Interest, Inc.
+
 This profile builds Keeper OS from Debian 13 (trixie). The package list is
 keeper-os-@VERSION@.packages.txt. Copyright and licence notices are kept under
 /usr/share/doc/<package>/copyright inside the image.
@@ -20,10 +27,19 @@ copyright file), and source code is not provided for all of them.
 The pinned downloads are recorded in tools/build-image:
 
   VSCodium @CODIUM_VERSION@ (MIT), https://github.com/VSCodium/vscodium
-  clangd extension (MIT), https://open-vsx.org/extension/llvm-vs-code-extensions/vscode-clangd
-  Native Debug extension @GDB_EXT_VERSION@ (public domain)  https://open-vsx.org/extension/webfreak/debug
+  clangd extension @CLANGD_VERSION@ (MIT), https://open-vsx.org/extension/llvm-vs-code-extensions/vscode-clangd
+  Native Debug extension @GDB_EXT_VERSION@ (Unlicense, public domain)  https://open-vsx.org/extension/webfreak/debug
+    Modified: out/src/backend/linux/console.js is patched by image/keeper/fix-debug-terminal.py
+    (terminal support on the locked desktop).
   Firefox @FIREFOX_VERSION@ (MPL 2.0 and others), https://hg.mozilla.org/mozilla-central/
+    (develop and private builds; being replaced by Chromium from Debian main, BSD-3-Clause)
   Kotlin compiler (Apache 2.0), https://github.com/JetBrains/kotlin/
+
+The Open VSX extensions are pinned, checked against a SHA-256 and do not update themselves.
+Offline documentation, where the image carries it: the C and C++ reference from cppreference.com
+(CC BY-SA 3.0 Unported, also GFDL) with its licence notices, and the Python 3 documentation
+(Python Software Foundation License v2, 0BSD for code examples). No Oracle Java, OpenJDK Javadoc
+or Kotlin documentation is shipped.
 
 Keeper OS code and build scripts (Apache 2.0):
 
@@ -32,5 +48,5 @@ Keeper OS code and build scripts (Apache 2.0):
 For at least three years after you receive this image, we will provide the complete
 corresponding source for the GPL or LGPL programs in it on request, on a medium
 customarily used for software exchange, for no more than the cost of doing so.
-Open a request at https://github.com/contest-keeper/ck-os/issues and include the
-image version (@VERSION@) and the program.
+Open a request at https://github.com/contest-keeper/ck-os/issues, or write to
+support@contestkeeper.com, and include the image version (@VERSION@) and the program.

@@ -4,6 +4,18 @@ Status: **draft for the owners to approve.** This is a summary of the published 
 Where it matters, ask a lawyer or the vendor. The decisions it touches are 1 (the image is built in CI and downloaded), 6
 (VSCodium and Code::Blocks only) and 14 (licence policy), in `sessions/DECISIONS.md` of the planning workspace.
 
+## Legal review of 2026-12-10 (owner decisions)
+
+- **Production releases are built from Debian only.** Develop and private builds may keep the other profiles (Ubuntu, Linux Mint):
+  they are for internal development and admin self-builds. A production release carries no Debian logos or branding and the SPI
+  non-endorsement notice in `SOURCE-OFFER.txt` (the Debian profile template, `image/profiles/debian/SOURCE-OFFER.txt.in`).
+  Required before the first production release, **not built yet:** a CI guard that refuses to publish a non-Debian profile, and an
+  audit that no Debian logo or artwork is left in the Debian image (the build already names the system Keeper OS in `os-release`
+  and GRUB). `image/profiles/debian-light/SOURCE-OFFER.txt.in` does not carry the SPI notice yet.
+- **Firefox is being replaced by Chromium** (Debian main, BSD-3-Clause); a later PR does it. No branded Firefox in production releases.
+- **Not built yet, required before the first production release:** the CI archive of the exact Debian source packages (see "Source
+  offer") and the local CC BY-SA text inside the cppreference package (see "Attribution page").
+
 ## Policy (decision 14)
 
 Our code stays Apache-2.0 and its dependencies stay permissive. In the image, GPL and LGPL software is welcome when it helps, as long as
@@ -24,13 +36,18 @@ which most licences allow only on conditions. An admin building an image for the
 
 | Component | Licence | May we ship it in a published image? | What we must do |
 |---|---|---|---|
-| Ubuntu packages (kernel, tools, XFCE) | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices. Mind the trademark row below |
+| Debian packages (kernel, tools, desktop): the production base | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices |
+| **The Debian name and logos** | Trademark of Software in the Public Interest, Inc. | Not to suggest endorsement | Keep the SPI non-endorsement notice in `SOURCE-OFFER.txt`; leave out Debian logos and artwork |
+| Ubuntu packages (kernel, tools, XFCE); develop and private builds only | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices. Mind the trademark row below |
 | **The Ubuntu name, logos and look** | Canonical trademark and IP policy | **Only unmodified Ubuntu may carry them** | Remove the trademarks from the modified image, or get Canonical's approval (see below) |
 | **Visual Studio Code (Microsoft binary)** | Microsoft product licence | **No.** It forbids sharing, publishing or offering the software to others | Do not put it in the published image (see below) |
 | VSCodium (VS Code built without Microsoft branding) | MIT | Yes | Keep the MIT notice. Extensions come from Open VSX, not the Microsoft marketplace |
-| Linux Mint repository (`--profile mint` only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
+| Linux Mint repository (`--profile mint` only; develop and private builds only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
 | Code::Blocks | GPL v3 (SDK: LGPL v3) | Yes | Source offer, keep the notice and licence text |
-| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Not checked yet | Read the Mozilla trademark policy before shipping a branded Firefox with our policies and bookmarks |
+| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Being replaced by Chromium (Debian main, BSD-3-Clause); no branded Firefox in production releases | Mozilla's policy needs prior written permission (trademark-permissions@mozilla.com) for branded Firefox with changed defaults, bookmarks or policies. Until the swap, Firefox is in develop and private builds only |
+| Chromium (Debian main) | BSD-3-Clause (plus the licences of its bundled parts, see its `copyright` file) | Yes, once it replaces Firefox | Keep the notices; managed policy goes in `/etc/chromium/policies/managed/` |
+| clangd extension (`llvm-vs-code-extensions.vscode-clangd` 0.6.0), from Open VSX | MIT | Yes | Keep the MIT notice; pinned, SHA-256 checked, auto-update off |
+| Native Debug extension (`webfreak.debug` 0.27.0), from Open VSX | Unlicense (public domain) | Yes | We patch `out/src/backend/linux/console.js` with `image/keeper/fix-debug-terminal.py` (terminal on the locked desktop); say so in the source offer |
 | OpenJDK 21, Python 3, GCC, Kotlin | GPLv2 with Classpath exception, PSF, GPL with runtime exception, Apache 2.0 | Yes in general (the software only; the documentation packages are in the table at the end of this file) | Not checked in detail; keep notices, source offer |
 | Keeper OS parts (ck-agent and the others) | Apache 2.0 (`LICENSE`) | Yes | Keep the licence file |
 
@@ -87,16 +104,21 @@ Redistribution is allowed if we:
 - add no further restrictions (our network lock and desktop settings are configuration, not a restriction on the licence's rights);
 - state our changes to modified files (we modify configuration, not the programs).
 
-### Source offer (to do)
+### Source offer
 
-Put a `SOURCE-OFFER.txt` next to every published image and in `/usr/share/doc/keeper-os/`. It names the Ubuntu release and snapshot the
-image was built from (the build already records the package list in `keeper-os-<version>.packages.txt`), points to the Ubuntu source
-archive for those versions, and gives a contact address for requests. Lane A adds the file to `tools/build-image` output and the CI
-upload.
+`tools/build-image` writes a `SOURCE-OFFER.txt` from the profile's template (`image/profiles/<profile>/SOURCE-OFFER.txt.in`, or
+`image/SOURCE-OFFER.txt.in`) next to every image and into `/usr/share/doc/keeper-os/`. It names the release and snapshot the image was
+built from (the package list is in `keeper-os-<version>.packages.txt`), points to the snapshot source archive, and gives a contact
+address. The Debian template also carries the SPI non-endorsement notice and the component notices.
+
+**Not built yet, required before the first production release:** CI copies the exact Debian source packages (`.dsc`, `.orig.tar.*`,
+`.debian.tar.*`) of every production release into a storage bucket and keeps them for at least three years, so the offer does not rest
+on an upstream archive that may prune old versions. Until it exists, the template points only to snapshot.debian.org, and the offer
+must not be changed to name a bucket that is not there.
 
 ## Not covered
 
-- Mozilla trademark policy for Firefox, and the exact licences of every installed package (the package list is in the build output).
+- The exact licences of every installed package (the package list is in the build output).
 - Per-country issues, export rules, and anything about the contestants' own code.
 - JetBrains, NetBeans and Eclipse are out of scope (decision 6) and must not be in the Keeper image.
 
@@ -132,7 +154,8 @@ The package carries a page `ATTRIBUTION.html`, linked from the documentation ind
 
 - the content is from cppreference.com, with a link to https://en.cppreference.com;
 - it is licensed under Creative Commons Attribution-ShareAlike 3.0 Unported (https://creativecommons.org/licenses/by-sa/3.0/),
-  and also under the GNU Free Documentation License, with the licence texts or their links kept;
+  and also under the GNU Free Documentation License, with the **full licence texts kept inside the package** (the stick is offline,
+  so a web link is not enough; **not built yet, required before the first production release**);
 - which archive it is (name, date, where it was downloaded) and that we changed nothing in the pages, or what we did change;
 - that a changed copy must stay under the same licence.
 
