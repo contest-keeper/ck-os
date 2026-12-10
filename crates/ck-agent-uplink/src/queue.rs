@@ -47,6 +47,28 @@ const MAX_ASIDE: usize = 200;
 /// check the Hub's copy against. The limit counts events, not bytes: most are a few lines, but a
 /// `devices` event can be about 159 KiB, so the total size is not bounded by this constant.
 const MAX_SENT: usize = 20_000;
+/// The `.sent` copies may take this part of the machine's RAM together (one part in this many), so
+/// a long contest cannot fill the memory the system and the browser need.
+const SENT_RAM_DIVISOR: u64 = 32;
+
+/// The most bytes the `.sent` copies may take on a machine with `total_ram` bytes of memory.
+fn sent_cap_bytes(total_ram: u64) -> u64 {
+    total_ram / SENT_RAM_DIVISOR
+}
+
+/// Total memory from `/proc/meminfo`, or `None` when it cannot be read (then only `MAX_SENT` applies).
+fn total_ram_bytes() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
 
 const STATE_FILE: &str = "state.json";
 /// Held while an event is added. Capture, the uplink and the `enqueue` command each run in their own
@@ -82,6 +104,8 @@ pub struct Queue {
     root: Option<PathBuf>,
     /// `data_recipient` of the settings: with it, events also go to the evidence log. Without it nothing is kept.
     recipient: Option<String>,
+    /// Most bytes the `.sent` copies may take, from the machine's RAM when the queue was opened.
+    sent_cap: u64,
 }
 
 impl Queue {
@@ -93,6 +117,7 @@ impl Queue {
             dir,
             root: None,
             recipient: None,
+            sent_cap: total_ram_bytes().map_or(u64::MAX, sent_cap_bytes),
         })
     }
 
@@ -635,7 +660,10 @@ impl Queue {
 
     /// Keeps the newest `MAX_ASIDE` files of the kinds that are no longer sent (`.refused`, `.bad`)
     /// and the newest `MAX_SENT` of the sent copies (`.sent`), so they cannot fill the disk. Files
-    /// are named by counter, so the name order is the age.
+    /// are named by counter, so the name order is the age. The `.sent` copies also stay within
+    /// `sent_cap` bytes: the oldest go first, and the newest copy is kept. Only `event-*.sent` is
+    /// touched: queued (`.json`), replayed (`.replay`) and evidence files are not acknowledged by the
+    /// Hub (or are not events) and are never deleted here.
     fn prune_aside(&self) {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
@@ -645,16 +673,30 @@ impl Queue {
         for path in entries.flatten().map(|entry| entry.path()) {
             match path.extension().and_then(|ext| ext.to_str()) {
                 Some("refused" | "bad") => aside.push(path),
-                Some("sent") => sent.push(path),
+                Some("sent") if event_counter(&path).is_some() => sent.push(path),
                 _ => {}
             }
         }
-        for (mut files, keep) in [(aside, MAX_ASIDE), (sent, MAX_SENT)] {
+        for (mut files, keep) in [(aside, MAX_ASIDE), (sent.clone(), MAX_SENT)] {
             files.sort();
             let surplus = files.len().saturating_sub(keep);
             for path in files.into_iter().take(surplus) {
                 let _ = fs::remove_file(path);
             }
+        }
+        sent.sort();
+        let mut kept: Vec<(PathBuf, u64)> = sent
+            .into_iter()
+            .filter_map(|path| Some((path.clone(), fs::metadata(path).ok()?.len())))
+            .collect();
+        let mut total: u64 = kept.iter().map(|(_, len)| len).sum();
+        let mut oldest = 0;
+        while total > self.sent_cap && oldest + 1 < kept.len() {
+            let (path, len) = std::mem::take(&mut kept[oldest]);
+            if fs::remove_file(path).is_ok() {
+                total -= len;
+            }
+            oldest += 1;
         }
     }
 
@@ -812,6 +854,65 @@ mod tests {
         assert!(push(EventKind::Devices, 100 * 1024).is_ok());
         assert!(push(EventKind::Devices, 160 * 1024).is_err());
         assert!(push(EventKind::Login, 100 * 1024).is_err());
+    }
+
+    #[test]
+    fn the_sent_cap_is_a_part_of_the_ram() {
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(sent_cap_bytes(4 * gib), 4 * gib / SENT_RAM_DIVISOR);
+        assert_eq!(sent_cap_bytes(0), 0);
+        assert!(sent_cap_bytes(8 * gib) > sent_cap_bytes(4 * gib));
+    }
+
+    #[test]
+    fn sent_copies_over_the_cap_go_oldest_first_and_other_files_stay() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut queue = Queue::open(dir.path()).expect("queue");
+        let file = |name: &str| dir.path().join(name);
+        for name in [
+            "event-000000000001.sent",
+            "event-000000000002.sent",
+            "event-000000000003.sent",
+            "event-000000000004.sent",
+        ] {
+            fs::write(file(name), vec![b'x'; 100]).expect("sent copy");
+        }
+        let others = [
+            "event-000000000005.json",
+            "event-000000000006.replay",
+            "event-000000000007.refused",
+            "state.json",
+            "evidence-000000000001.log",
+        ];
+        for name in others {
+            fs::write(file(name), vec![b'x'; 1000]).expect("other file");
+        }
+        queue.sent_cap = 250;
+        queue.prune_aside();
+        assert!(!file("event-000000000001.sent").exists());
+        assert!(!file("event-000000000002.sent").exists());
+        assert!(file("event-000000000003.sent").exists());
+        assert!(file("event-000000000004.sent").exists());
+        for name in [
+            "event-000000000005.json",
+            "event-000000000006.replay",
+            "state.json",
+        ] {
+            assert!(file(name).exists(), "{name} must stay");
+        }
+        assert!(file("evidence-000000000001.log").exists());
+    }
+
+    #[test]
+    fn the_newest_sent_copy_stays_even_when_it_alone_is_over_the_cap() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut queue = Queue::open(dir.path()).expect("queue");
+        fs::write(dir.path().join("event-000000000001.sent"), vec![b'x'; 100]).expect("old");
+        fs::write(dir.path().join("event-000000000002.sent"), vec![b'x'; 100]).expect("new");
+        queue.sent_cap = 10;
+        queue.prune_aside();
+        assert!(!dir.path().join("event-000000000001.sent").exists());
+        assert!(dir.path().join("event-000000000002.sent").exists());
     }
 
     #[test]
