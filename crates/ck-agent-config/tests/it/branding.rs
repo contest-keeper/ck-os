@@ -336,16 +336,23 @@ fn fallback_https_only_is_forced_for_chromium_and_firefox_alike_and_lifted_again
     let (dir, root) = stick(&settings("{}"));
     let managed = dir.path().join("etc/chromium/policies/managed");
     fs::create_dir_all(&managed).expect("folder");
-    let firefox = dir.path().join("usr/lib/firefox/distribution/policies.json");
+    let firefox = dir
+        .path()
+        .join("usr/lib/firefox/distribution/policies.json");
     fs::create_dir_all(firefox.parent().expect("parent")).expect("folder");
     fs::write(&firefox, r#"{"policies": {}}"#).expect("firefox");
 
     ck_agent_config::set_fallback_https(&root, true).expect("open");
-    let chromium: Value =
-        serde_json::from_str(&fs::read_to_string(managed.join("30-ck-fallback.json")).expect("file"))
-            .expect("json");
+    let chromium: Value = serde_json::from_str(
+        &fs::read_to_string(managed.join("30-ck-fallback.json")).expect("file"),
+    )
+    .expect("json");
     assert_eq!(chromium["HttpsOnlyMode"], "force_enabled");
-    assert!(fs::read_to_string(&firefox).expect("firefox").contains("HttpsOnly"));
+    assert!(
+        fs::read_to_string(&firefox)
+            .expect("firefox")
+            .contains("HttpsOnly")
+    );
 
     ck_agent_config::set_fallback_https(&root, false).expect("close");
     assert!(!managed.join("30-ck-fallback.json").exists());
