@@ -269,6 +269,44 @@ fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
     }
 }
 
+fn files_under(folder: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else if path.is_file() {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_stale_staging_file_is_removed_when_the_agent_starts() {
+    let hub = fake_hub(vec![]);
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &hub.base);
+    // After a reboot /run is empty, so nothing but CKSTATE holds the leftover.
+    let runtime = root.join("run/ck-session");
+    let uplink = Uplink::load(root).expect("uplink");
+    let (stick, _) = uplink.identity();
+    let secret = ck_agent_config::boot_secret_path(
+        &ck_agent_config::Root::new(root),
+        &ck_crypto::sha256_hex(&fs::read(root.join("etc/ck/config.json")).expect("settings")),
+    )
+    .with_extension("pending");
+    let older = secret.with_file_name("older.pending");
+    let signer = runtime.join(format!("{stick}-online.pending"));
+    for stale in [&secret, &older, &signer] {
+        fs::create_dir_all(stale.parent().expect("folder")).expect("folder");
+        fs::write(stale, b"next\nsecret").expect("stale file");
+    }
+    Uplink::load(root).expect("restart");
+    assert!(!secret.exists() && !older.exists() && !signer.exists());
+}
+
 #[test]
 fn the_queue_stays_open_to_producers_while_an_old_boot_is_probed() {
     use ck_protocol::MAX_OFFLINE_BOOTS;
@@ -416,19 +454,23 @@ fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
         ck_agent_config::read_boot_secret(&secret_file).expect("next credential"),
         ("second".to_owned(), next)
     );
-    for folder in [
-        root.join("var/lib/ck/enrolment"),
-        root.join("run/ck-session"),
-    ] {
-        for entry in fs::read_dir(folder).expect("state files") {
-            let bytes = fs::read(entry.expect("entry").path()).expect("state contents");
-            for forbidden in [starting.expose(), &nonce] {
-                assert!(
-                    !bytes
-                        .windows(forbidden.len())
-                        .any(|part| part == forbidden.as_bytes())
-                );
-            }
+    // The boot nonce is on no disk at all. The old secret is only in the settings the image shipped.
+    for path in files_under(root) {
+        let bytes = fs::read(&path).expect("file contents");
+        let may_hold_old = path.starts_with(root.join("etc"));
+        let forbidden: &[&str] = if may_hold_old {
+            &[&nonce]
+        } else {
+            &[starting.expose(), &nonce]
+        };
+        for forbidden in forbidden {
+            assert!(
+                !bytes
+                    .windows(forbidden.len())
+                    .any(|part| part == forbidden.as_bytes()),
+                "{} holds a secret",
+                path.display()
+            );
         }
     }
 

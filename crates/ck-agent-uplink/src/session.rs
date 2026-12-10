@@ -148,6 +148,43 @@ fn runtime_file(root: &Path, stick: &StickId, online: bool) -> PathBuf {
     root.join(RUNTIME_DIR).join(format!("{stick}-{mode}.json"))
 }
 
+/// Removes the staging files a kill between write and rename left behind. One holds the next live
+/// secret, which must not stay on flash; the credential it would replace is still the valid one.
+/// /run is empty after a reboot, so the lock file is created here. Skipped while another process
+/// rotates.
+pub(crate) fn clear_stale_staging(root: &Path, stick: &StickId, settings_sha256: &str) {
+    let guard = || -> io::Result<File> {
+        let folder = root.join(RUNTIME_DIR);
+        fs::create_dir_all(&folder)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(folder.join("upload.lock"))?;
+        lock.try_lock().map_err(io::Error::other)?;
+        Ok(lock)
+    };
+    let Ok(_lock) = guard() else {
+        return;
+    };
+    let secret = boot_secret_path(&Root::new(root), settings_sha256);
+    for online in [true, false] {
+        let _ = fs::remove_file(runtime_file(root, stick, online).with_extension("pending"));
+    }
+    // Any settings hash: an older one may have been interrupted too.
+    for entry in secret
+        .parent()
+        .and_then(|folder| fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if entry.path().extension().is_some_and(|ext| ext == "pending") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Uplink {
     /// Called by the reporting loop before its first heartbeat and when its retry is due.
     pub fn maintain_session(
