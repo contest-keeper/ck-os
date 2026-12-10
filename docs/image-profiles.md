@@ -9,7 +9,6 @@ a `SOURCE-OFFER.txt.in`, and any fix-ups the family needs (Debian: `configure_de
 | `ubuntu` (default, Ubuntu 24.04) | built and published | CI: UEFI, Secure Boot, BIOS (`keeper-image.yml`) |
 | `debian` (Debian 13) | built on demand | CI: UEFI, Secure Boot, BIOS (`image-profiles.yml`, on every PR that touches profiles, `tools/build-image` or `tools/qemu-smoke`) |
 | `mint` (Linux Mint 22, `wilma`) | built on demand, no Mint packages installed (below) | CI: UEFI, Secure Boot, BIOS (`image-profiles.yml`). Not run on real hardware |
-| `debian-light` (Debian 13 with IceWM; C, C++ and Python only, no Java or Kotlin, no manual pages) | experimental, published as its own family | CI: UEFI, Secure Boot, BIOS, checks and perf (`image-profiles.yml`). Not run on real hardware |
 | `fedora` | not started: needs a second build path (below) | none |
 
 A new profile is done when its row in `image-profiles.yml`'s matrix is green: the image is built with the CI test key

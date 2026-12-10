@@ -1,9 +1,0 @@
-table Icon
-  Caption: Code::Blocks
-  Command: /usr/local/bin/ck-codeblocks
-  Icon: /usr/share/pixmaps/codeblocks.png
-  Width: 48
-  Height: 48
-  X: 70
-  Y: 230
-end

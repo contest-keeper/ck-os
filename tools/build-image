@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|debian-light|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -73,9 +73,9 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;; # what cargo-about wrote for the crates inside ck-agent; tools/publish-image requires it
     --profile)
-      PROFILE=${2:?--profile requires ubuntu, debian, debian-light or mint}
+      PROFILE=${2:?--profile requires ubuntu, debian or mint}
       case $PROFILE in
-        ubuntu | debian | debian-light | mint) ;;
+        ubuntu | debian | mint) ;;
         *)
           echo "unknown image profile: $PROFILE" >&2
           exit 2
@@ -140,7 +140,7 @@ DESKTOP_PACKAGES=xubuntu-core
 # What the desktop needs besides its own metapackage, and the process that must be installed for the image to have one.
 PANEL_PACKAGES=xfce4-genmon-plugin
 SESSION_PACKAGE=xfce4-session
-# The JDK and the Kotlin compiler; the light profile leaves both out.
+# The JDK and the Kotlin compiler.
 WITH_JVM=1
 # firefox: Mozilla's deb, pinned below. chromium: Debian's package (main), installed by apt.
 BROWSER=firefox
@@ -163,15 +163,6 @@ if [[ $PROFILE == debian ]]; then
   configure_debian_profile
   VERSION=$VERSION-debian
   SOURCE_OFFER=$REPO/image/profiles/debian/SOURCE-OFFER.txt.in
-  UBUNTU_RELEASE_FIELD=
-  PURGE_UBUNTU_BRANDING=0
-elif [[ $PROFILE == debian-light ]]; then
-  # shellcheck source=../image/profiles/debian-light/profile.sh
-  # shellcheck source-path=SCRIPTDIR
-  source "$REPO/image/profiles/debian-light/profile.sh"
-  configure_debian_light_profile
-  VERSION=$VERSION-debian-light
-  SOURCE_OFFER=$REPO/image/profiles/debian-light/SOURCE-OFFER.txt.in
   UBUNTU_RELEASE_FIELD=
   PURGE_UBUNTU_BRANDING=0
 elif [[ $PROFILE == mint ]]; then
@@ -493,10 +484,6 @@ if [[ $PROFILE == debian ]]; then
   install_payload "$REPO/image/profiles/debian/rootfs" debian
   finish_debian_chromium "$MNT"
 fi
-if [[ $PROFILE == debian-light ]]; then
-  install_payload "$REPO/image/profiles/debian-light/rootfs" light
-  finish_debian_light "$MNT"
-fi
 # A program update that moves one of the folders ck-warm-up reads would leave it silently reading less.
 while read -r dir; do
   [[ -d $MNT$dir ]] || {
@@ -529,16 +516,11 @@ install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
-if [[ $PROFILE == debian-light ]]; then MENU=$MNT/etc/X11/icewm/menu; fi
 MENU_PACKAGES=${EXTRA_PACKAGES//,/ }
 for deb in "${LOCAL_DEBS[@]}"; do MENU_PACKAGES+=" $(dpkg-deb -f "$deb" Package)"; done
 for package in $MENU_PACKAGES; do
   for desktop in $(chroot "$MNT" dpkg -L "$package" 2>/dev/null | sed -n 's#^/usr/share/applications/\(.*\.desktop\)$#\1#p'); do
-    if [[ $PROFILE == debian-light ]]; then
-      add_light_menu_item "$MNT" "$desktop" "$MENU"
-    else
-      sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
-    fi
+    sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
   done
 done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
@@ -691,7 +673,7 @@ chroot "$MNT" groupadd admin
 chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo admin
 # The reset login : no password, listed on the login screen, its session only starts
 # the reset (ck-reset-screen and polkit rule 52-ck-reset.rules). lightdm lets members of nopasswdlogin in without one, but ck-screen pam only lets ckreset in after the organizer ran ck-reset-allow.
-if [[ $PROFILE == debian || $PROFILE == debian-light ]]; then
+if [[ $PROFILE == debian ]]; then
   configure_debian_lightdm "$MNT"
 fi
 grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
@@ -731,7 +713,6 @@ chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unloc
 # Only the admin's desktop gets this launcher (not /etc/skel, which the contestant is made from).
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-admin-settings.desktop \
   /home/admin/Desktop/ck-admin-settings.desktop
-if [[ $PROFILE == debian-light ]]; then add_light_unlock_icon "$MNT"; fi
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then
   chroot "$MNT" passwd -d root

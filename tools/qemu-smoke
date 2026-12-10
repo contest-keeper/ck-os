@@ -217,7 +217,7 @@ run_checks() {
   # Compute marker suffixes so the echoed commands cannot match the markers they are meant to print.
   # shellcheck disable=SC2016
   local -a cmds=(
-    'S=xfce4-session; command -v icewm-session >/dev/null && S=icewm-session'
+    'S=xfce4-session'
     'echo CK1_$(systemctl is-active ck-netlock squid ck-capture ck-squid-ca | tr -s "\n" "_")'
     'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_table'
     'findmnt -nr -M /ck-config -o FSTYPE,VFS-OPTIONS | grep -qE "^vfat (.*,)?ro(,|$)" && echo CK39_ckconfig_$((2+3))'
@@ -281,7 +281,7 @@ run_checks() {
     '/usr/local/bin/ck-screenshot >/tmp/ck-shot.jpg; echo CK94_screenshot_$?_$(od -An -tx1 -N2 /tmp/ck-shot.jpg | tr -d " ")'
     'mkdir -p /run/ck; printf "{\"start\":\"%s\",\"end\":\"%s\",\"offset_ms\":0,\"approx\":true}\n" "$(date -u -d "5 minutes ago" +%FT%TZ)" "$(date -u -d "12 minutes" +%FT%TZ)" >/run/ck/countdown.json'
     'sleep 3; runuser -u contestant -- ck-countdown --line | grep -q "Ends in"; text=$?'
-    'u=$(id -u contestant); if command -v icewm-session >/dev/null; then runuser -u contestant -- env DISPLAY=:0 xwininfo -root -tree | grep -q "Contest countdown"; else runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query -c xfce4-panel -lv | grep -q "ck-countdown --line"; fi; panel=$?'
+    'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query -c xfce4-panel -lv | grep -q "ck-countdown --line"; panel=$?'
     'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
     'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/$(command -v chromium >/dev/null && echo chromium || echo firefox).desktop)'
@@ -313,41 +313,6 @@ run_checks() {
     'echo CKSHOT$((2+3))_BEGIN; base64 -w 76 /tmp/ck-greeter.jpg; echo CKSHOT$((2+3))_END'
     'echo CK_$((1+1))_DONE'
   )
-  # The light image (IceWM) keeps its desktop settings elsewhere: its own commands replace the Xfce ones.
-  # Asked of the guest, not read from the file name: a renamed image gets the same checks.
-  local icewm=0
-  # shellcheck disable=SC2016 # the guest shell expands this
-  printf 'echo CKDESK_$(command -v icewm-session >/dev/null && echo icewm || echo other)_$((1+1))%s' "$cr" >&3
-  wait_for 'CKDESK_[a-z]*_2' 60 || {
-    echo "FAIL [checks]: the guest did not say which desktop it has" >&2
-    return 1
-  }
-  if grep -q 'CKDESK_icewm_2' "$log"; then
-    icewm=1
-    local -a light=()
-    # The guest shell expands these, not this one.
-    # shellcheck disable=SC2016
-    for cmd in "${cmds[@]}"; do
-      case $cmd in
-        # The screenshot also goes out on the serial console, so a person can look at the desktop.
-        *CK94_*) light+=("$cmd" 'echo CKSHOT$((1+1))_BEGIN; base64 -w 76 /tmp/ck-shot.jpg; echo CKSHOT$((1+1))_END') ;;
-        *CK10_*) light+=('test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -qx TaskBarShowTray=1 /etc/X11/icewm/preferences && echo CK10_network_menu_ok') ;;
-        *CK28_*) light+=('echo CK28_shortcuts_terminal_$(cat /etc/X11/icewm/keys /etc/X11/icewm/menu /etc/X11/icewm/toolbar | grep -v "^#" | grep -ciE "term|address")_privcfg_$(grep -zcx ICEWM_PRIVCFG=/etc/X11/icewm /proc/$(pgrep -u contestant -o -x icewm)/environ)') ;;
-        *CK29_*) light+=('echo CK29_lock_$(grep -cE "^(ShowRun|ShowAddressBar|EnableAddressBar|ShowSettingsMenu|ShowProgramsMenu)=0$" /etc/X11/icewm/preferences)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)') ;;
-        *CK31_*) light+=('echo CK31_menu_$(grep -c "^prog " /etc/X11/icewm/menu)_panel_$(pgrep -u contestant -c -x icewm)_icons_$(ls /home/contestant/.idesktop/*.lnk | wc -l)_idesk_$(pgrep -u contestant -c -x idesk)') ;;
-        *CK60_*) light+=('for i in $(seq 90); do grep -qx recording /run/ck-recorder/state 2>/dev/null && break; sleep 2; done; echo CK98_recorder_$(cat /run/ck-recorder/state)'
-          'echo CK96_notice_$(pgrep -u contestant -fc "title=Privacy notice")_badge_$(pgrep -u contestant -fc "bin/python3 /usr/local/bin/ck-recording-badge")_network_$(pgrep -u contestant -c -x nm-applet)'
-          'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus notify-send ck-smoke; echo CK97_notify_$?_daemon_$(pgrep -u contestant -c -x dunst)') ;;
-        *CK25_*) light+=("$cmd" 'echo CK99_jvm_$(command -v java javac keytool kotlinc | wc -l)_manpages_$(find /usr/share/man -type f 2>/dev/null | wc -l)'
-          'echo CK100_zram_$(swapon --show=NAME --noheadings | grep -c zram)_codium_autostart_$(grep -h ^Exec= /etc/xdg/autostart/*.desktop | cat - /etc/X11/icewm/startup | grep -ci codium)'
-          'for d in /usr /usr/lib/firmware /usr/share/codium /usr/lib/firefox /usr/lib/chromium; do du -sm $d | sed "s/^/CKSIZE$((1+1)) MB /"; done;dpkg-query -W -f="\${Installed-Size} \${Package}\n" | sort -rn | head -n 25 | sed "s/^/CKSIZE$((1+1)) KiB /"') ;;
-        # Last, when every other check is done: the notice is closed and the desktop under it photographed.
-        *CK_*_DONE*) light+=('pkill -u contestant -f "title=Privacy notice"; sleep 8; /usr/local/bin/ck-screenshot >/tmp/ck-shot3.jpg; echo CK101_closed_$?_$(od -An -tx1 -N2 /tmp/ck-shot3.jpg | tr -d " "); echo CKSHOT$((2+1))_BEGIN; base64 -w 76 /tmp/ck-shot3.jpg; echo CKSHOT$((2+1))_END' "$cmd") ;;
-        *) light+=("$cmd") ;;
-      esac
-    done
-    cmds=("${light[@]}")
-  fi
   for cmd in "${cmds[@]}"; do printf '%s%s' "$cmd" "$cr" >&3; done
   wait_for 'CK_2_DONE' 600 || {
     echo "FAIL [checks]: the guest did not finish the checks" >&2
@@ -414,7 +379,6 @@ run_checks() {
   expect 'CK16_exit_0' 'every contest language compiles and runs a program as the contestant'
   local language
   local languages='c cpp java python3 kotlin'
-  [[ $icewm -eq 0 ]] || languages='c cpp python3'
   for language in $languages; do
     if grep -q "ck-toolchain ok $language " "$log"; then echo "ok   $(grep -m1 "ck-toolchain ok $language " "$log" | tr -d '\r')"; else
       echo "FAIL language $language" >&2
@@ -439,27 +403,12 @@ run_checks() {
   expect 'CK113_countdown_0_panel_0_ffd8' 'the contestant desktop shows the live countdown'
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
   expect 'CK30_desktop_6_exec_6_owner_contestant' 'the contestant has six executable launchers on the Desktop (three programs, Messages, Refresh Connection and Documentation)'
-  if [[ $icewm -eq 1 ]]; then
-    expect 'CK28_shortcuts_terminal_0_privcfg_1' 'IceWM reads only the system configuration, which has no terminal or address shortcut'
-    expect 'CK29_lock_5_vt_1' 'the IceWM run box, address bar, settings and program menus and the text consoles are off'
-    expect 'CK31_menu_10_panel_1_icons_6_idesk_1' 'the taskbar runs, the start menu includes How to and Documentation and the desktop shows six icons'
-    expect 'CK96_notice_1_badge_1_network_1' 'the privacy notice is on screen, the recording notice runs and the network menu is in the tray'
-    expect 'CK97_notify_0_daemon_1' 'a notification reaches a running notification service'
-    expect 'CK98_recorder_recording' 'the screen recorder really records on the light image'
-    expect 'CK99_jvm_0_manpages_0' 'the light image carries no Java, no Kotlin and no manual pages'
-    expect 'CK101_closed_0_ffd8' 'a second screenshot shows the desktop with the privacy notice closed'
-    expect 'CK100_zram_1_codium_autostart_0' 'compressed swap in memory is on and nothing starts VSCodium by itself'
-    # No ^: the first line a command prints carries the guest shell's escape sequence in front.
-    grep -o 'CKSIZE2 .*' "$log" | tr -d '\r'
-  else
-    expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
-    expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
-    expect 'CK31_menu_5_panel_1' 'the application menu lists the contest programs, How to and Documentation, and the panel is running'
-    expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
-  fi
+  expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
+  expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
+  expect 'CK31_menu_5_panel_1' 'the application menu lists the contest programs, How to and Documentation, and the panel is running'
+  expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
     local -a screenshots=("4 ${CK_SCREENSHOT%.jpg}-countdown.jpg")
-    [[ $icewm -eq 0 ]] || screenshots+=("2 $CK_SCREENSHOT" "3 ${CK_SCREENSHOT%.jpg}-closed.jpg")
     local shot
     for shot in "${screenshots[@]}"; do
       if ! sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" ||
@@ -483,15 +432,12 @@ run_checks() {
   expect 'CK38_after_0_junk_launchers_6_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the six launchers, the same uid, and the desktop session came back by itself'
   expect 'CK93_reset_nopassword_1' 'after the reset the contestant still signs in without a password'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
-  # The light image has no Java, so no Java certificate store either.
-  local java_store=1
-  [[ $icewm -eq 0 ]] || java_store=0
-  expect "CK56_regen_changed_0_${java_store}_trusted" 'a CA that is about to expire is replaced at boot, trusted by the system (and in the Java store where there is Java)'
+  expect "CK56_regen_changed_0_1_trusted" 'a CA that is about to expire is replaced at boot, trusted by the system (and in the Java store where there is Java)'
   expect 'CK66_run_1_gdb_1_task_1' 'the VSCodium run helper (Ctrl+F5) compiles and runs a C++ file, and gdb and the run task are there'
   expect 'CK67_debug_1_ext_1_codeblocks_1' 'the contestant can stop a C++ program at a breakpoint and read a variable with gdb; the VSCodium debugger and the Code::Blocks gdb setting are in place'
   expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
   expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
-  expect "CK18_java_store_${java_store}" 'the Java certificate store holds the stick'"'"'s CA where there is Java'
+  expect 'CK18_java_store_1' 'the Java certificate store holds the stick'"'"'s CA'
   expect 'CK12_sudo_1' 'sudo does not work for the contestant'
   expect 'CK114_greeter_0_notice_1_visible_1_shot_ffd8_unlock_0' 'the greeter displays the configured privacy notice and the original session resumes'
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
@@ -638,7 +584,7 @@ only_age_files() {
   done < <(find "$recordings" -type f -print0)
 }
 # The greeter can answer X11 probes before LightDM switches to the contestant's session.
-await pgrep -u contestant -x 'icewm|xfce4-session' >/dev/null
+await pgrep -u contestant -x 'xfce4-session' >/dev/null
 systemctl start ck-recorder
 await test -s "$partial"
 await grep -qx recording /run/ck-recorder/state
