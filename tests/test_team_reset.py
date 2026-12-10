@@ -181,7 +181,7 @@ class TeamResetTests(unittest.TestCase):
             self.assertEqual(files[name].read_text(), "", name)
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-recorder.service"), calls.index("userdel"))
-        self.assertLess(calls.index("useradd"), calls.index("systemctl start ck-uplink.service ck-recorder.service"))
+        self.assertLess(calls.index("useradd"), calls.index("systemctl start ck-uplink.service ck-recorder.service ck-recording-upload.timer"))
 
     def test_a_reset_after_a_power_cut_between_userdel_and_useradd_still_makes_the_account(self):
         first = self.run_reset()  # saves the uid
