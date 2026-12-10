@@ -44,7 +44,8 @@ fn payload_limit(kind: EventKind) -> usize {
 /// Events set aside as refused or unreadable that are kept for a look; older ones are deleted.
 const MAX_ASIDE: usize = 200;
 /// Events the Hub has taken, kept as `.sent` on the stick: the local copy of what was reported, to
-/// check the Hub's copy against. Events are at most 16 KiB, so this is at most about 320 MB.
+/// check the Hub's copy against. The limit counts events, not bytes: most are a few lines, but a
+/// `devices` event can be about 159 KiB, so the total size is not bounded by this constant.
 const MAX_SENT: usize = 20_000;
 
 const STATE_FILE: &str = "state.json";
