@@ -62,7 +62,8 @@ class RecorderHandoffTests(unittest.TestCase):
             "#!/bin/sh\n"
             "test \"$*\" = 'encrypt-recording --recipient test-recipient' || exit 1\n"
             "printf 'age-fixture'\n"
-            "test \"$(cat)\" = recording\n",
+            "test \"$(cat)\" = recording || exit 1\n"
+            "test ! -e \"$CK_TEST_CAPTURE/encryption-fails\"\n",
         )
 
     def tool(self, name, source):
@@ -70,8 +71,8 @@ class RecorderHandoffTests(unittest.TestCase):
         path.write_text(source)
         path.chmod(0o755)
 
-    def wait_for(self, condition):
-        until = time.monotonic() + 5
+    def wait_for(self, condition, timeout=5):
+        until = time.monotonic() + timeout
         while time.monotonic() < until:
             if condition():
                 return
@@ -221,6 +222,25 @@ class RecorderHandoffTests(unittest.TestCase):
         os.killpg(self.process.pid, signal.SIGTERM)
         self.assertEqual(self.process.wait(timeout=5), 0)
         [published] = self.pending.glob("screen-*.mkv.age")
+        self.assertEqual(published.read_bytes(), b"age-fixture")
+
+    def test_failed_encryptor_discards_its_output_and_retries(self):
+        fail_encryption = self.work / "encryption-fails"
+        fail_encryption.touch()
+        self.start("low", upload=True, encrypt=True)
+        partial = self.folder / ".capturing.age"
+        self.wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
+        (self.work / "finished").touch()
+        state = self.work / "state"
+        self.wait_for(lambda: state.read_text().strip() == "failed" or any(self.pending.iterdir()))
+        self.assertEqual(list(self.pending.iterdir()), [])
+        self.assertEqual(state.read_text().strip(), "failed")
+        self.assertFalse(partial.exists())
+
+        fail_encryption.unlink()
+        (self.work / "args.json").unlink()
+        self.wait_for(lambda: any(self.pending.glob("screen-*.mkv.age")), timeout=10)
+        [published] = self.pending.iterdir()
         self.assertEqual(published.read_bytes(), b"age-fixture")
 
     def test_periodic_snapshot_is_piped_and_published_as_a_separate_age_file(self):
