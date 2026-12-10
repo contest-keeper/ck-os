@@ -916,14 +916,14 @@ fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
 
 #[test]
 fn a_screenshot_without_a_recipient_is_refused_and_nothing_reaches_the_hub() {
-    let hub = fake_hub_replies(picture_upload_replies());
+    let hub = fake_hub_replies(picture_upload_replies().into());
     let dir = TempDir::new().expect("temp dir");
     let root = dir.path();
     machine(root, &hub.base);
     let uplink = Uplink::load(root).expect("load");
     assert!(matches!(
         uplink.upload_screenshot("shot-1", b"generated picture"),
-        Err(ck_agent_uplink::RecordingError::NoRecipient)
+        Err(RecordingError::NoRecipient)
     ));
     assert!(hub.requests.lock().expect("requests").is_empty());
     assert!(!root.join(RECORDINGS).exists());
@@ -2186,17 +2186,21 @@ impl Executor for Camera {
 }
 
 #[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
 fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
-    let hub = fake_hub_replies(vec![
-        recording_status(0),
-        recording_reply(200, &json!({"next_chunk": 1})),
-        recording_reply(200, &json!({"complete": true})),
-        recording_reply(404, &json!({})),
-    ]);
+    let mut replies = picture_upload_replies().to_vec();
+    replies.push(recording_reply(404, &json!({})));
+    let hub = fake_hub_replies(replies);
     let dir = TempDir::new().expect("machine files");
     machine(dir.path(), &hub.base);
     // The default upload setting keeps recordings on the stick; a screenshot goes anyway.
     recording_settings(dir.path(), "keep", None, None);
+    let path = dir.path().join("etc/ck/config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
+    let identity = age::x25519::Identity::generate();
+    config["data_recipient"] = json!(identity.to_public().to_string());
+    fs::write(path, config.to_string()).expect("update settings");
     let queue = Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
     let commands: Vec<SignedCommand> = ["shot-1", "shot-2"]
         .map(|id| {
@@ -2240,6 +2244,9 @@ fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
     let start: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("start");
     assert_eq!(start["file"], "screenshot-shot-1.jpg");
     assert_eq!(start["kind"], "snapshot");
-    assert_eq!(requests[1].body, b"jpeg");
+    assert_eq!(
+        age::decrypt(&identity, &requests[1].body).expect("decrypt"),
+        b"jpeg"
+    );
     assert!(requests[2].path.ends_with("/complete"));
 }
