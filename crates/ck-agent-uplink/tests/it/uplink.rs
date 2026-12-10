@@ -140,6 +140,44 @@ fn time() -> Timestamp {
     "2026-11-12T10:00:00Z".parse().expect("time")
 }
 
+/// The request is version 2: the signature holds behind its own tag only, and not for a changed body.
+fn assert_tagged(request: &Captured, key: &[u8; 32]) {
+    use ck_protocol::{
+        EVENT_SIGNATURE_DOMAIN, HEARTBEAT_SIGNATURE_DOMAIN, SIGNATURE_VERSION_HEADER,
+        UPLOAD_START_SIGNATURE_DOMAIN,
+    };
+    let domain = match request.path.as_str() {
+        "/api/v1/heartbeat" => HEARTBEAT_SIGNATURE_DOMAIN,
+        "/api/v1/events" => EVENT_SIGNATURE_DOMAIN,
+        "/api/v1/recordings" => UPLOAD_START_SIGNATURE_DOMAIN,
+        other => panic!("no tag for {other}"),
+    };
+    assert_eq!(request.header(SIGNATURE_VERSION_HEADER), Some("2"));
+    let signature = request
+        .header(ck_protocol::SIGNATURE_HEADER)
+        .expect("signature");
+    assert!(ck_crypto::verify_tagged(
+        domain,
+        key,
+        &request.body,
+        signature
+    ));
+    for other in [
+        HEARTBEAT_SIGNATURE_DOMAIN,
+        EVENT_SIGNATURE_DOMAIN,
+        UPLOAD_START_SIGNATURE_DOMAIN,
+        b"",
+    ] {
+        assert_eq!(
+            ck_crypto::verify_tagged(other, key, &request.body, signature),
+            other == domain
+        );
+    }
+    let mut changed = request.body.clone();
+    changed[0] ^= 1;
+    assert!(!ck_crypto::verify_tagged(domain, key, &changed, signature));
+}
+
 #[test]
 fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
     use ck_protocol::{
@@ -227,14 +265,7 @@ fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
                 .iter()
                 .any(|name| name == ck_protocol::capability::SESSION)
         );
-        assert!(ck_crypto::verify_tagged(
-            b"",
-            key.expose(),
-            &request.body,
-            request
-                .header(SIGNATURE_HEADER)
-                .expect("heartbeat signature")
-        ));
+        assert_tagged(request, key.expose());
     }
 }
 
@@ -242,8 +273,8 @@ fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
 #[allow(clippy::too_many_lines)] // Trace one credential across two boots and a separate uploader.
 fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
     use ck_protocol::{
-        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SIGNATURE_HEADER,
-        SessionReply, SessionRequest,
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SessionReply,
+        SessionRequest,
     };
 
     let next = ck_crypto::generate_stick_token();
@@ -356,12 +387,7 @@ fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
     ] {
         assert_eq!(request.header(KEY_HEADER), Some(mode));
         assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
-        assert!(ck_crypto::verify_tagged(
-            b"",
-            key.expose(),
-            &request.body,
-            request.header(SIGNATURE_HEADER).expect("signature"),
-        ));
+        assert_tagged(request, key.expose());
     }
     assert_eq!(requests[3].body, event.canonical_bytes());
     assert_eq!(requests[4].path, "/api/v1/recordings");
@@ -372,7 +398,7 @@ fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
 fn rotation_binds_overflow_boots_and_replays_a_retained_legacy_archive() {
     use ck_protocol::{
         ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, MAX_OFFLINE_BOOTS, SECRET_ID_HEADER,
-        SESSION_PATH, SIGNATURE_HEADER, SessionReply, SessionRequest,
+        SESSION_PATH, SessionReply, SessionRequest,
     };
 
     let nonce = ck_crypto::generate_boot_nonce();
@@ -483,12 +509,7 @@ fn rotation_binds_overflow_boots_and_replays_a_retained_legacy_archive() {
         let expected_key = ck_crypto::offline_boot_key(&starting, stick, boot_id);
         assert_eq!(request.header(KEY_HEADER), Some(KEY_OFFLINE));
         assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
-        assert!(ck_crypto::verify_tagged(
-            b"",
-            expected_key.expose(),
-            &request.body,
-            request.header(SIGNATURE_HEADER).expect("signature"),
-        ));
+        assert_tagged(request, expected_key.expose());
     }
     assert_eq!(requests[0].body, original.canonical_bytes());
     assert_eq!(requests[4].body, requests[0].body);

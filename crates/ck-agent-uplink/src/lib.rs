@@ -33,9 +33,9 @@ use ck_agent_config::{
     read_applied_config, read_boot_secret, read_trimmed,
 };
 use ck_protocol::{
-    ConfigTrust, Contest, ENROL_SECRET_ID, HEARTBEAT_PATH, Heartbeat, HeartbeatReply,
-    RecorderState, RecorderStatus, RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig,
-    Timestamp,
+    ConfigTrust, Contest, ENROL_SECRET_ID, EVENT_SIGNATURE_DOMAIN, HEARTBEAT_PATH,
+    HEARTBEAT_SIGNATURE_DOMAIN, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
+    RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
 };
 use session::{BootSigner, ReportSignature};
 use ureq::http::{StatusCode, request::Builder};
@@ -330,7 +330,10 @@ impl Uplink {
         heartbeat: &Heartbeat,
     ) -> Result<HeartbeatReply, Error> {
         let body = serde_json::to_vec(heartbeat).expect("a heartbeat always serializes");
-        let auth = self.session.as_ref().map(|session| session.sign(&body));
+        let auth = self
+            .session
+            .as_ref()
+            .map(|session| session.sign(HEARTBEAT_SIGNATURE_DOMAIN, &body));
         let answer = accepted_body(self.post(url, &body, auth.as_ref())?)?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(HeartbeatReply::default());
@@ -432,10 +435,13 @@ impl Uplink {
             let newly_signed = stored_signature.is_none();
             let auth = match (&self.session, stored_signature) {
                 (Some(_), Some(signature)) => Some(signature),
-                (Some(signer), None) if event.boot_id == self.boot_id => Some(signer.sign(&body)),
-                (Some(signer), None) if !signer.online() => {
-                    Some(self.offline_signer(&event.boot_id).sign(&body))
+                (Some(signer), None) if event.boot_id == self.boot_id => {
+                    Some(signer.sign(EVENT_SIGNATURE_DOMAIN, &body))
                 }
+                (Some(signer), None) if !signer.online() => Some(
+                    self.offline_signer(&event.boot_id)
+                        .sign(EVENT_SIGNATURE_DOMAIN, &body),
+                ),
                 // A pre-upgrade archived event can be requeued without its historical signature.
                 (Some(_), None) => {
                     queue.set_aside(counter)?;
