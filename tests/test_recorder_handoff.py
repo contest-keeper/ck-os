@@ -26,7 +26,10 @@ if args.exists():
     while True:
         time.sleep(1)
 output = Path(sys.argv[-1])
-if "-atomic_writing" not in sys.argv and "-strftime" not in sys.argv:
+if sys.argv[-1] == "pipe:1":
+    sys.stdout.buffer.write(b"recording")
+    sys.stdout.buffer.flush()
+elif "-atomic_writing" not in sys.argv and "-strftime" not in sys.argv:
     output.write_bytes(b"recording")
 args.write_text(json.dumps(sys.argv[1:]))
 while not (work / "finished").exists():
@@ -49,10 +52,18 @@ class RecorderHandoffTests(unittest.TestCase):
             .replace("/etc/ck/recording.conf", str(self.config))
             .replace("/var/lib/ck/recordings", str(self.folder))
             .replace("/run/ck-recorder/state", str(self.work / "state"))
+            .replace("/usr/local/bin/ck-agent", str(self.work / "ck-agent"))
             .replace("PROVE_S=5", "PROVE_S=1")
         )
         self.tool("xdpyinfo", "#!/bin/sh\nprintf 'dimensions: 800x600\\n'\n")
         self.tool("ffmpeg", ENCODER)
+        self.tool(
+            "ck-agent",
+            "#!/bin/sh\n"
+            "test \"$*\" = 'encrypt-recording --recipient test-recipient' || exit 1\n"
+            "printf 'age-fixture'\n"
+            "test \"$(cat)\" = recording\n",
+        )
 
     def tool(self, name, source):
         path = self.work / name
@@ -67,10 +78,12 @@ class RecorderHandoffTests(unittest.TestCase):
             time.sleep(.02)
         self.fail("recorder hand-off did not reach the expected state")
 
-    def start(self, mode, upload=False, status=0):
+    def start(self, mode, upload=False, status=0, encrypt=False):
         settings = f"MODE={mode}\nSTART_DELAY=0\nMIN_FREE_MB=0\n"
         if upload:
             settings += "UPLOAD_STICK=test-stick\n"
+        if encrypt:
+            settings += "DATA_RECIPIENT=test-recipient\n"
         self.config.write_text(settings)
         process = subprocess.Popen(
             ["bash", self.recorder], start_new_session=True,
@@ -188,3 +201,34 @@ class RecorderHandoffTests(unittest.TestCase):
         self.assertEqual(Path(args[-1]).parent, self.folder / "snapshots")
         self.assertTrue(args[-1].endswith("-%08d.jpg"))
         self.assertFalse((self.folder / "upload-ready").exists())
+
+    def test_encrypted_video_never_writes_plaintext_even_when_killed(self):
+        args = self.start("low", upload=True, encrypt=True)
+        self.assertEqual(args[-1], "pipe:1")
+        partial = self.folder / ".capturing.age"
+        self.wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
+        self.assertEqual(list(self.pending.iterdir()), [])
+        os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.wait(timeout=5)
+        [partial] = [path for path in self.folder.rglob("*") if path.is_file()]
+        self.assertEqual(partial.read_bytes(), b"age-fixture")
+
+    def test_gracefully_stopped_encrypted_video_is_published(self):
+        args = self.start("low", upload=True, encrypt=True)
+        self.assertEqual(args[-1], "pipe:1")
+        partial = self.folder / ".capturing.age"
+        self.wait_for(lambda: partial.exists() and partial.stat().st_size > 0)
+        os.killpg(self.process.pid, signal.SIGTERM)
+        self.assertEqual(self.process.wait(timeout=5), 0)
+        [published] = self.pending.glob("screen-*.mkv.age")
+        self.assertEqual(published.read_bytes(), b"age-fixture")
+
+    def test_periodic_snapshot_is_piped_and_published_as_a_separate_age_file(self):
+        args = self.start("snapshots", upload=True, encrypt=True)
+        self.assertEqual(args[-1], "pipe:1")
+        self.assertEqual(args[args.index("-frames:v") + 1], "1")
+        self.assertEqual(list(self.pending.iterdir()), [])
+        (self.work / "finished").touch()
+        self.wait_for(lambda: any(self.pending.glob("snapshot-*.jpg.age")))
+        [published] = self.pending.glob("snapshot-*.jpg.age")
+        self.assertEqual(published.read_bytes(), b"age-fixture")

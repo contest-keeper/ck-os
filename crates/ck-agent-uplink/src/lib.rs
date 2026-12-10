@@ -20,7 +20,7 @@ pub use messages::{
     Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
 };
 pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue, write_atomically};
-pub use recordings::RecordingError;
+pub use recordings::{RecordingError, encrypt_recording};
 
 use std::collections::{BTreeSet, hash_map::RandomState};
 use std::fs;
