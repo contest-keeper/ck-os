@@ -40,7 +40,7 @@ class WorkflowPermissionTests(unittest.TestCase):
         self.assertIn("attestations: write", attest)
         self.assertNotIn("run:", attest)
         self.assertNotIn("azure/login", attest)
-        self.assertIn("attest-docs", publish)
+        self.assertIn("needs: [build-docs, attest-docs]", publish)
         self.assertIn("environment:", publish)
         self.assertIn("CK_IMAGE_PUBLISH_ENABLED", publish)
         self.assertIn("azure/login", publish)
