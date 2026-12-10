@@ -26,13 +26,21 @@ class WorkflowPermissionTests(unittest.TestCase):
         self.assertIn("id-token: write", image)
         self.assertIn("contents: read", image)
 
-    def test_docs_attestation_and_azure_publication_use_separate_jobs(self):
+    def test_docs_build_attestation_and_azure_publication_use_separate_jobs(self):
         build = job(self.image, "build-docs")
+        attest = job(self.image, "attest-docs")
         publish = job(self.image, "publish-docs")
-        self.assertIn("attestations: write", build)
+        # The build runs pip and upstream code, so it holds no token; its packages must be hash locked.
+        self.assertNotIn("id-token", build)
+        self.assertNotIn("attestations", build)
+        self.assertIn("--require-hashes", build)
         self.assertNotIn("environment:", build)
         self.assertNotIn("azure/login", build)
-        self.assertIn("needs: build-docs", publish)
+        self.assertIn("needs: build-docs", attest)
+        self.assertIn("attestations: write", attest)
+        self.assertNotIn("run:", attest)
+        self.assertNotIn("azure/login", attest)
+        self.assertIn("attest-docs", publish)
         self.assertIn("environment:", publish)
         self.assertIn("CK_IMAGE_PUBLISH_ENABLED", publish)
         self.assertIn("azure/login", publish)
