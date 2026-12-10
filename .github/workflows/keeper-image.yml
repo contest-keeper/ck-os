@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/keeper-image.yml'
       - 'tools/build-docs'
+      - 'tools/build-docs-requirements.txt'
       - 'tools/cppreference-licences/**'
       - 'tools/publish-image'
   push:
@@ -49,10 +50,9 @@ jobs:
     if: github.event_name == 'pull_request' || inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Read-only: this job runs upstream build code and pip, so it holds no identity token. attest-docs signs the result.
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -61,22 +61,37 @@ jobs:
       - name: Build and verify the offline documentation
         run: |
           python3 -m venv "$RUNNER_TEMP/docs-python"
-          "$RUNNER_TEMP/docs-python/bin/pip" install lxml==6.2.1
+          "$RUNNER_TEMP/docs-python/bin/pip" install --require-hashes --only-binary=:all: -r tools/build-docs-requirements.txt
           "$RUNNER_TEMP/docs-python/bin/python" tools/build-docs "$RUNNER_TEMP/keeper-docs"
           python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs
-      - name: Sign documentation build provenance
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ runner.temp }}/keeper-docs/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: keeper-docs
           path: ${{ runner.temp }}/keeper-docs/*
           if-no-files-found: error
 
-  publish-docs:
+  # Signs the archives exactly as the build job uploaded them. Nothing here runs build code or installs packages.
+  attest-docs:
     needs: build-docs
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs
+      - name: Sign documentation build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/keeper-docs/*
+
+  publish-docs:
+    needs: [build-docs, attest-docs]
     if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
