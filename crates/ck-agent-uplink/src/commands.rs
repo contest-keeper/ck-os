@@ -229,6 +229,7 @@ impl Uplink {
             Action::SetContestWindow { start, end } => {
                 self.update_contest_window(*start, *end, command.issued_at)
             }
+            Action::Note { text } => self.keep_note(text, now),
             action => executor.run(action),
         };
         Some(match outcome {
@@ -242,6 +243,20 @@ impl Uplink {
                 failed()
             }
         })
+    }
+
+    /// Without `data_recipient` the note has nowhere to go, so the command fails rather than keep plaintext.
+    fn keep_note(&self, text: &str, now: Timestamp) -> Result<(), String> {
+        let recipient = self
+            .config
+            .settings
+            .data_recipient
+            .as_deref()
+            .ok_or("the stick keeps no evidence")?;
+        let item = serde_json::json!({"text": text});
+        crate::evidence::append(&self.root, recipient, &self.boot_id, now, "note", &item)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     fn update_contest_window(
@@ -342,6 +357,7 @@ fn kind_of(action: &Action) -> &'static str {
         Action::Resend { .. } => "resend",
         Action::SelfTest => "self_test",
         Action::SetContestWindow { .. } => "set_contest_window",
+        Action::Note { .. } => "note",
         _ => "unknown",
     }
 }

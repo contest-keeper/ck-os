@@ -44,8 +44,33 @@ fn payload_limit(kind: EventKind) -> usize {
 /// Events set aside as refused or unreadable that are kept for a look; older ones are deleted.
 const MAX_ASIDE: usize = 200;
 /// Events the Hub has taken, kept as `.sent` on the stick: the local copy of what was reported, to
-/// check the Hub's copy against. Events are at most 16 KiB, so this is at most about 320 MB.
+/// check the Hub's copy against. The limit counts events, not bytes: most are a few lines, but a
+/// `devices` event can be about 159 KiB, so the total size is not bounded by this constant.
 const MAX_SENT: usize = 20_000;
+/// The `.sent` copies may take this part of the machine's RAM together (one part in this many), so
+/// a long contest cannot fill the memory the system and the browser need.
+const SENT_RAM_DIVISOR: u64 = 32;
+/// Space a file takes is counted in blocks of this size.
+const SENT_BLOCK: u64 = 4096;
+
+/// The most bytes the `.sent` copies may take on a machine with `total_ram` bytes of memory.
+fn sent_cap_bytes(total_ram: u64) -> u64 {
+    total_ram / SENT_RAM_DIVISOR
+}
+
+/// Total memory from `/proc/meminfo`, or `None` when it cannot be read (then only `MAX_SENT` applies).
+fn total_ram_bytes() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let kib: u64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
 
 const STATE_FILE: &str = "state.json";
 /// Held while an event is added. Capture, the uplink and the `enqueue` command each run in their own
@@ -79,6 +104,10 @@ struct StoredEvent {
 pub struct Queue {
     dir: PathBuf,
     root: Option<PathBuf>,
+    /// `data_recipient` of the settings: with it, events also go to the evidence log. Without it nothing is kept.
+    recipient: Option<String>,
+    /// Most bytes the `.sent` copies may take, from the machine's RAM when the queue was opened.
+    sent_cap: u64,
 }
 
 impl Queue {
@@ -86,18 +115,94 @@ impl Queue {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(|e| queue_error("creating the queue folder", &e))?;
-        Ok(Self { dir, root: None })
+        Ok(Self {
+            dir,
+            root: None,
+            recipient: None,
+            sent_cap: total_ram_bytes().map_or_else(
+                || {
+                    tracing::warn!(
+                        "the RAM size is unknown, the sent copies are limited by count only"
+                    );
+                    u64::MAX
+                },
+                sent_cap_bytes,
+            ),
+        })
     }
 
     pub fn open_system(root: &Path) -> Result<Self, Error> {
         let mut queue = Self::open(root.join("var/lib/ck/queue"))?;
         queue.root = Some(root.to_path_buf());
+        queue.recipient = fs::read(root.join("etc/ck/config.json"))
+            .ok()
+            .and_then(|bytes| {
+                ck_agent_config::read_applied_config(&ck_agent_config::Root::new(root), &bytes)
+                    .inspect_err(|error| {
+                        tracing::warn!("no evidence is kept, the settings are unreadable: {error}");
+                    })
+                    .ok()
+            })
+            .and_then(|(config, _)| config.settings.data_recipient);
         Ok(queue)
     }
 
     /// Adds an event to the end of the chain of this boot and returns it. A new boot starts a new
     /// chain at sequence 1. Refused when the queue is full or the payload is too big.
     pub fn push(
+        &self,
+        stick_id: &StickId,
+        boot_id: &str,
+        kind: EventKind,
+        payload: Value,
+        now: Timestamp,
+    ) -> Result<Event, Error> {
+        let event = self.push_event(stick_id, boot_id, kind, payload, now)?;
+        // A failing log must never stop the event itself, which is the report the Hub chains.
+        if let Err(error) = self.keep_evidence(stick_id, &event) {
+            tracing::warn!("the evidence log could not be written: {error}");
+        }
+        Ok(event)
+    }
+
+    /// Copies the events that matter in a dispute into the evidence log (W6) and reports each line to the Hub.
+    // shortcut: nothing pushes `EventKind::Pause` until W5c lands; it is logged here once it does.
+    // shortcut: the command label is the ack only (id and result), not the action kind.
+    fn keep_evidence(&self, stick_id: &StickId, event: &Event) -> Result<(), Error> {
+        let (Some(root), Some(recipient)) = (&self.root, &self.recipient) else {
+            return Ok(());
+        };
+        let label = match event.kind {
+            EventKind::NetworkAlert => "alert",
+            EventKind::CommandAck => "command",
+            EventKind::SelfTest => "self_test",
+            EventKind::Fallback => "fallback",
+            EventKind::Pause => "pause",
+            _ => return Ok(()),
+        };
+        let item = serde_json::json!({"boot_id": event.boot_id, "seq": event.seq, "payload": event.payload});
+        let line =
+            crate::evidence::append(root, recipient, &event.boot_id, event.sent_at, label, &item)
+                .map_err(|e| queue_error("writing the evidence log", &e))?;
+        let picture = event
+            .payload
+            .get("screenshot")
+            .and_then(Value::as_str)
+            .and_then(|name| crate::evidence::picture_ref(root, &event.boot_id, name));
+        for reference in [Some(line), picture].into_iter().flatten() {
+            let payload = serde_json::to_value(reference).expect("a reference always serializes");
+            self.push_event(
+                stick_id,
+                &event.boot_id,
+                EventKind::Evidence,
+                payload,
+                event.sent_at,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn push_event(
         &self,
         stick_id: &StickId,
         boot_id: &str,
@@ -565,7 +670,10 @@ impl Queue {
 
     /// Keeps the newest `MAX_ASIDE` files of the kinds that are no longer sent (`.refused`, `.bad`)
     /// and the newest `MAX_SENT` of the sent copies (`.sent`), so they cannot fill the disk. Files
-    /// are named by counter, so the name order is the age.
+    /// are named by counter, so the name order is the age. The `.sent` copies also stay within
+    /// `sent_cap` bytes: the oldest go first, and the newest copy is kept. Only `event-*.sent` is
+    /// touched: queued (`.json`), replayed (`.replay`) and evidence files are not acknowledged by the
+    /// Hub (or are not events) and are never deleted here.
     fn prune_aside(&self) {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
@@ -575,16 +683,34 @@ impl Queue {
         for path in entries.flatten().map(|entry| entry.path()) {
             match path.extension().and_then(|ext| ext.to_str()) {
                 Some("refused" | "bad") => aside.push(path),
-                Some("sent") => sent.push(path),
+                Some("sent") if event_counter(&path).is_some() => sent.push(path),
                 _ => {}
             }
         }
-        for (mut files, keep) in [(aside, MAX_ASIDE), (sent, MAX_SENT)] {
+        for (mut files, keep) in [(aside, MAX_ASIDE), (sent.clone(), MAX_SENT)] {
             files.sort();
             let surplus = files.len().saturating_sub(keep);
             for path in files.into_iter().take(surplus) {
                 let _ = fs::remove_file(path);
             }
+        }
+        sent.sort();
+        let mut kept: Vec<(PathBuf, u64)> = sent
+            .into_iter()
+            .filter_map(|path| {
+                // A file takes whole blocks, so a few hundred bytes still cost a block.
+                let len = fs::metadata(&path).ok()?.len().div_ceil(SENT_BLOCK) * SENT_BLOCK;
+                Some((path, len))
+            })
+            .collect();
+        let mut total: u64 = kept.iter().map(|(_, len)| len).sum();
+        let mut oldest = 0;
+        while total > self.sent_cap && oldest + 1 < kept.len() {
+            let (path, len) = std::mem::take(&mut kept[oldest]);
+            if fs::remove_file(path).is_ok() {
+                total -= len;
+            }
+            oldest += 1;
         }
     }
 
@@ -662,6 +788,75 @@ pub fn write_atomically(path: &Path, content: &[u8]) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    fn evidence_queue(root: &Path, recipient: Option<String>) -> Queue {
+        let mut queue = Queue::open(root.join("q")).expect("queue");
+        queue.root = Some(root.to_path_buf());
+        queue.recipient = recipient;
+        queue
+    }
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn evidence_is_kept_only_with_a_recipient_and_names_the_picture() {
+        let stick = StickId::parse("stick-1").expect("stick");
+        let now: Timestamp = "2026-12-10T09:00:00Z".parse().expect("time");
+        let alert = serde_json::json!({"what": "x", "screenshot": "screenshot-a.jpg"});
+        let off = tempfile::tempdir().expect("root");
+        let queue = evidence_queue(off.path(), None);
+        queue
+            .push(
+                &stick,
+                "boot-1",
+                EventKind::NetworkAlert,
+                alert.clone(),
+                now,
+            )
+            .expect("push");
+        assert!(!off.path().join(crate::evidence::FOLDER).exists());
+        assert_eq!(queue.pending().expect("pending").len(), 1);
+
+        let on = tempfile::tempdir().expect("root");
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        crate::evidence::keep_picture(
+            on.path(),
+            &recipient,
+            "boot-1",
+            now,
+            "screenshot-a.jpg",
+            b"c".to_vec(),
+        )
+        .expect("picture");
+        let queue = evidence_queue(on.path(), Some(recipient));
+        queue
+            .push(&stick, "boot-1", EventKind::NetworkAlert, alert, now)
+            .expect("push");
+        queue
+            .push(
+                &stick,
+                "boot-1",
+                EventKind::Login,
+                serde_json::json!({}),
+                now,
+            )
+            .expect("push");
+        let kinds: Vec<_> = queue
+            .pending()
+            .expect("pending")
+            .into_iter()
+            .map(|(_, event)| event.kind)
+            .collect();
+        // The alert, the references of its log line and its picture; a login is not evidence.
+        assert_eq!(
+            kinds,
+            [
+                EventKind::NetworkAlert,
+                EventKind::Evidence,
+                EventKind::Evidence,
+                EventKind::Login
+            ]
+        );
+    }
+
     #[test]
     fn only_a_devices_event_may_carry_more_than_16_kib() {
         let dir = tempfile::tempdir().expect("queue folder");
@@ -673,6 +868,65 @@ mod tests {
         assert!(push(EventKind::Devices, 100 * 1024).is_ok());
         assert!(push(EventKind::Devices, 160 * 1024).is_err());
         assert!(push(EventKind::Login, 100 * 1024).is_err());
+    }
+
+    #[test]
+    fn the_sent_cap_is_a_part_of_the_ram() {
+        let gib = 1024 * 1024 * 1024;
+        assert_eq!(sent_cap_bytes(4 * gib), 4 * gib / SENT_RAM_DIVISOR);
+        assert_eq!(sent_cap_bytes(0), 0);
+        assert!(sent_cap_bytes(8 * gib) > sent_cap_bytes(4 * gib));
+    }
+
+    #[test]
+    fn sent_copies_over_the_cap_go_oldest_first_and_other_files_stay() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut queue = Queue::open(dir.path()).expect("queue");
+        let file = |name: &str| dir.path().join(name);
+        for name in [
+            "event-000000000001.sent",
+            "event-000000000002.sent",
+            "event-000000000003.sent",
+            "event-000000000004.sent",
+        ] {
+            fs::write(file(name), vec![b'x'; 100]).expect("sent copy");
+        }
+        let others = [
+            "event-000000000005.json",
+            "event-000000000006.replay",
+            "event-000000000007.refused",
+            "state.json",
+            "evidence-000000000001.log",
+        ];
+        for name in others {
+            fs::write(file(name), vec![b'x'; 1000]).expect("other file");
+        }
+        queue.sent_cap = 2 * SENT_BLOCK;
+        queue.prune_aside();
+        assert!(!file("event-000000000001.sent").exists());
+        assert!(!file("event-000000000002.sent").exists());
+        assert!(file("event-000000000003.sent").exists());
+        assert!(file("event-000000000004.sent").exists());
+        for name in [
+            "event-000000000005.json",
+            "event-000000000006.replay",
+            "state.json",
+        ] {
+            assert!(file(name).exists(), "{name} must stay");
+        }
+        assert!(file("evidence-000000000001.log").exists());
+    }
+
+    #[test]
+    fn the_newest_sent_copy_stays_even_when_it_alone_is_over_the_cap() {
+        let dir = tempfile::tempdir().expect("dir");
+        let mut queue = Queue::open(dir.path()).expect("queue");
+        fs::write(dir.path().join("event-000000000001.sent"), vec![b'x'; 100]).expect("old");
+        fs::write(dir.path().join("event-000000000002.sent"), vec![b'x'; 100]).expect("new");
+        queue.sent_cap = 10;
+        queue.prune_aside();
+        assert!(!dir.path().join("event-000000000001.sent").exists());
+        assert!(dir.path().join("event-000000000002.sent").exists());
     }
 
     #[test]
