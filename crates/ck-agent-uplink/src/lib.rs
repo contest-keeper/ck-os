@@ -9,6 +9,7 @@ mod commands;
 mod enrolment;
 mod evidence;
 mod messages;
+mod pause;
 mod queue;
 mod recordings;
 mod session;
