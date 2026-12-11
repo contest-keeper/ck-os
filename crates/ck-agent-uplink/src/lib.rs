@@ -604,7 +604,7 @@ fn accepted_body((status, body): (StatusCode, Vec<u8>)) -> Result<Vec<u8>, Error
 }
 
 fn duplicate_event(status: StatusCode, body: &[u8], seq: u64) -> bool {
-    status == StatusCode::CONFLICT && body == format!("event {seq} was already received").as_bytes()
+    status == StatusCode::CONFLICT && body == ck_protocol::duplicate_event_body(seq).as_bytes()
 }
 
 /// The commands of a heartbeat answer. A command this agent cannot read (an action it does not know,
