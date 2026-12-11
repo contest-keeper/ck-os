@@ -538,7 +538,7 @@ run_layout() {
   expect 'L2_memory_tmpfs_state_ext4' 'the memory layer is a tmpfs and CKSTATE is ext4'
   expect 'L3_var_CKSTATE:/var_home_CKSTATE:/home' '/var and /home come from the state partition'
   expect 'L4_write_ok_not_on_disk' 'a write to the system works and does not reach the root partition'
-  expect 'L5_state_[0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
+  expect 'L5_state_[1-9][0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
   if [[ $mode == verity || $mode == signed ]]; then
     expect 'L6_verity_VERITY_verified_source_/dev/mapper/ckroot' 'the root is a dm-verity device whose blocks verified'
     if [[ $toram -eq 1 ]]; then
