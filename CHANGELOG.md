@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.4.0](https://github.com/contest-keeper/ck-os/compare/v0.3.1...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* add an admin settings app on the stick ([#268](https://github.com/contest-keeper/ck-os/issues/268)) ([7aa02bd](https://github.com/contest-keeper/ck-os/commit/7aa02bd0bc62c75cddd19904cb73d72a4355c67c))
+* add devices.policy self-test row and device evidence item ([#313](https://github.com/contest-keeper/ck-os/issues/313)) ([90645a8](https://github.com/contest-keeper/ck-os/commit/90645a8b8972f140b4ef118047ab7e48ad5e56fc))
+* add the self-test checks to the agent ([#276](https://github.com/contest-keeper/ck-os/issues/276)) ([946d8b3](https://github.com/contest-keeper/ck-os/commit/946d8b37fa8d4308778d089f99a3b3ab83c881f9))
+* apply network fallback safeguards ([#296](https://github.com/contest-keeper/ck-os/issues/296)) ([318fabe](https://github.com/contest-keeper/ck-os/commit/318fabe79c5714c9d2c59f305c79d24a8120ef15))
+* cap the contestant's disk use with a user quota ([#271](https://github.com/contest-keeper/ck-os/issues/271)) ([b86b0ca](https://github.com/contest-keeper/ck-os/commit/b86b0cac6af7d92a4b0ac4bddbe3a313463fb50d))
+* cap the size of the sent copies by the machine's RAM ([#312](https://github.com/contest-keeper/ck-os/issues/312)) ([fc968c7](https://github.com/contest-keeper/ck-os/commit/fc968c7874b2b3c3c1bcaf1f14339d76b1383cb3))
+* copy the protected root into memory at boot ([#263](https://github.com/contest-keeper/ck-os/issues/263)) ([05475f8](https://github.com/contest-keeper/ck-os/commit/05475f88a99764c4ae4cf75b9ca4cd7ebdbe0fe1))
+* encrypt agent recordings and pictures ([#294](https://github.com/contest-keeper/ck-os/issues/294)) ([ab0e772](https://github.com/contest-keeper/ck-os/commit/ab0e77206e5fb8d554bff69beaa7897e22154215))
+* lock the screen for an approved pause and report it ([#324](https://github.com/contest-keeper/ck-os/issues/324)) ([9f07484](https://github.com/contest-keeper/ck-os/commit/9f07484673b21ad35c285c972f11e037131e2cc4))
+* monitor bluetooth and report connectivity to the hub ([#267](https://github.com/contest-keeper/ck-os/issues/267)) ([6ded96f](https://github.com/contest-keeper/ck-os/commit/6ded96f5c535c015072f13844a11f56caf7db6a8))
+* monitor network fallback conditions ([#282](https://github.com/contest-keeper/ck-os/issues/282)) ([1c2db48](https://github.com/contest-keeper/ck-os/commit/1c2db48cf5b5a252e4e6016abd7768dab5a50b90))
+* mount signed offline documentation ([#300](https://github.com/contest-keeper/ck-os/issues/300)) ([7b1d90c](https://github.com/contest-keeper/ck-os/commit/7b1d90ce115fc219a9905f4de3302fbf83a3c7fc))
+* package curated offline reference books ([#298](https://github.com/contest-keeper/ck-os/issues/298)) ([3dffb1e](https://github.com/contest-keeper/ck-os/commit/3dffb1eff6879c1129661debabdfe310f82f11c8))
+* read contest programs into memory before the login screen ([#262](https://github.com/contest-keeper/ck-os/issues/262)) ([0a4316a](https://github.com/contest-keeper/ck-os/commit/0a4316a193af21ad702249a8e75dbda0222890e7))
+* replace Firefox with Chromium on the debian image ([#308](https://github.com/contest-keeper/ck-os/issues/308)) ([82a46d6](https://github.com/contest-keeper/ck-os/commit/82a46d612538e982f7ada33fdcf750f99cf2b752))
+* report a Boot event first in every boot ([#279](https://github.com/contest-keeper/ck-os/issues/279)) ([c42b6ea](https://github.com/contest-keeper/ck-os/commit/c42b6ea83a5b495e50ae2fc8c77153408acb55f2))
+* report the device inventory to the Hub ([#304](https://github.com/contest-keeper/ck-os/issues/304)) ([34945df](https://github.com/contest-keeper/ck-os/commit/34945dfe7d100b493bc9f08a1ec4cf056943283a))
+* resend queued reports on hub request ([#280](https://github.com/contest-keeper/ck-os/issues/280)) ([d3f530b](https://github.com/contest-keeper/ck-os/commit/d3f530b4ed8b01ed2efeab8c5c231a221203f3d8))
+* rotate stick credentials at boot ([#290](https://github.com/contest-keeper/ck-os/issues/290)) ([431d208](https://github.com/contest-keeper/ck-os/commit/431d2087650c5852830982618568ea1f28fa8e5a))
+* run and report scheduled stick self-tests ([#281](https://github.com/contest-keeper/ck-os/issues/281)) ([9d183eb](https://github.com/contest-keeper/ck-os/commit/9d183eb01168513baa98ed451a8bc0e1030056f6))
+* show the contest countdown on the stick ([#283](https://github.com/contest-keeper/ck-os/issues/283)) ([750afd9](https://github.com/contest-keeper/ck-os/commit/750afd93895291953b3e76f56b33698170de7bf3))
+* show the notice and How-to in the organiser's chosen language first ([#310](https://github.com/contest-keeper/ck-os/issues/310)) ([ac63105](https://github.com/contest-keeper/ck-os/commit/ac6310523bc806877644051f3387f7b767c3393a))
+* show the privacy notice and how to in one language with a switch button ([#303](https://github.com/contest-keeper/ck-os/issues/303)) ([e38aea1](https://github.com/contest-keeper/ck-os/commit/e38aea1a2c4618d96704fa218bfcd110de481eb5))
+* show the privacy notice on the stick ([#284](https://github.com/contest-keeper/ck-os/issues/284)) ([034fbe6](https://github.com/contest-keeper/ck-os/commit/034fbe6896ed80cd9600df572f3932e871bf371c))
+* sign heartbeats, events and upload starts with their version 2 tag ([#297](https://github.com/contest-keeper/ck-os/issues/297)) ([d603175](https://github.com/contest-keeper/ck-os/commit/d603175a52c04e261c585c578210ad86763fc19f))
+* write an encrypted evidence log on the stick ([#301](https://github.com/contest-keeper/ck-os/issues/301)) ([d256f89](https://github.com/contest-keeper/ck-os/commit/d256f89c2b80990d632e8b270db81762991c4ec1))
+
+
+### Bug Fixes
+
+* bound resend gaps and keep the queue report ([#285](https://github.com/contest-keeper/ck-os/issues/285)) ([cab6e3b](https://github.com/contest-keeper/ck-os/commit/cab6e3be2db89259c937d34a34c6ca59a96b5c9e))
+* ck-os lows batch and staging-clear safety note ([#323](https://github.com/contest-keeper/ck-os/issues/323)) ([c764a36](https://github.com/contest-keeper/ck-os/commit/c764a36e4ca34bf91072a31d21df97dcf32d11ae))
+* ck-os lows batch two ([#325](https://github.com/contest-keeper/ck-os/issues/325)) ([a6cd27f](https://github.com/contest-keeper/ck-os/commit/a6cd27f5166b084cddc02d6adecbf070865977bc))
+* clear stale offline docs cache when docs are removed or config is unsigned ([#320](https://github.com/contest-keeper/ck-os/issues/320)) ([589d2c3](https://github.com/contest-keeper/ck-os/commit/589d2c3f923fa2b336e84067ffe0138927d60635))
+* clear stale staging files and archive under the queue lock ([#319](https://github.com/contest-keeper/ck-os/issues/319)) ([a77b874](https://github.com/contest-keeper/ck-os/commit/a77b874f732b761dca35da2fd7ca28299c132ff2))
+* confirm a fallback outage when the judge probe times out ([#291](https://github.com/contest-keeper/ck-os/issues/291)) ([40d3e6f](https://github.com/contest-keeper/ck-os/commit/40d3e6f9e8bd78f86a21fcdbf2dcaa509bee19f3))
+* copy the root into memory when the initramfs has no basename ([#269](https://github.com/contest-keeper/ck-os/issues/269)) ([7403fbd](https://github.com/contest-keeper/ck-os/commit/7403fbdf55a601d735ddef1dd983ceb8772704a8))
+* correct the countdown notices and clock handling ([#289](https://github.com/contest-keeper/ck-os/issues/289)) ([0c4fcd7](https://github.com/contest-keeper/ck-os/commit/0c4fcd7cedc0e5a2c7259c00db88b9cee097747b))
+* cut encrypted recording segments to 60 s so a kill loses less ([#322](https://github.com/contest-keeper/ck-os/issues/322)) ([4472de8](https://github.com/contest-keeper/ck-os/commit/4472de887f4c1302a4e60f05d67b4c62c60c5df3))
+* keep recordings the hub has not confirmed ([#275](https://github.com/contest-keeper/ck-os/issues/275)) ([c8d1992](https://github.com/contest-keeper/ck-os/commit/c8d199292aecd0e02769fb0366f8f879a7d61e85))
+* keep squid logs in RAM on the stick ([#309](https://github.com/contest-keeper/ck-os/issues/309)) ([5882769](https://github.com/contest-keeper/ck-os/commit/58827696bdf0e09d2ac20683a3c062974a0ff39f))
+* keep the built-in privacy notice when the organiser adds one ([#288](https://github.com/contest-keeper/ck-os/issues/288)) ([7e3ae80](https://github.com/contest-keeper/ck-os/commit/7e3ae80a95112b69cf9f7647596c6f8e1db528f8))
+* keep the self-test out of the contest window ([#286](https://github.com/contest-keeper/ck-os/issues/286)) ([c90ed7b](https://github.com/contest-keeper/ck-os/commit/c90ed7b89bee21c76f4de789609f35f390d137f8))
+* key the device serial and MAC hashes with a per-stick secret ([#318](https://github.com/contest-keeper/ck-os/issues/318)) ([9876119](https://github.com/contest-keeper/ck-os/commit/9876119683b3d2fd9404fa93ffc668b02ae9b306))
+* let a cabled venue open the fallback with Wi-Fi off ([#287](https://github.com/contest-keeper/ck-os/issues/287)) ([346b188](https://github.com/contest-keeper/ck-os/commit/346b188c443ae49080996e0e8bbbf17525153f3e))
+* make set_identity_required writable and harden reset, screenshots, and icewm ([#258](https://github.com/contest-keeper/ck-os/issues/258)) ([32b9194](https://github.com/contest-keeper/ck-os/commit/32b91949586a2ecfe0ab87aa70d53dce5868636d))
+* make the Chromium checks of the smoke suite run on the debian image ([#327](https://github.com/contest-keeper/ck-os/issues/327)) ([3242d62](https://github.com/contest-keeper/ck-os/commit/3242d62175bf969064ef66d216f99f24946d4c0f))
+* move the fallback close off the main loop and stop reset blocking config ([#317](https://github.com/contest-keeper/ck-os/issues/317)) ([a7707ea](https://github.com/contest-keeper/ck-os/commit/a7707ea8fdcde2c7d118105246e89b40bd8da677))
+* pin the proxy log to no headers or query strings and cap the journal ([#306](https://github.com/contest-keeper/ck-os/issues/306)) ([310b39d](https://github.com/contest-keeper/ck-os/commit/310b39d7e8ee961d1d15676b51076d1f7eff37d2))
+* probe old boots without holding the queue lock ([#315](https://github.com/contest-keeper/ck-os/issues/315)) ([c488100](https://github.com/contest-keeper/ck-os/commit/c4881001e19609dbfee20d4b559f39e54564c080))
+* publish the boot-key certificate of a signed image ([#278](https://github.com/contest-keeper/ck-os/issues/278)) ([2a1a773](https://github.com/contest-keeper/ck-os/commit/2a1a773e03274aa74f259fff3a51a45c67af1ccd))
+* refuse to record or send pictures in the clear when no data recipient is set ([#321](https://github.com/contest-keeper/ck-os/issues/321)) ([bcf535d](https://github.com/contest-keeper/ck-os/commit/bcf535d2c50a77feb081f1634d9c1ae8d5d018ec))
+* report a switched-off radio as not blocked when no block is configured ([#305](https://github.com/contest-keeper/ck-os/issues/305)) ([0cc1556](https://github.com/contest-keeper/ck-os/commit/0cc155631d2194efc4dc6ef40f447225fc380d0c))
+* restrict wifi polkit rule to own connections and block usb network tethering ([#260](https://github.com/contest-keeper/ck-os/issues/260)) ([22f9864](https://github.com/contest-keeper/ck-os/commit/22f9864c39439342f5feb21cc61086c50e55f715))
+* select the CKCONFIG layout from a tested constant ([#316](https://github.com/contest-keeper/ck-os/issues/316)) ([e3e7bba](https://github.com/contest-keeper/ck-os/commit/e3e7bba57996892ec192bdd671616021462a0dce))
+* team reset wipes recordings, events and proxy logs ([#307](https://github.com/contest-keeper/ck-os/issues/307)) ([f67dcaf](https://github.com/contest-keeper/ck-os/commit/f67dcafee71c1869049006c9115dfab687e5f2f6))
+* use delivered events, both clocks and parallel probes in the fallback ([#292](https://github.com/contest-keeper/ck-os/issues/292)) ([cd39a1b](https://github.com/contest-keeper/ck-os/commit/cd39a1b0ca981e9c1b2c284ee86e955e217218d2))
+
 ## [0.3.1](https://github.com/contest-keeper/ck-os/compare/v0.3.0...v0.3.1) (2026-12-06)
 
 
