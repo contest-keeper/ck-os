@@ -219,7 +219,7 @@ run_checks() {
   local -a cmds=(
     'S=xfce4-session'
     'echo CK1_$(systemctl is-active ck-netlock squid ck-capture ck-squid-ca | tr -s "\n" "_")'
-    'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_table'
+    'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_$((1+1))'
     'findmnt -nr -M /ck-config -o FSTYPE,VFS-OPTIONS | grep -qE "^vfat (.*,)?ro(,|$)" && echo CK39_ckconfig_$((2+3))'
     'test "$(stat -c %u:%g:%a /ck-config)" = 0:0:700 && ! runuser -u contestant -- ls /ck-config >/dev/null 2>&1 && echo CK40_ckconfig_$((1+1))'
     # systemctl on Noble quotes unit names containing backslashes and doubles the backslashes.
@@ -257,9 +257,9 @@ run_checks() {
 " "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service ck-capture.service | grep -c failed)'
     'echo CK54_mounts_$(findmnt -no OPTIONS /tmp | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /home | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /tmp | grep -c noexec)_$(findmnt -no OPTIONS /var/tmp | grep nosuid | grep -c nodev)'
     'echo "ACTION==\"add\", SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_interface\", ATTR{bInterfaceClass}==\"06|08\", ATTR{authorized}=\"0\"" >/etc/udev/rules.d/60-ck-smoke-usb.rules; udevadm control --reload; udevadm trigger --subsystem-match=usb --action=add; udevadm settle; n=0; a=; for i in /sys/bus/usb/devices/*:*; do [ "$(cat $i/bInterfaceClass 2>/dev/null)" = 08 ] && n=$((n+1)) && a="$a$(cat $i/authorized)"; done; rm -f /etc/udev/rules.d/60-ck-smoke-usb.rules; echo CK59_usbstorage_${n}_${a}'
-    'test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -q systray /etc/xdg/xfce4/panel/default.xml && echo CK10_network_menu_ok'
+    'test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -q systray /etc/xdg/xfce4/panel/default.xml && echo CK10_network_menu_$((1+1))'
     'id -nG contestant | tr " " "
-" | grep -xqE "sudo|adm|admin|lpadmin|root" && echo CK11_bad_groups || echo CK11_groups_ok'
+" | grep -xqE "sudo|adm|admin|lpadmin|root" && echo CK11_bad_groups || echo CK11_groups_$((1+1))'
     'su -s /bin/sh contestant -c "sudo -n true" >/dev/null 2>&1; echo CK12_sudo_$?'
     'echo CK91_nopassword_$(id -nG contestant | grep -cw nopasswdlogin)'
     'runuser -u contestant -- dbus-send --system --print-reply --dest=org.freedesktop.DisplayManager /org/freedesktop/DisplayManager/Seat0 org.freedesktop.DisplayManager.Seat.SwitchToUser string:admin string: 2>&1 | grep -c AccessDenied | sed s/^/CK92_switchtouser_/'
@@ -272,7 +272,7 @@ run_checks() {
     'if command -v chromium >/dev/null; then sed -e "s#, *\"chrome://\*\"##" -e "s#\"RemoteDebuggingAllowed\": false#\"RemoteDebuggingAllowed\": true#" -e "s#\"DeveloperToolsAvailability\": 2#\"DeveloperToolsAvailability\": 1#" /etc/chromium/policies/managed/10-ck-keeper.json >/etc/chromium/policies/managed/99-ck-smoke.json; fi'
     'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --screenshot=/tmp/ck-browser.png about:blank" >/dev/null 2>&1; else timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; fi; echo CK13_browser_$?'
     'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --dump-dom https://example.com/" 2>/dev/null | grep -q "Example Domain"; echo CK14_ca_$((1-$?))_in_browser; else echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_browser; fi'
-    'if command -v chromium >/dev/null; then dpkg -s chromium >/dev/null && ! command -v firefox >/dev/null && ! command -v snap >/dev/null && echo CK15_browser_chromium_deb_no_snap; else dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_browser_mozilla_deb_no_snap; fi'
+    'if command -v chromium >/dev/null; then dpkg -s chromium >/dev/null && ! command -v firefox >/dev/null && ! command -v snap >/dev/null && echo CK15_browser_chromium_$((1+1))_deb_no_snap; else dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_browser_mozilla_$((1+1))_deb_no_snap; fi'
     # Chromium only: files outside the documentation (and a ../ walk out of it) are refused by policy, a file under the documentation folder opens. A tmpfs stands in for the read-only docs mount when none is mounted.
     'if command -v chromium >/dev/null; then ok=0; for u in file:///etc/hostname file:///opt/ck-docs/../../etc/hostname; do blocked=$(timeout 60 su - contestant -c "chromium --headless --dump-dom $u" 2>/dev/null); [ $? -ne 124 ] || ok=1; ! echo "$blocked" | grep -q "$(cat /etc/hostname)" || ok=1; done; echo CK102_file_blocked_$ok; mkdir -p /opt/ck-docs; mountpoint -q /opt/ck-docs || { mount -t tmpfs -o mode=755 none /opt/ck-docs; own=1; }; echo "<title>ck-docs-probe</title>" >/opt/ck-docs/ck-smoke.html; chmod 644 /opt/ck-docs/ck-smoke.html; timeout 60 su - contestant -c "chromium --headless --dump-dom file:///opt/ck-docs/ck-smoke.html" 2>/dev/null | grep -q ck-docs-probe; echo CK103_docs_allowed_$?; rm -f /opt/ck-docs/ck-smoke.html /etc/chromium/policies/managed/99-ck-smoke.json; [ -z "$own" ] || umount /opt/ck-docs; else echo CK102_file_blocked_$((0)); echo CK103_docs_allowed_$((0)); fi'
     'su - contestant -c "ck-toolchains --run"; echo CK16_exit_$?'
@@ -324,13 +324,18 @@ run_checks() {
   }
   local failed=0
   expect() { # expect MARKER DESCRIPTION
+    # A marker that is also in a command text is satisfied by the serial echo of that command, so it proves nothing.
+    local c
+    for c in "${cmds[@]}"; do
+      [[ $c != *"$1"* ]] || { echo "FAIL $2 (marker $1 is part of a command sent, its echo would satisfy it)" >&2; failed=1; return; }
+    done
     if grep -q "$1" "$log"; then echo "ok   $2"; else
       echo "FAIL $2 (wanted $1)" >&2
       failed=1
     fi
   }
   expect 'CK1_active_active_active_active_' 'ck-netlock, squid, ck-capture and ck-squid-ca are active'
-  expect 'CK2_netlock_table' 'the network lock table is loaded'
+  expect 'CK2_netlock_2' 'the network lock table is loaded'
   expect 'CK39_ckconfig_5' 'CKCONFIG is mounted read-only at /ck-config'
   expect 'CK40_ckconfig_2' 'only root can read the CKCONFIG partition'
   expect 'CK41_ckconfig_7' 'ck-config is ordered after the CKCONFIG mount'
@@ -367,18 +372,18 @@ run_checks() {
   expect 'CK53_hardened_3_3_3_3_failed_0' 'ck-uplink, ck-config, ck-recording-upload and ck-capture run with the native-only syscall architecture, no personality changes and no namespaces, and none has failed'
   expect 'CK54_mounts_1_1_0_1' '/tmp, /home and /var/tmp are mounted nosuid and nodev, and /tmp is not noexec'
   expect 'CK59_usbstorage_1_0' 'a USB mass-storage interface is switched off by the rule the agent writes for block_usb_storage'
-  expect 'CK10_network_menu_ok' 'the network menu is installed, starts with the desktop and the panel has a notification area'
-  expect 'CK11_groups_ok' 'the contestant is in none of sudo, adm, admin, lpadmin, root'
+  expect 'CK10_network_menu_2' 'the network menu is installed, starts with the desktop and the panel has a notification area'
+  expect 'CK11_groups_2' 'the contestant is in none of sudo, adm, admin, lpadmin, root'
   expect 'CK91_nopassword_1' 'the contestant can sign in again at the login screen without a password'
   expect 'CK92_switchtouser_1' 'the contestant cannot ask LightDM for another account'"'"'s open session'
   expect 'CK13_browser_0' 'the browser starts as the contestant (headless)'
   expect 'CK14_ca_1_in_browser' 'the browser trusts this stick'"'"'s own Squid CA (an allowed HTTPS page loads through the proxy)'
   if grep -q 'CKBROWSER_chromium_ok' "$log"; then
-    expect 'CK15_browser_chromium_deb_no_snap' 'Chromium is the Debian package, Firefox is gone and there is no snap'
+    expect 'CK15_browser_chromium_2_deb_no_snap' 'Chromium is the Debian package, Firefox is gone and there is no snap'
     expect 'CK102_file_blocked_0' 'Chromium refuses file:///etc/hostname by policy'
     expect 'CK103_docs_allowed_0' 'Chromium opens a file under /opt/ck-docs'
   else
-    expect 'CK15_browser_mozilla_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+    expect 'CK15_browser_mozilla_2_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
   fi
   expect 'CK16_exit_0' 'every contest language compiles and runs a program as the contestant'
   local language
@@ -519,6 +524,11 @@ run_layout() {
   }
   local failed=0
   expect() { # expect MARKER DESCRIPTION
+    # A marker that is also in a command text is satisfied by the serial echo of that command, so it proves nothing.
+    local c
+    for c in "${cmds[@]}"; do
+      [[ $c != *"$1"* ]] || { echo "FAIL $2 (marker $1 is part of a command sent, its echo would satisfy it)" >&2; failed=1; return; }
+    done
     if grep -q "$1" "$log"; then echo "ok   $2"; else
       echo "FAIL $2 (wanted $1)" >&2
       failed=1
