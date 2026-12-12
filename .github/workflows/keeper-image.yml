@@ -191,6 +191,12 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.sha }}
           persist-credentials: false
+      # The Ubuntu and Mint images run out of the runner's ~14 GB free disk (dpkg: No space left on device);
+      # these preinstalled toolchains are never used here and free about 20 GB.
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Set the image version
         run: |
           version=$(cat version.txt)
