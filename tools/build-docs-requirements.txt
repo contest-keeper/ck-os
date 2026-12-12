@@ -1,0 +1,6 @@
+# Python packages of tools/build-docs, installed with pip --require-hashes --only-binary=:all: on the
+# ubuntu-24.04 runner (CPython 3.12, x86_64): any other file, such as the source archive, is refused.
+# To bump: take the sha256 of the cp312 manylinux x86_64 wheels from https://pypi.org/pypi/lxml/<version>/json.
+lxml==6.2.1 \
+    --hash=sha256:dbddc40890ba9aa021709f81f74ece3af741cdcc49c2e385822c455695ad37d8 \
+    --hash=sha256:0871dd64bfd2e230a8ed6d05edcd94add024f8449f973a19dfec53708917ffc8

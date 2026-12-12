@@ -44,3 +44,7 @@ iscsid.socket
 # keeps the login closed even if the lock ever fails.
 ssh.service
 ssh.socket
+
+# A second firewall service. Its stock /etc/nftables.conf starts with "flush ruleset", which would delete the network lock
+# (ck_netlock) whenever the service starts or is reloaded.
+nftables.service

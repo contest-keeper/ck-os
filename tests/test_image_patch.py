@@ -216,13 +216,31 @@ class ImagePatchTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
 
-    def run_patch(self, agent=None, **environment):
+    def run_patch(self, agent=None, keys=None, **environment):
         before = self.image.read_bytes()
+        extra = ["--config-public-keys", str(keys)] if keys else []
         result = subprocess.run(["bash", str(self.patch / "apply-to-image.sh"), "--in-place", str(self.image),
-                                 "--agent", str(agent or self.agent)],
+                                 "--agent", str(agent or self.agent), *extra],
                                 env=dict(self.environment, **environment), capture_output=True, text=True)
         self.assertEqual(self.image.read_bytes(), before, "Test attempted to modify an image")
         return result
+
+    def test_config_public_keys_are_installed_only_when_given_and_not_empty(self):
+        keys = self.directory / "keys"
+        keys.write_text("fixture-public-key" + chr(10))
+        self.assertEqual(self.run_patch(keys=keys).returncode, 0)
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(state["files"]["/etc/ck/config-public-keys"], "fixture-public-key" + chr(10))
+        self.assertEqual(state["modes"]["/etc/ck/config-public-keys"], "0100644")
+        for bad in (keys, self.directory / "missing"):
+            keys.write_text("")
+            self.calls_file.write_text("")
+            result = self.run_patch(keys=bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("no public keys", result.stderr)
+            # The check runs before any write to the image.
+            calls = [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+            self.assertFalse(any(call[0] == "debugfs" and "-w" in call for call in calls))
 
     def test_installs_files_with_expected_permissions_and_normalizes_text(self):
         result = self.run_patch()
@@ -242,6 +260,13 @@ class ImagePatchTests(unittest.TestCase):
         commands = self.commands_file.read_text()
         self.assertIn("symlink /etc/systemd/system/old.service /dev/null\n", commands)
         self.assertIn("rm /old-file\n", commands)
+
+    def test_grub_files_are_root_only_on_the_ordinary_boot_path_too(self):
+        self.write_payload("boot/grub/custom.cfg", b"fixture lock\n")
+        result = self.run_patch()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(state["modes"]["/boot/grub/custom.cfg"], "0100600")
 
     def test_cloud_boot_patches_the_effective_filesystem(self):
         self.write_payload("boot/grub/custom.cfg", b"fixture lock\n")
@@ -294,7 +319,9 @@ class ImagePatchTests(unittest.TestCase):
                                 ("ck-netlock.service", "sysinit.target"),
                                 ("ck-selftest.service", "multi-user.target"),
                                 ("ck-uplink.service", "multi-user.target"),
-                                ("ck-capture.service", "multi-user.target")):
+                                ("ck-boot-marker.service", "multi-user.target"),
+                                ("ck-capture.service", "multi-user.target"),
+                                ("ck-bluetooth-record.service", "multi-user.target")):
             link = f"/etc/systemd/system/{target}.wants/{service}"
             with self.subTest(service=service):
                 self.assertIn(f"symlink {link} /etc/systemd/system/{service}\n", commands)
@@ -507,12 +534,28 @@ class ImagePatchTests(unittest.TestCase):
         self.assertNotIn("skuid", lock)
         self.assertTrue((unit_dir / "cknet.slice").is_file())
         for unit in ("ck-uplink.service", "ck-recording-upload.service", "NetworkManager.service.d/10-ck.conf", "systemd-networkd.service.d/10-ck.conf",
-                     "squid.service.d/20-cknet.conf", "systemd-timesyncd.service.d/20-cknet.conf"):
+                     "systemd-timesyncd.service.d/20-cknet.conf"):
             with self.subTest(unit=unit):
                 text = (unit_dir / unit).read_text()
                 self.assertIn("\nSlice=cknet.slice\n", text)
                 self.assertIn("\nRequires=cknet.slice\n", text)
+        self.assertIn("\nSlice=cknet.slice\n", (unit_dir / "ck-fallback.service").read_text())
+        squid = (unit_dir / "squid.service.d/20-cknet.conf").read_text()
+        self.assertIn("\nSlice=cknet-squid.slice\n", squid)
+        self.assertTrue((unit_dir / "cknet-squid.slice").is_file())
+        self.assertLess(lock.index("jump fallback_dns"), lock.index("ct state established"))
         self.assertIn("\nRequires=cknet.slice\n", (unit_dir / "ck-netlock.service").read_text())
+
+    def test_the_lock_lets_the_kernels_ipv6_neighbour_messages_out_and_nothing_can_flush_it(self):
+        lock = (PATCH / "rootfs" / "etc" / "ck" / "netlock.nft").read_text()
+        # The kernel sends these from a socket in no slice; without them IPv6 on Wi-Fi stops working.
+        self.assertIn("icmpv6 type { 133, 135, 136 } accept", lock.split("chain input")[0])
+        # The stock nftables service starts with "flush ruleset", which would delete the lock.
+        self.assertIn("nftables.service", (PATCH / "mask-units.txt").read_text().split())
+
+    def test_the_ubuntu_image_ships_wifi_firmware(self):
+        build = (PATCH.parents[1] / "tools" / "build-image").read_text()
+        self.assertRegex(build, r"(?m)^KERNEL_PACKAGES=linux-image-generic,linux-firmware$")
 
     def test_fails_when_filesystem_check_fails(self):
         result = self.run_patch(FAIL_FSCK="1")

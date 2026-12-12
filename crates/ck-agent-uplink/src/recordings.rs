@@ -1,17 +1,18 @@
 //! Uploads completed clips separately from heartbeats.
 
 use std::fs::{self, DirEntry, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{LocalDateTime, SIGNATURE_HEADER, STICK_HEADER, UploadMode, screenshot_file};
+use ck_protocol::{
+    LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode, screenshot_file,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use ureq::http::{Method, Request};
 
-use crate::{MAX_ANSWER_BYTES, Uplink};
+use crate::{BootSigner, MAX_ANSWER_BYTES, Uplink};
 
 const FOLDER: &str = "var/lib/ck/recordings";
 const READY: &str = "upload-ready";
@@ -44,8 +45,16 @@ pub enum RecordingError {
     Reply,
     #[error("The picture is too large to upload at once.")]
     TooLarge,
+    #[error("The settings name no recipient, so the picture is not sent in the clear.")]
+    NoRecipient,
+    #[error("The picture could not be encrypted: {0}")]
+    Encrypt(#[source] io::Error),
     #[error("The enrolment status of the stick could not be checked: {0}")]
     Enrolment(#[source] crate::Error),
+    #[error("The stick has not completed enrolment yet.")]
+    EnrolmentPending,
+    #[error("The uplink has not prepared this boot's signing key yet.")]
+    SessionPending,
 }
 
 #[derive(Serialize)]
@@ -76,40 +85,173 @@ struct Complete {
     complete: bool,
 }
 
+/// Streams a nonempty clip or picture to the recipient from the stick's settings.
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+pub fn encrypt_recording(
+    recipient: &str,
+    mut input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    let recipient = recipient
+        .parse::<age::x25519::Recipient>()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    // ffmpeg may fail before producing any footage. Do not publish an authenticated empty clip.
+    if input.fill_buf()?.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "no footage was captured",
+        ));
+    }
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+            .map_err(io::Error::other)?;
+    let mut output = encryptor.wrap_output(output)?;
+    io::copy(&mut input, &mut output)?;
+    output.finish()?.flush()
+}
+
 impl Uplink {
+    pub(crate) fn pending_recordings(&self) -> io::Result<usize> {
+        let folder = self
+            .root
+            .join(FOLDER)
+            .join(READY)
+            .join(self.config.stick_id.as_str());
+        closed_files(&folder).map(|files| files.len())
+    }
+
     /// Sends the picture of one screenshot command as a recording. The organizer asked for it now,
     /// so the recording upload setting does not apply.
-    pub(crate) fn upload_screenshot(
-        &self,
-        command_id: &str,
-        jpeg: &[u8],
-    ) -> Result<(), RecordingError> {
-        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
-        let sha256 = ck_crypto::sha256_hex(jpeg);
+    pub fn upload_screenshot(&self, command_id: &str, jpeg: &[u8]) -> Result<(), RecordingError> {
+        if self
+            .enrolment_pending()
+            .map_err(RecordingError::Enrolment)?
+        {
+            return Err(RecordingError::EnrolmentPending);
+        }
+        let mut ciphertext = Vec::new();
         let name = screenshot_file(command_id);
+        // Fail closed: a picture never leaves the stick unencrypted, whatever the settings lost.
+        let Some(recipient) = &self.config.settings.data_recipient else {
+            return Err(RecordingError::NoRecipient);
+        };
+        let bytes = {
+            encrypt_recording(recipient, jpeg, &mut ciphertext).map_err(RecordingError::Encrypt)?;
+            // Kept before the upload: a stick that never reaches the Hub still holds its pictures.
+            let at = ck_protocol::Timestamp::from(OffsetDateTime::now_utc());
+            match crate::evidence::keep_picture(
+                &self.root,
+                recipient,
+                &self.boot_id,
+                at,
+                &name,
+                std::mem::take(&mut ciphertext),
+            ) {
+                Ok(kept) => ciphertext = kept,
+                Err(error) => {
+                    tracing::warn!("the picture could not be kept as evidence: {error}");
+                    // The bytes were moved out: encrypt again for the upload.
+                    encrypt_recording(recipient, jpeg, &mut ciphertext)
+                        .map_err(RecordingError::Encrypt)?;
+                }
+            }
+            ciphertext.as_slice()
+        };
+        let url = self.address(PATH).ok_or(RecordingError::Connection)?;
+        let sha256 = ck_crypto::sha256_hex(bytes);
         let start = Start {
             file: &name,
             kind: "snapshot",
-            size: jpeg.len() as u64,
+            size: bytes.len() as u64,
             sha256: &sha256,
             duration_s: None,
         };
         let mut hub = RecordingHub::new(self, url);
         hub.chunk_timeout = SCREENSHOT_CHUNK_TIMEOUT;
         let mut chunks = SCREENSHOT_CHUNKS;
-        if hub.upload(&mut Cursor::new(jpeg), &start, &mut chunks)? {
+        if hub.upload(&mut Cursor::new(bytes), &start, &mut chunks)? {
             Ok(())
         } else {
             Err(RecordingError::TooLarge)
         }
     }
 
+    /// Uploads the evidence logs of earlier boots, each once (a `.sent` marker stays beside it; the log
+    /// itself stays on the stick). Not the open log of this boot.
+    // shortcut: the open log goes up at the next boot, not every 15 minutes; add a snapshot copy if that is too late.
+    pub fn upload_evidence(&self) -> Result<usize, RecordingError> {
+        let Some(url) = self.address(PATH) else {
+            return Ok(0);
+        };
+        if self
+            .enrolment_pending()
+            .map_err(RecordingError::Enrolment)?
+        {
+            return Ok(0);
+        }
+        let hub = RecordingHub::new(self, url);
+        let mut chunks = CHUNKS_PER_PASS;
+        let mut sent = 0;
+        for path in crate::evidence::logs(&self.root)? {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(RecordingError::Reply)?;
+            if name == format!("{}.log", self.boot_id) || path.with_extension("log.sent").exists() {
+                continue;
+            }
+            let mut file = File::open(&path)?;
+            let size = file.metadata()?.len();
+            if size == 0 || size > FILE_LIMIT {
+                tracing::warn!("the evidence log {name} cannot be uploaded: {size} bytes");
+                continue;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
+                continue;
+            }
+            let sha256 = file_hash(&mut file, size)?;
+            let start = Start {
+                file: name,
+                kind: "log",
+                size,
+                sha256: &sha256,
+                duration_s: None,
+            };
+            match hub.upload(&mut file, &start, &mut chunks) {
+                Ok(true) => {}
+                Ok(false) => break,
+                // About this log only: ask again after an hour, and go on with the next.
+                Err(RecordingError::Rejected(400 | 409)) => {
+                    tracing::warn!(
+                        "the Hub refuses the evidence log {name}, going on with the next"
+                    );
+                    File::create(&marker)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            let _ = fs::remove_file(&marker);
+            File::create(path.with_extension("log.sent"))?;
+            sent += 1;
+        }
+        Ok(sent)
+    }
+
     /// Uploads a bounded batch of closed clips. The caller can run another pass after a failure.
     pub fn upload_recordings(&self) -> Result<usize, RecordingError> {
         let settings = &self.config.settings;
         let folder = self.root.join(FOLDER);
-        if let Some(days) = settings.recording.retention_days {
+        if let Some(days) = settings
+            .retention_days
+            .map(u32::from)
+            .or(settings.recording.retention_days)
+        {
             prune_expired(&folder, days, SystemTime::now())?;
+        }
+        // Freeing space is best effort: a file that cannot be removed must not stop the uploads that free more.
+        if let Err(error) = make_room(&folder, || free_bytes(&folder)) {
+            tracing::warn!("old confirmed recordings could not be removed: {error}");
         }
         if self
             .enrolment_pending()
@@ -167,7 +309,7 @@ impl Uplink {
             };
             let duration_s = video_seconds(name, &file);
             let start = Start {
-                file: name,
+                file: upload_name(name),
                 kind,
                 size,
                 sha256: &sha256,
@@ -211,14 +353,11 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
     if !first.try_exists()? {
         return Ok(first);
     }
-    let path = Path::new(name);
+    let path = Path::new(upload_name(name));
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
+    let suffix = &name[stem.len()..];
     for number in 1_u32.. {
-        let candidate = folder.join(format!("{stem}-{number}.{extension}"));
+        let candidate = folder.join(format!("{stem}-{number}{suffix}"));
         if !candidate.try_exists()? {
             return Ok(candidate);
         }
@@ -280,11 +419,16 @@ fn recording_kind(path: &Path) -> Option<&'static str> {
     {
         return None;
     }
-    match path.extension()?.to_str()? {
+    match Path::new(upload_name(name)).extension()?.to_str()? {
         "mkv" => Some("video"),
         "jpg" => Some("snapshot"),
         _ => None,
     }
+}
+
+/// The Hub identifies a recording by its media extension and recognizes age by its header.
+fn upload_name(name: &str) -> &str {
+    name.strip_suffix(".age").unwrap_or(name)
 }
 
 /// How long a video is: from the local start time in its name (`screen-YYYYmmdd-HHMMSS-...`, set by
@@ -313,15 +457,57 @@ fn seconds_since_name(name: &str, end: OffsetDateTime) -> Option<u64> {
     u64::try_from(seconds).ok().filter(|s| *s <= 15 * 60)
 }
 
-fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
-    let mut directories = vec![folder.to_path_buf(), folder.join("snapshots")];
-    for queue in [READY, UPLOADED] {
-        for entry in entries(&folder.join(queue))? {
-            if entry.file_type()?.is_dir() {
-                directories.push(entry.path());
+/// The recorder stops below this much free space (`MIN_FREE_MB` in ck-recorder).
+const RECORDER_MIN_FREE: u64 = 1500 * 1024 * 1024;
+
+/// The per-stick folders of one queue (`upload-ready` or `uploaded`).
+fn stick_folders(folder: &Path, queue: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for entry in entries(&folder.join(queue))? {
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Free space as the recorder counts it: blocks reserved for root included.
+fn free_bytes(folder: &Path) -> io::Result<u64> {
+    let stat = rustix::fs::statvfs(folder)?;
+    Ok(stat.f_bfree.saturating_mul(stat.f_frsize))
+}
+
+/// Below the recorder's minimum, removes confirmed recordings, oldest first, until it is met. A recording
+/// the Hub has not confirmed is never removed, whatever the disk says.
+fn make_room(folder: &Path, mut free: impl FnMut() -> io::Result<u64>) -> io::Result<()> {
+    if free()? >= RECORDER_MIN_FREE {
+        return Ok(());
+    }
+    let mut confirmed = Vec::new();
+    for directory in stick_folders(folder, UPLOADED)? {
+        for path in closed_files(&directory)? {
+            if let Ok(modified) = fs::metadata(&path).and_then(|meta| meta.modified()) {
+                confirmed.push((modified, path));
             }
         }
     }
+    confirmed.sort();
+    for (_, path) in confirmed {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        if free()? >= RECORDER_MIN_FREE {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
+    // Files in `upload-ready` wait for the Hub: age alone never removes them.
+    let mut directories = vec![folder.to_path_buf(), folder.join("snapshots")];
+    directories.extend(stick_folders(folder, UPLOADED)?);
     let maximum_age = Duration::from_secs(u64::from(days) * 86_400);
     for directory in directories {
         for path in closed_files(&directory)? {
@@ -335,7 +521,10 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
                 let _ = fs::remove_file(refusal_marker(&path));
                 match fs::remove_file(&path) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                    _ => {}
+                    Ok(()) => {
+                        tracing::info!(file = ?path, days, "removed a recording past its retention");
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -344,22 +533,11 @@ fn prune_expired(folder: &Path, days: u32, now: SystemTime) -> io::Result<()> {
 }
 
 fn file_hash(file: &mut File, size: u64) -> io::Result<String> {
-    let mut hash = Sha256::new();
-    let mut bytes = file.take(size + 1);
-    let mut buffer = [0; 16 * 1024];
-    let mut read = 0;
-    loop {
-        let count = bytes.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-        read += count as u64;
-    }
+    let (digest, read) = ck_agent_config::sha256_hex_reader(&[], &mut file.take(size + 1))?;
     if read != size {
         return Err(io::Error::other("the closed recording changed size"));
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok(digest)
 }
 
 struct RecordingHub<'a> {
@@ -463,12 +641,29 @@ impl<'a> RecordingHub<'a> {
         signed: &[u8],
         chunk: Option<&str>,
     ) -> Result<T, RecordingError> {
-        let signature = ck_crypto::sign(&self.stick.config.token, signed);
-        let mut builder = Request::builder()
+        let _rotation = self
+            .stick
+            .lock_upload()
+            .map_err(|_| RecordingError::SessionPending)?;
+        let (stick, boot) = self.stick.identity();
+        let session = BootSigner::load(&self.stick.root, stick, boot)
+            .filter(|signer| signer.matches_config(&self.stick.settings_sha256));
+        // Only the start (no path suffix) has a tag; the Hub verifies status, chunk and complete untagged.
+        let domain: &[u8] = if suffix.is_empty() {
+            UPLOAD_START_SIGNATURE_DOMAIN
+        } else {
+            b""
+        };
+        let auth = session.as_ref().map(|session| session.sign(domain, signed));
+        // A rotating stick never uses its next credential as an upload key.
+        if self.stick.must_wait_for_session(auth.is_some()) {
+            return Err(RecordingError::SessionPending);
+        }
+        let builder = Request::builder()
             .method(method)
             .uri(format!("{}{suffix}", self.base))
-            .header(STICK_HEADER, self.stick.config.stick_id.as_str())
-            .header(SIGNATURE_HEADER, signature);
+            .header(STICK_HEADER, stick.as_str());
+        let mut builder = self.stick.report_headers(builder, signed, auth.as_ref());
         if let Some(chunk) = chunk {
             builder = builder
                 .header("x-ck-chunk-sha256", chunk)
@@ -525,6 +720,96 @@ fn validate(status: &Progress, size: u64) -> Result<u32, RecordingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn interrupted_recording_stream_has_no_plaintext_and_cannot_be_decrypted_as_complete() {
+        let identity = age::x25519::Identity::generate();
+        let recipient = identity.to_public().to_string();
+        let marker = b"generated footage";
+        let footage = marker.repeat(10_000);
+        let input = footage.as_slice().chain(BrokenPipe);
+        let mut ciphertext = Vec::new();
+        let error = encrypt_recording(&recipient, io::BufReader::new(input), &mut ciphertext)
+            .expect_err("the interruption propagates");
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(ciphertext.starts_with(b"age-encryption.org/v1\n"));
+        assert!(
+            !ciphertext
+                .windows(marker.len())
+                .any(|bytes| bytes == marker)
+        );
+        assert!(age::decrypt(&identity, &ciphertext).is_err());
+    }
+
+    struct BrokenPipe;
+
+    impl Read for BrokenPipe {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[test]
+    #[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+    fn empty_footage_and_invalid_recipients_leave_no_output() {
+        let mut output = Vec::new();
+        let recipient = age::x25519::Identity::generate().to_public().to_string();
+        let empty = encrypt_recording(&recipient, &[][..], &mut output).expect_err("empty footage");
+        assert_eq!(empty.kind(), io::ErrorKind::UnexpectedEof);
+        let invalid = encrypt_recording("age1broken", &b"plain footage"[..], &mut output)
+            .expect_err("invalid recipient");
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(output.as_slice(), b"");
+    }
+
+    fn old_file(path: &Path, age_days: u64) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("folder");
+        fs::write(path, b"x").expect("file");
+        let at = SystemTime::now() - Duration::from_secs(age_days * 86_400);
+        File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(at))
+            .expect("age");
+    }
+
+    #[test]
+    fn age_removes_a_confirmed_recording_but_never_one_the_hub_has_not_confirmed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let waiting = dir.path().join("upload-ready/s1/screen-1.mkv");
+        let done = dir.path().join("uploaded/s1/screen-0.mkv");
+        old_file(&waiting, 400);
+        old_file(&done, 400);
+        prune_expired(dir.path(), 30, SystemTime::now()).expect("prune");
+        assert!(waiting.exists());
+        assert!(!done.exists());
+    }
+
+    #[test]
+    fn a_full_disk_removes_the_oldest_confirmed_first_and_spares_the_unconfirmed() {
+        let dir = tempfile::tempdir().expect("dir");
+        let waiting = dir.path().join("upload-ready/s1/screen-1.mkv");
+        let oldest = dir.path().join("uploaded/s1/screen-a.mkv");
+        let newer = dir.path().join("uploaded/s1/screen-b.mkv");
+        old_file(&waiting, 900);
+        old_file(&oldest, 20);
+        old_file(&newer, 10);
+        // Enough space returns after the first removal.
+        let free = || {
+            let gone = !oldest.exists();
+            Ok(if gone { RECORDER_MIN_FREE } else { 0 })
+        };
+        make_room(dir.path(), free).expect("room");
+        assert!(!oldest.exists());
+        assert!(newer.exists());
+        assert!(waiting.exists());
+
+        // Nothing confirmed is left to remove: the waiting recording still stays.
+        fs::remove_file(&newer).expect("remove");
+        make_room(dir.path(), || Ok(0)).expect("room");
+        assert!(waiting.exists());
+    }
 
     #[test]
     fn a_videos_length_comes_from_its_name_and_a_clock_jump_gives_none() {

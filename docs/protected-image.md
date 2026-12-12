@@ -10,6 +10,7 @@ says what the build produces, how a laptop is prepared for it, and what was and 
 |---|---|
 | `--read-only-root` | A fixed 6 GiB `CKROOT` that is mounted read-only, a memory layer over it (so the programs that write to `/etc` and `/usr` keep working and a reboot gives back the image), and a last partition `CKSTATE` for `/var` and `/home` that grows to fill the stick. Logs stay in memory. |
 | `--verity` | `--read-only-root`, plus a 96 MiB `CKVERITY` partition with the dm-verity hash tree. The initramfs opens `CKROOT` with the root hash from the kernel command line; a changed block is refused. UEFI only: legacy BIOS machines use the normal image. |
+| `--toram` | `--verity`, plus `ck.toram=1` on the kernel command line: at boot the initramfs copies `CKROOT` and `CKVERITY` into two RAM disks and opens verity on the copies, so programs start without reading the stick. See [Root in memory](#root-in-memory). |
 | `--uki-key KEY --uki-cert CERT` | With `--verity`: kernel, initramfs and command line (with the root hash) in one image signed with this key, placed where shim looks for its second stage (`EFI/BOOT/grubx64.efi`), so GRUB is not used. |
 
 The signing key is read from the files named on the command line and is never copied into the image or the repository.
@@ -30,6 +31,19 @@ What is protected, and what is not:
   settings are checked by the agent (signed by the Hub).
 - Legacy BIOS boots have no signature checking at all.
 
+## Root in memory
+
+With `--toram` the boot is longer and everything after it is faster: no program reads the stick again. The copy is
+made by `scripts/local-top/ck-verity` before verity is opened, and verity is opened on the copies, so a changed block in
+memory is refused exactly as on the stick (`panic=0` halts the machine).
+
+- Memory: the copy is made only when `MemAvailable` covers both partitions (6 GiB root, 96 MiB hash tree) plus 3 GiB for
+  the running system. In practice that is a laptop with 12 GiB or more; with 8 GiB the stick boots as without the option.
+  The RAM disks only take memory for blocks that are not empty, and that memory is never given back while the system runs.
+- Time: the whole partition is read (about 70 s at 90 MB/s). A copy that takes more than 100 s (10 s for the hash tree),
+  or fails, is dropped and the stick boots as without the option.
+- The RAM disks are `/dev/ram0` (root) and `/dev/ram1` (hash tree); `veritysetup status ckroot` shows which devices are in use.
+
 ## The signing key
 
 The key is a CI secret the project owner adds; it is never in the repository.
@@ -39,7 +53,11 @@ The key is a CI secret the project owner adds; it is never in the repository.
 2. Put the key and certificate (PEM text) into two secrets of the release environment, for example `CK_UKI_SIGNING_KEY` and
    `CK_UKI_SIGNING_CERT`, and keep a copy of the key somewhere safe. Losing it means every laptop has to be enrolled again.
 3. The release workflow writes the secrets to temporary files and passes them as `--uki-key` and `--uki-cert`.
-   This is not wired into `keeper-image.yml` yet (it needs the owner's decision on which image becomes the protected one).
+   `keeper-image.yml` does this when both secrets exist (`--verity --uki-key --uki-cert`), then boots that exact image,
+   built without `--debug-login` or `--serial-console`, with `tools/qemu-smoke IMAGE report`: Secure Boot with the certificate
+   in the firmware's db and the OEM string `ck-selftest=1`, and the agent's self-test report on the serial port must parse.
+   Without the secrets the published image stays unprotected, and the `debian` job builds and boots a protected image with a
+   throw-away key (never published). The debug build used for shell checks is separate and never published.
 
 The profile boot test (`image-profiles.yml`) builds a protected image with a throw-away key made inside the job.
 
@@ -67,7 +85,10 @@ Boot off boots the stick but removes the protection.
   signed image, the kernel reports Secure Boot enabled.
 - `refused`: the same without the certificate; must not reach the login prompt.
 - `tamper`: a copy with the first block of the root overwritten; must not reach the login prompt and must show the failure.
+- `toram` and `tamper-toram` (`debian-toram`, 10 GiB guest): verity runs on `/dev/ram0` and `/dev/ram1`; a tampered root
+  copied into memory is refused. `verity` on the same image (3 GiB guest) boots from the stick.
+- `perf` on `debian-verity` and `debian-toram`, both with 10 GiB, to compare boot and program start times.
 
 Not tested here: shim with the MOK list (the test uses the firmware's db), a real laptop, a UEFI firmware that is not OVMF,
-the Microsoft-signed shim's behaviour on the 2011 and 2023 certificates, and the signing key held in a CI secret (the
-workflow wiring does not exist yet).
+the Microsoft-signed shim's behaviour on the 2011 and 2023 certificates, and the signing key held in a real CI secret (the
+workflow is wired, but only run with a throw-away key so far).

@@ -1,0 +1,15 @@
+[Unit]
+Description=Keeper OS: publish the verified offline documentation
+Requires=ck-config.service
+After=ck-config.service
+Before=display-manager.service
+ConditionPathExists=/run/ck/docs-ready
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mount -o bind,ro,nosuid,nodev,noexec /var/lib/ck/docs/current /opt/ck-docs
+ExecStop=/usr/bin/umount /opt/ck-docs
+
+[Install]
+WantedBy=multi-user.target

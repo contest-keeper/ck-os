@@ -4,36 +4,47 @@
 //! files, signed with the stick's secret and sent over a direct connection, never through the
 //! proxy settings of the contestant's session.
 
+mod boot;
 mod commands;
 mod enrolment;
+mod evidence;
 mod messages;
+mod pause;
 mod queue;
 mod recordings;
+mod session;
 
-pub use commands::Executor;
+pub use boot::report_boot;
+pub use commands::{AlertKind, Executor, alert_screenshot_id};
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
-pub use messages::{Answer, Desk, Entry, Sender, keep_message};
-pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, Queue};
-pub use recordings::RecordingError;
+pub use messages::{
+    Answer, Desk, Entry, Sender, identity_required, keep_identity_required, keep_message,
+};
+pub use queue::{MAX_PAYLOAD_BYTES, MAX_PENDING, QUEUE_FOLDER, Queue, write_atomically};
+pub use recordings::{RecordingError, encrypt_recording};
 
-use std::collections::hash_map::RandomState;
+use std::collections::{BTreeSet, hash_map::RandomState};
 use std::fs;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_agent_config::{
-    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, read_applied_config,
+    PendingEnrolment, Root, applied_sites_sha256, blocking_problems, boot_secret_path, firewall,
+    read_applied_config, read_boot_secret, read_trimmed,
 };
 use ck_protocol::{
-    ConfigTrust, HEARTBEAT_PATH, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
+    ConfigTrust, Contest, ENROL_SECRET_ID, EVENT_SIGNATURE_DOMAIN, HEARTBEAT_PATH,
+    HEARTBEAT_SIGNATURE_DOMAIN, Heartbeat, HeartbeatReply, RecorderState, RecorderStatus,
     RecordingMode, SIGNATURE_HEADER, STICK_HEADER, StickConfig, Timestamp,
 };
+use session::{BootSigner, ReportSignature};
+use ureq::http::{StatusCode, request::Builder};
 
 /// The root-only copy of the settings that `ck-agent apply-config` writes at boot.
 const CONFIG_COPY: &str = "etc/ck/config.json";
-/// Where events go. The Hub answers 409 for one it already has, which counts as sent.
+/// Where events go. A duplicate receipt for the sent sequence counts as delivery.
 pub const EVENTS_PATH: &str = "/api/v1/events";
 /// The status page of the proxy in front of the Hub, as data.
 const STATUS_PATH: &str = "/status.json";
@@ -70,6 +81,8 @@ pub enum Error {
     InsecureAddress,
     #[error("The Hub could not be reached: {0}")]
     Unreachable(String),
+    #[error("The Hub answered but its reply could not be read: {0}")]
+    IncompleteReply(String),
     #[error("The event queue reported a problem: {0}")]
     Queue(String),
     #[error("The Hub address must use HTTPS for enrolment.")]
@@ -84,6 +97,14 @@ pub enum Error {
     EnrolmentPending,
     #[error("The enrolment state could not be used: {0}")]
     EnrolmentState(#[source] ck_agent_config::Error),
+    #[error("The Hub did not return a valid stick session.")]
+    SessionReply,
+    #[error("The uplink has not prepared this boot's signing key yet.")]
+    SessionPending,
+    #[error("The stick session state could not be used: {0}")]
+    SessionState(#[source] std::io::Error),
+    #[error("The stick must deliver more offline boots before rotating its credential.")]
+    SessionBacklog,
 }
 
 /// Whether this image carries both the screen helper and the systemd service that runs it.
@@ -110,10 +131,20 @@ pub fn recording_control_supported(root: &Path) -> bool {
 pub struct Uplink {
     root: PathBuf,
     config: StickConfig,
+    settings_sha256: String,
     enrolment: Option<PendingEnrolment>,
     boot_id: String,
     seq: u64,
+    session: Option<BootSigner>,
+    session_secret_id: String,
+    session_retry: Option<Instant>,
+    bound_boots: BTreeSet<String>,
+    boot_probe_cursor: usize,
+    fallback_proxy: bool,
 }
+
+/// Squid's fallback-only CONNECT listener. The network lock admits only the trusted slice here.
+pub const FALLBACK_PROXY: &str = "http://127.0.0.1:313";
 
 impl Uplink {
     /// Reads the settings the agent applied. `root` is `/` on the stick, a folder in tests.
@@ -125,7 +156,8 @@ impl Uplink {
                 Error::Io(e)
             }
         })?;
-        let (config, enrolment) = read_applied_config(&Root::new(root), &bytes)
+        let root_path = Root::new(root);
+        let (mut config, enrolment) = read_applied_config(&root_path, &bytes)
             .map_err(|error| Error::BadSettings(error.to_string()))?;
         let problems = blocking_problems(&config);
         if !problems.is_empty() {
@@ -136,13 +168,52 @@ impl Uplink {
         // A restart of the service in the middle of a boot carries on the sequence. Starting again
         // at 1 would make the Hub refuse every heartbeat until it passed the old number.
         let seq = saved_sequence(root, &boot_id);
+        let settings_sha256 = ck_crypto::sha256_hex(&bytes);
+        let mut session_secret_id = ENROL_SECRET_ID.to_owned();
+        match read_boot_secret(&boot_secret_path(&root_path, &settings_sha256)) {
+            Ok((id, token)) => {
+                config.token = token;
+                session_secret_id = id;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Error::SessionState(error)),
+        }
+        session::clear_stale_staging(root, &config.stick_id, &settings_sha256);
+        let session = BootSigner::load(root, &config.stick_id, &boot_id)
+            .filter(|signer| signer.matches_config(&settings_sha256));
         Ok(Self {
             root: root.to_path_buf(),
             config,
+            settings_sha256,
             enrolment,
             boot_id,
             seq,
+            session,
+            session_secret_id,
+            session_retry: None,
+            bound_boots: BTreeSet::new(),
+            boot_probe_cursor: 0,
+            fallback_proxy: false,
         })
+    }
+
+    /// When DNS is pinned to Squid, tunnel trusted Hub requests through it with TLS still end-to-end.
+    pub fn set_fallback_proxy(&mut self, open: bool) {
+        self.fallback_proxy = open;
+    }
+
+    /// The signed HTTPS authority to admit on the protected fallback listener.
+    #[must_use]
+    pub fn fallback_hub(&self) -> Option<String> {
+        let url = self.url()?.parse::<ureq::http::Uri>().ok()?;
+        let authority = url.authority()?;
+        if url.scheme_str() != Some("https") || !enrolment::permits_secret(&url.to_string()) {
+            return None;
+        }
+        let host = authority.host();
+        host.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-:[]".contains(&byte))
+            .then(|| format!("{host}:{}", authority.port_u16().unwrap_or(443)))
     }
 
     /// The address heartbeats go to, or `None` when the admin set no server (no reporting).
@@ -168,6 +239,26 @@ impl Uplink {
     #[must_use]
     pub fn interval(&self) -> Duration {
         Duration::from_secs(self.config.settings.api.heartbeat_s.max(1))
+    }
+
+    /// The contest in the stick's settings.
+    #[must_use]
+    pub fn contest(&self) -> &Contest {
+        &self.config.settings.contest
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &ck_protocol::Settings {
+        &self.config.settings
+    }
+
+    #[must_use]
+    pub fn contest_window(&self) -> Option<ck_protocol::ContestWindow> {
+        ck_agent_config::effective_contest_window(
+            &Root::new(&self.root),
+            &self.settings_sha256,
+            self.config.settings.contest_window,
+        )
     }
 
     #[must_use]
@@ -202,8 +293,62 @@ impl Uplink {
                 state: recorder,
             },
             allowed_sites_sha256: Some(applied_sites_sha256(&Root::new(&self.root), settings)),
+            firewall: firewall(&Root::new(&self.root), settings),
+            identity_required: Some(identity_required(&self.root, settings)),
             config_trust: config_trust(&self.root),
+            // Reported once the queue can say where this boot's chain ends.
+            event_head: None,
+            // Filled in by the agent, which knows the network and Bluetooth tools.
+            connectivity: None,
+            capabilities: {
+                let mut capabilities = Vec::new();
+                if self.session.is_some() {
+                    capabilities.push(ck_protocol::capability::SESSION.to_owned());
+                }
+                // Without a recipient the stick keeps no evidence and cannot take a `Note`.
+                if settings.data_recipient.is_some() {
+                    capabilities.push(ck_protocol::capability::EVIDENCE.to_owned());
+                }
+                capabilities
+            },
+            contest_window_sha256: self.contest_window().map(|window| window.sha256()),
+            queue: None,
+            protection: Some(boot::protection(&self.root)),
+            clock_offset_ms: None,
+            // Filled in by the agent, which reads the devices.
+            devices_sha256: None,
         }
+    }
+
+    /// Adds the delivery state and capabilities available when the event queue is open.
+    pub fn heartbeat_with_queue(
+        &mut self,
+        now: Timestamp,
+        recorder: RecorderState,
+        queue: Option<&Queue>,
+    ) -> Heartbeat {
+        let mut heartbeat = self.next_heartbeat(now, recorder);
+        if let Some(queue) = queue
+            && let Err(error) = self.report_queue(queue, &mut heartbeat)
+        {
+            tracing::warn!("the queue could not be reported: {error}");
+        }
+        heartbeat
+    }
+
+    fn report_queue(&self, queue: &Queue, heartbeat: &mut Heartbeat) -> Result<(), Error> {
+        let (stick, boot) = self.identity();
+        let (head, mut state) = queue.report(stick, boot, heartbeat.sent_at)?;
+        match self.pending_recordings() {
+            Ok(count) => state.recordings_pending = u32::try_from(count).unwrap_or(u32::MAX),
+            Err(error) => tracing::warn!("recordings could not be counted: {error}"),
+        }
+        heartbeat.event_head = head;
+        heartbeat.queue = Some(state);
+        heartbeat
+            .capabilities
+            .push(ck_protocol::capability::RESEND.to_owned());
+        Ok(())
     }
 
     /// Signs `heartbeat` with the stick's secret and sends it: [`Error::Rejected`] when the Hub
@@ -220,7 +365,11 @@ impl Uplink {
         heartbeat: &Heartbeat,
     ) -> Result<HeartbeatReply, Error> {
         let body = serde_json::to_vec(heartbeat).expect("a heartbeat always serializes");
-        let answer = self.post(url, &body)?;
+        let auth = self
+            .session
+            .as_ref()
+            .map(|session| session.sign(HEARTBEAT_SIGNATURE_DOMAIN, &body));
+        let answer = accepted_body(self.post(url, &body, auth.as_ref())?)?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(HeartbeatReply::default());
         }
@@ -298,16 +447,16 @@ impl Uplink {
     /// stops at the first one that does not get through so the order is kept. Returns how many
     /// were sent.
     ///
-    /// A 409 means the Hub already has that event (its answer was lost earlier), so it counts as
-    /// sent. A 400, 413 or 422 means it never will: the event is set aside as `.refused`. An error is returned only when nothing was sent; events not sent stay in the queue.
+    /// A matching duplicate receipt counts as delivery. A 400, 413 or 422 sets an event aside.
+    /// An error is returned only when nothing was sent. Undelivered events stay in the queue.
     ///
     /// One call sends at most the interval's share of `EVENTS_PER_MINUTE`, and never more than `MAX_PER_FLUSH`, so a long backlog does not hold up the
     /// heartbeats and commands that share the loop; the next round sends the rest.
     pub fn flush(&self, queue: &Queue, url: &str) -> Result<usize, Error> {
         let mut sent = 0;
         let started = Instant::now();
-        for (attempts, (counter, event)) in queue
-            .pending()?
+        for (attempts, (counter, event, stored_signature)) in queue
+            .signed_pending()?
             .into_iter()
             .take(self.flush_limit())
             .enumerate()
@@ -317,8 +466,38 @@ impl Uplink {
             if attempts > 0 && started.elapsed() >= FLUSH_BUDGET {
                 break;
             }
-            match self.post(url, &event.canonical_bytes()) {
-                Ok(_) | Err(Error::Rejected(409)) => {
+            let body = event.canonical_bytes();
+            let newly_signed = stored_signature.is_none();
+            let auth = match (&self.session, stored_signature) {
+                (Some(_), Some(signature)) => Some(signature),
+                (Some(signer), None) if event.boot_id == self.boot_id => {
+                    Some(signer.sign(EVENT_SIGNATURE_DOMAIN, &body))
+                }
+                (Some(signer), None) if !signer.online() => Some(
+                    self.offline_signer(&event.boot_id)
+                        .sign(EVENT_SIGNATURE_DOMAIN, &body),
+                ),
+                // A pre-upgrade archived event can be requeued without its historical signature.
+                (Some(_), None) => {
+                    queue.set_aside(counter)?;
+                    continue;
+                }
+                (None, _) => None,
+            };
+            if newly_signed && let Some(signature) = &auth {
+                queue.keep_signature(counter, &event, signature)?;
+            }
+            let result = self
+                .post(url, &body, auth.as_ref())
+                .and_then(|(status, answer)| {
+                    if duplicate_event(status, &answer, event.seq) {
+                        Ok(())
+                    } else {
+                        accepted_body((status, answer)).map(drop)
+                    }
+                });
+            match result {
+                Ok(()) => {
                     queue.archive(counter)?;
                     sent += 1;
                 }
@@ -336,9 +515,46 @@ impl Uplink {
         Ok(sent)
     }
 
+    /// A stick that is rotating its credential has no key to sign a report or an upload with yet: it must wait.
+    pub(crate) fn must_wait_for_session(&self, signed: bool) -> bool {
+        !signed && self.session_secret_id != ENROL_SECRET_ID
+    }
+
     /// Posts `body` signed with the stick's secret and returns the answer's body, at most
     /// `MAX_ANSWER_BYTES` of it.
-    fn post(&self, url: &str, body: &[u8]) -> Result<Vec<u8>, Error> {
+    fn post(
+        &self,
+        url: &str,
+        body: &[u8],
+        auth: Option<&ReportSignature>,
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
+        // A stored next credential can only sign a session request, never a boot report.
+        if self.must_wait_for_session(auth.is_some()) {
+            return Err(Error::SessionPending);
+        }
+        let builder = self.report_headers(Builder::new(), body, auth);
+        self.post_response(url, body, builder)
+    }
+
+    fn report_headers(
+        &self,
+        builder: Builder,
+        body: &[u8],
+        auth: Option<&ReportSignature>,
+    ) -> Builder {
+        if let Some(auth) = auth {
+            auth.headers(builder)
+        } else {
+            builder.header(SIGNATURE_HEADER, ck_crypto::sign(&self.config.token, body))
+        }
+    }
+
+    fn post_response(
+        &self,
+        url: &str,
+        body: &[u8],
+        builder: Builder,
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
         // Every send passes here, so a caller that skipped `address` still cannot use plain http.
         if !enrolment::permits_secret(url) {
             return Err(Error::InsecureAddress);
@@ -346,34 +562,49 @@ impl Uplink {
         if self.enrolment_pending()? {
             return Err(Error::EnrolmentPending);
         }
-        let signature = ck_crypto::sign(&self.config.token, body);
-
-        // `proxy(None)`: the Hub is reached directly, whatever the session's proxy settings say.
+        // Ignore the session's proxy settings; only the root-only fallback listener is trusted.
+        let proxy = self
+            .fallback_proxy
+            .then(|| ureq::Proxy::new(FALLBACK_PROXY).expect("fixed proxy URL"));
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .proxy(None)
+            .proxy(proxy)
             // An answer from somewhere else (a venue's login page) is not the Hub's answer.
             .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_global(Some(SEND_TIMEOUT))
             .build()
             .into();
-        let result = agent
-            .post(url)
+        let request = builder
+            .method("POST")
+            .uri(url)
             .header(STICK_HEADER, self.config.stick_id.as_str())
-            .header(SIGNATURE_HEADER, &signature)
-            .content_type("application/json")
-            .send(body);
-        match result {
-            Ok(mut response) if response.status().is_success() => response
-                .body_mut()
-                .with_config()
-                .limit(MAX_ANSWER_BYTES)
-                .read_to_vec()
-                .map_err(|e| Error::Unreachable(e.to_string())),
-            Ok(response) => Err(Error::Rejected(response.status().as_u16())),
-            Err(ureq::Error::StatusCode(status)) => Err(Error::Rejected(status)),
-            Err(other) => Err(Error::Unreachable(other.to_string())),
-        }
+            .header("content-type", "application/json")
+            .body(body)
+            .map_err(|_| Error::InsecureAddress)?;
+        let mut response = agent
+            .run(request)
+            .map_err(|other| Error::Unreachable(other.to_string()))?;
+        let status = response.status();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER_BYTES)
+            .read_to_vec()
+            .map_err(|e| Error::IncompleteReply(e.to_string()))?;
+        Ok((status, body))
     }
+}
+
+fn accepted_body((status, body): (StatusCode, Vec<u8>)) -> Result<Vec<u8>, Error> {
+    if status.is_success() {
+        Ok(body)
+    } else {
+        Err(Error::Rejected(status.as_u16()))
+    }
+}
+
+fn duplicate_event(status: StatusCode, body: &[u8], seq: u64) -> bool {
+    status == StatusCode::CONFLICT && body == ck_protocol::duplicate_event_body(seq).as_bytes()
 }
 
 /// The commands of a heartbeat answer. A command this agent cannot read (an action it does not know,
@@ -384,6 +615,8 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
     struct Raw {
         #[serde(default)]
         commands: Vec<serde_json::Value>,
+        // Optional and unsigned: a malformed value is dropped, never the commands beside it.
+        hub_time: Option<serde_json::Value>,
     }
     let raw: Raw = match serde_json::from_slice(answer) {
         Ok(raw) => raw,
@@ -406,7 +639,12 @@ fn parse_reply(answer: &[u8]) -> HeartbeatReply {
                 .ok()
         })
         .collect();
-    HeartbeatReply { commands }
+    HeartbeatReply {
+        commands,
+        hub_time: raw
+            .hub_time
+            .and_then(|value| serde_json::from_value(value).ok()),
+    }
 }
 
 /// Whether this is the first time a skipped command is seen, so the Hub resending it at every
@@ -456,16 +694,16 @@ fn config_trust(root: &Path) -> Option<ConfigTrust> {
         "verified" => Some(ConfigTrust::Verified),
         "rejected" => Some(ConfigTrust::Rejected),
         "unchecked" => Some(ConfigTrust::Unchecked),
+        "missing" => Some(ConfigTrust::Missing),
+        // A word this agent does not know is left out, as before: only the protocol's own Unknown is for a Hub
+        // reading a newer stick.
         _ => None,
     }
 }
 
-fn read_trimmed(root: &Path, relative: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(relative)).ok()?;
-    Some(text.trim().to_owned())
-}
-
-fn uptime_seconds(root: &Path) -> u64 {
+/// Whole seconds elapsed since boot, parsed from `/proc/uptime` under `root`.
+#[must_use]
+pub fn uptime_seconds(root: &Path) -> u64 {
     read_trimmed(root, "proc/uptime")
         .and_then(|text| {
             text.split_whitespace()
@@ -502,7 +740,7 @@ fn save_sequence(root: &Path, boot_id: &str, seq: u64) -> Result<(), Error> {
         boot_id: boot_id.to_owned(),
         seq,
     };
-    queue::write_atomically(
+    write_atomically(
         &path,
         &serde_json::to_vec(&saved).expect("a sequence serializes"),
     )
@@ -510,7 +748,11 @@ fn save_sequence(root: &Path, boot_id: &str, seq: u64) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::first_skip;
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::{first_skip, uptime_seconds};
 
     #[test]
     fn a_skipped_command_is_reported_once_and_the_list_stays_small() {
@@ -522,5 +764,14 @@ mod tests {
         // The oldest id was forgotten, so it is reported again; the newest is still remembered.
         assert!(first_skip("skip-a"));
         assert!(!first_skip("flood-199"));
+    }
+
+    #[test]
+    fn uptime_seconds_parses_whole_seconds_and_defaults_to_zero() {
+        let dir = TempDir::new().expect("temp dir");
+        assert_eq!(uptime_seconds(dir.path()), 0);
+        fs::create_dir_all(dir.path().join("proc")).expect("proc");
+        fs::write(dir.path().join("proc/uptime"), "12345.67 54321.00\n").expect("uptime");
+        assert_eq!(uptime_seconds(dir.path()), 12345);
     }
 }

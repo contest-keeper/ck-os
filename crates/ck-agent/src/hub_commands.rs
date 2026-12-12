@@ -11,9 +11,12 @@ use ck_protocol::Action;
 /// Runs the commands with the system's own tools: `loginctl`, `systemctl` and `notify-send`. Every
 /// argument is passed as an argument, never through a shell, so the text of a message cannot run
 /// anything.
-pub struct SystemExecutor;
+#[derive(Default)]
+pub struct SystemExecutor<'a> {
+    pub self_tests: Option<&'a crate::self_test::Scheduler>,
+}
 
-impl Executor for SystemExecutor {
+impl Executor for SystemExecutor<'_> {
     fn run(&self, action: &Action) -> Result<(), String> {
         match action {
             Action::Message { text } => organiser_message(text),
@@ -32,6 +35,10 @@ impl Executor for SystemExecutor {
             Action::StartRecording => start_recording(Path::new("/")),
             // Until the next start or boot. The recording settings stay as they are.
             Action::StopRecording => run("systemctl", &["--no-ask-password", "stop", RECORDER]),
+            Action::SelfTest => self
+                .self_tests
+                .ok_or_else(|| "the self-test scheduler is unavailable".to_owned())?
+                .request(crate::now()),
             _ => Err("This agent does not recognise that command.".to_owned()),
         }
     }
@@ -130,7 +137,8 @@ fn screen_command(unlock: bool) -> Result<(), String> {
     run("loginctl", &["lock-sessions"])
 }
 
-fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
+/// Runs a program to its end; the error says which program and why it failed.
+pub(crate) fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     let status = Command::new(program)
         .args(arguments)
         .status()
@@ -140,6 +148,43 @@ fn run(program: &str, arguments: &[&str]) -> Result<(), String> {
     } else {
         Err(format!("The program {program} ended with {status}."))
     }
+}
+
+/// Runs a program for a few seconds at most and returns what it printed. The time limit means a hung
+/// program cannot stall the heartbeats. English output (`LC_ALL=C`), so the parsers see the same words everywhere.
+pub(crate) fn capture(program: &str, arguments: &[&str]) -> Result<String, String> {
+    capture_for(4, program, arguments)
+}
+
+/// [`capture`] with its own time limit in seconds (the self-test compiles programs).
+pub(crate) fn capture_for(
+    seconds: u64,
+    program: &str,
+    arguments: &[&str],
+) -> Result<String, String> {
+    let output = program_output(seconds, program, arguments)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "The program {program} ended with {}.",
+            output.status
+        ))
+    }
+}
+
+pub(crate) fn program_output(
+    seconds: u64,
+    program: &str,
+    arguments: &[&str],
+) -> Result<std::process::Output, String> {
+    Command::new("timeout")
+        .args(["-k", "1", &seconds.to_string(), program])
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("The program {program} could not be run: {e}"))
 }
 
 /// Shows a notice of the agent itself, not a message an organiser wrote.

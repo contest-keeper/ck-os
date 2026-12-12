@@ -15,8 +15,10 @@
       "Locked": false
     },
     "WebsiteFilter": {
-      "Block": ["file:///*", "view-source:*", "ftp://*"]
+      "Block": ["file:///*", "view-source:*", "ftp://*"],
+      "Exceptions": ["file:///opt/ck-docs/*"]
     },
+    "Bookmarks": [{ "Placement": "toolbar", "Title": "Documentation", "URL": "file:///opt/ck-docs/index.html" }],
     "ExtensionSettings": {
       "*": { "installation_mode": "blocked" }
     },
@@ -25,6 +27,9 @@
     "BlockAboutConfig": true,
     "BlockAboutProfiles": true,
     "BlockAboutSupport": true,
+    "BlockAboutAddons": true,
+    "DisableSafeMode": true,
+    "DNSOverHTTPS": { "Enabled": false, "Locked": true },
     "DisableDeveloperTools": true,
     "DisablePrivateBrowsing": true,
     "DisableAppUpdate": true,

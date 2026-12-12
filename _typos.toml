@@ -9,5 +9,6 @@ continuu = "continuu"
 permise = "permise"
 
 # release-please writes commit hashes into the changelog; typos reads parts of them ("2ba03c7") as words.
+# The canonical Creative Commons licence text is retained verbatim, including its original spelling.
 [files]
-extend-exclude = ["CHANGELOG.md"]
+extend-exclude = ["CHANGELOG.md", "tools/cppreference-licences/CC-BY-SA-3.0.txt"]

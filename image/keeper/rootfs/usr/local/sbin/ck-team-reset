@@ -34,7 +34,9 @@ fi
 # its own process, so it is stopped while the files go: a write between its read and the delete would bring the old
 # messages back. Checked before anything is changed. It is started again however the reset ends, and on success only
 # after useradd below: it reads the contestant group of its messages socket once, at start.
-trap 'systemctl start ck-uplink.service 2>/dev/null || true' EXIT
+# The recorder and the upload are stopped too, so no recording is written or uploaded while the old ones go.
+trap 'systemctl start ck-uplink.service ck-recorder.service ck-recording-upload.timer 2>/dev/null || true' EXIT
+systemctl stop ck-recorder.service ck-recording-upload.timer ck-recording-upload.service 2>/dev/null || true
 systemctl stop ck-uplink.service 2>/dev/null || true
 state=$(systemctl is-active ck-uplink.service 2>/dev/null || true)
 # Only a reported stopped state lets the reset go on: an error or an unknown state fails closed.
@@ -70,7 +72,9 @@ if pgrep -u "$user" >/dev/null; then
   exit 1
 fi
 
-userdel --remove "$user" 2>/dev/null || true
+# A failed userdel is not fatal (the files are removed below), but it is said: the journal shows why a reset left an
+# account behind.
+userdel --remove "$user" 2>/dev/null || echo "ck-team-reset: userdel $user ended with status $?" >&2
 rm -rf "$root/home/${user:?}"
 find "$root/tmp" "$root/var/tmp" -xdev -user "$uid" -delete 2>/dev/null || true
 # What userdel leaves behind for the next team to find (threat doc row 14: nothing persists): shared memory and
@@ -82,13 +86,37 @@ for kind in m s q; do
     while read -r id; do ipcrm "-$kind" "$id" 2>/dev/null || true; done
 done
 rm -f "$root/var/spool/cron/crontabs/$user" "$root/var/lib/systemd/linger/$user"
-rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/team" \
-  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/names.pending"
+rm -f "$root/var/lib/ck/messages/history.json" "$root/var/lib/ck/messages/identity" "$root/var/lib/ck/messages/team" \
+  "$root/var/lib/ck/messages/person" "$root/var/lib/ck/messages/identity.pending" "$root/var/lib/ck/messages/names.pending"
+# The VJudge runs this team submitted: for the next team they are somebody else's. ck-capture keeps running (the
+# allowed sites need it), so the file goes under its lock: a write under way would otherwise bring the runs back.
+runs=$root/var/lib/ck/netlog/vjudge-runs
+if [[ -d ${runs%/*} ]]; then
+  flock "$runs.lock" rm -f "$runs"
+fi
+
+# Nothing of this team stays on the stick: its recordings, its events (queued, sent, refused), and the proxy's log of
+# its browsing. state.json stays: it holds the event counter, and a counter back at 0 would be refused by the Hub.
+# ck-capture keeps adding events, so they go under the queue's own lock. The proxy log is emptied in place (Squid keeps
+# it open for appending; ck-capture notices the shrink) and its rotated copies are removed.
+# A file that cannot be deleted fails the reset (the next run starts again from the saved uid).
+[[ ! -d $root/var/lib/ck/recordings ]] || find "$root/var/lib/ck/recordings" -mindepth 1 -delete
+queue=$root/var/lib/ck/queue
+if [[ -d $queue ]]; then
+  flock "$queue/.lock" find "$queue" -maxdepth 1 -name 'event-*' -delete
+fi
+if [[ -d $root/var/log/squid ]]; then
+  find "$root/var/log/squid" -type f -name '*.log' -exec truncate -s 0 {} +
+  find "$root/var/log/squid" -type f \( -name '*.log.*' -o -name '*.log-*' \) -delete
+fi
 
 useradd --uid "$uid" --create-home --shell /bin/bash --groups nopasswdlogin "$user"
 chmod 0750 "$root/home/$user"
 passwd --lock "$user" >/dev/null
 chage --lastday "$(date -u +%F)" "$user"
+# The home is empty again, so the disk limit is worked out afresh. A failure is said and does not stop the reset: the
+# limit of the uid is still in place from the first boot.
+ck-quota || echo "ck-quota ended with status $?; the earlier limit stays" >&2
 
 # Autologin starts a fresh session for the new account.
 systemctl restart lightdm.service

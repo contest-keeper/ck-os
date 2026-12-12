@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=How to
+Name[ro]=Cum se folosește
+Exec=/usr/local/bin/ck-privacy --how-to
+Icon=help-browser
+Terminal=false

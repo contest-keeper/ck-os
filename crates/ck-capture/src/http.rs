@@ -56,6 +56,66 @@ impl Head {
     }
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes printable ASCII `%XX` escapes once; leaves control bytes, non-ASCII escapes, and
+/// incomplete escapes literal.
+fn decode_ascii_percent(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2]))
+        {
+            let byte = (hi << 4) | lo;
+            if byte.is_ascii() && !byte.is_ascii_control() {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).expect("only ASCII percent escapes were decoded")
+}
+
+/// Decodes ASCII `%XX` escapes and strips Tomcat `;...` matrix parameters per segment without
+/// collapsing `.` or `..` segments.
+pub(crate) fn path_segments_uncollapsed(path: &str) -> Vec<String> {
+    decode_ascii_percent(path)
+        .split('/')
+        .map(|segment| segment.split(';').next().unwrap_or(segment))
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Normalizes a request path into segments: decodes ASCII `%XX`, strips `;...` matrix parameters
+/// per segment, and collapses `.` and `..` segments.
+pub(crate) fn normalize_path_segments(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for segment in path_segments_uncollapsed(path) {
+        match segment.as_str() {
+            "." => {}
+            ".." => {
+                out.pop();
+            }
+            _ => out.push(segment),
+        }
+    }
+    out
+}
+
 fn parse_headers(lines: std::str::Lines<'_>) -> Vec<(String, String)> {
     let mut headers = Vec::new();
     for line in lines {
@@ -137,5 +197,46 @@ mod tests {
         assert_eq!(head.header("LOCATION"), Some("/"));
         assert!(parse_response_head(b"garbage").is_none());
         assert!(parse_request_head(b"").is_none());
+    }
+
+    #[test]
+    fn path_normalization_decodes_ascii_strips_matrix_and_collapses_dots() {
+        assert_eq!(
+            normalize_path_segments("/contest/%73ubmit/871412/C"),
+            ["contest", "submit", "871412", "C"]
+        );
+        assert_eq!(
+            normalize_path_segments("/%73olution/data/333"),
+            ["solution", "data", "333"]
+        );
+        assert_eq!(
+            normalize_path_segments("/solution;x=1/data;y=2/333"),
+            ["solution", "data", "333"]
+        );
+        assert_eq!(
+            normalize_path_segments("/solution%3Bx=1/data/333"),
+            ["solution", "data", "333"]
+        );
+        assert_eq!(
+            normalize_path_segments("/contest/872949/../871412"),
+            ["contest", "871412"]
+        );
+        assert_eq!(
+            normalize_path_segments("/a/./b/%2e%2e/c/%2e/d"),
+            ["a", "c", "d"]
+        );
+        assert_eq!(
+            normalize_path_segments("/../../solution/data/333"),
+            ["solution", "data", "333"]
+        );
+        assert_eq!(
+            path_segments_uncollapsed("/contest/872949/%2e%2e;x=1/871412"),
+            ["contest", "872949", "..", "871412"]
+        );
+        // Incomplete, non-ASCII, and control escapes stay literal.
+        assert_eq!(
+            normalize_path_segments("/a/%00/%ff/%2/%zz"),
+            ["a", "%00", "%ff", "%2", "%zz"]
+        );
     }
 }

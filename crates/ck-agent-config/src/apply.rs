@@ -3,16 +3,20 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use ck_protocol::{Settings, StickConfig, UploadMode, Wifi};
+use ck_protocol::{Settings, StickConfig, UploadMode, Wifi, WifiSecurity};
 
 use crate::error::Error;
 use crate::load::Loaded;
-use crate::root::Root;
+use crate::root::{Root, remove};
 use crate::sites::{apply_saved, merged};
+use crate::trust::{APPLIED_COPY, encode_applied_copy};
 use crate::usb_storage::{BLOCK_USB_STORAGE, RULES as USB_STORAGE_RULES, boot_usb_devices, rules};
 
 const CONFIG_COPY: &str = "/etc/ck/config.json";
 const CONFIG_HASH: &str = "/etc/ck/config.sha256";
+const PRIVACY_NOTICE: &str = "/etc/ck/privacy-notice.txt";
+/// The language `ck-privacy` shows first: one code and a newline. Absent means English.
+const NOTICE_LANGUAGE: &str = "/etc/ck/notice-language";
 const RECORDING_CONF: &str = "/etc/ck/recording.conf";
 const TEAM: &str = "/etc/ck/team";
 const SITE: &str = "/etc/ck/site";
@@ -23,6 +27,23 @@ pub const BLOCK_BLUETOOTH: &str = "/etc/ck/block-bluetooth";
 /// Exists from the boot that stops asking for Bluetooth to be blocked until `rfkill unblock` has worked, so a
 /// failed attempt is tried again at the next boot.
 const UNBLOCK_BLUETOOTH_PENDING: &str = "/etc/ck/unblock-bluetooth";
+
+/// The admin's own Bluetooth choice from the stick (ck-admin-settings-apply): `true` or `false`.
+const BLUETOOTH_OVERRIDE: &str = "/var/lib/ck/overrides/block_bluetooth";
+
+/// Whether Bluetooth is to be blocked at this boot. The admin's choice made on the stick beats the signed
+/// settings until the admin resets it; a missing or unreadable file means no choice was made.
+#[must_use]
+pub fn block_bluetooth_wanted(root: &Root, signed: bool) -> bool {
+    match fs::read_to_string(root.path(BLUETOOTH_OVERRIDE))
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("true") => true,
+        Ok("false") => false,
+        _ => signed,
+    }
+}
 
 /// Whether Bluetooth still has to be switched on again after an earlier boot blocked it.
 #[must_use]
@@ -44,12 +65,11 @@ pub fn finish_bluetooth_unblock(root: &Root) -> Result<(), Error> {
 /// Exists while the settings let the contestant add networks. polkit takes the first answer in file
 /// name order, so the `50-` name puts it ahead of the image's deny rule `54-ck-network.rules`.
 const ALLOW_WIFI_RULE: &str = "/etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
-/// Only adding and editing connections. Sharing a hotspot and changing DNS for all stay denied.
+/// Only adding and editing the contestant's own connections. Modifying system connections, sharing a hotspot, and changing global DNS stay denied.
 const ALLOW_WIFI: &str = r#"// Written at boot by ck-agent: the settings allow other Wi-Fi networks.
 polkit.addRule(function (action, subject) {
   if (subject.user === "contestant" &&
-      (action.id === "org.freedesktop.NetworkManager.settings.modify.own" ||
-       action.id === "org.freedesktop.NetworkManager.settings.modify.system")) {
+      action.id === "org.freedesktop.NetworkManager.settings.modify.own") {
     return polkit.Result.YES;
   }
 });
@@ -70,7 +90,7 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
 
     // First, so the radio's marker is kept even when a later file write fails: the agent blocks or unblocks
     // the radio at this boot whatever else went wrong, and the next boot has to know which.
-    if settings.block_bluetooth {
+    if block_bluetooth_wanted(root, settings.block_bluetooth) {
         write(
             root,
             BLOCK_BLUETOOTH,
@@ -100,6 +120,22 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         remove(root, ALLOW_WIFI_RULE)?;
     }
 
+    if let Some(notice) = settings
+        .privacy_notice
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    {
+        write(root, PRIVACY_NOTICE, notice.as_bytes(), 0o644)?;
+    } else {
+        remove(root, PRIVACY_NOTICE)?;
+    }
+    // The settings are validated on load, so the code is 2 or 3 lowercase ASCII letters here.
+    if let Some(code) = settings.notice_language.as_deref() {
+        write(root, NOTICE_LANGUAGE, format!("{code}\n").as_bytes(), 0o644)?;
+    } else {
+        remove(root, NOTICE_LANGUAGE)?;
+    }
+
     write(
         root,
         TEAM,
@@ -112,10 +148,12 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
         format!("{}\n", settings.site.trim()).as_bytes(),
         0o644,
     )?;
+    let window = crate::effective_contest_window(root, &loaded.sha256, settings.contest_window);
+    crate::publish_countdown(root, window, None)?;
     write(
         root,
         RECORDING_CONF,
-        recording_conf(&loaded.config).as_bytes(),
+        recording_conf(&loaded.config, window, time::OffsetDateTime::now_utc()).as_bytes(),
         0o644,
     )?;
 
@@ -141,6 +179,9 @@ pub fn apply_basics(root: &Root, loaded: &Loaded) -> Result<(), Error> {
 
     // Last: the copy and its hash say "these settings are applied" (the self-test compares the hash, and a
     // refused file falls back to the copy), so they must not move ahead of the files they describe.
+    // Persist settings and their Hub signature together in one atomic file replacement.
+    let persistent = encode_applied_copy(loaded)?;
+    write(root, APPLIED_COPY, &persistent, 0o600)?;
     write(root, CONFIG_COPY, &loaded.raw, 0o600)?;
     write(
         root,
@@ -164,11 +205,21 @@ fn wifi_connection(wifi: &Wifi) -> String {
         "[wifi]".to_owned(),
         "mode=infrastructure".to_owned(),
         format!("ssid={}", keyfile_value(&wifi.ssid)),
-        String::new(),
     ];
-    if let Some(password) = &wifi.password {
+    if wifi.hidden {
+        lines.push("hidden=true".to_owned());
+    }
+    lines.push(String::new());
+    // No `security` is an old file: WPA2 personal when there is a password, open when there is none.
+    let key_mgmt = match wifi.security {
+        Some(WifiSecurity::Open) => None,
+        Some(WifiSecurity::Wpa3Sae) => Some("sae"),
+        // Enterprise is refused by validation; it never reaches here with a usable profile.
+        Some(WifiSecurity::WpaPsk | WifiSecurity::WpaEnterprise) | None => Some("wpa-psk"),
+    };
+    if let (Some(key_mgmt), Some(password)) = (key_mgmt, &wifi.password) {
         lines.push("[wifi-security]".to_owned());
-        lines.push("key-mgmt=wpa-psk".to_owned());
+        lines.push(format!("key-mgmt={key_mgmt}"));
         lines.push(format!("psk={}", keyfile_value(password.expose())));
         lines.push(String::new());
     }
@@ -200,7 +251,7 @@ fn keyfile_value(value: &str) -> String {
 }
 
 /// Where the image's own version of a file the settings can change is kept, the first time it is changed.
-fn image_copy_path(absolute: &str) -> String {
+pub(crate) fn image_copy_path(absolute: &str) -> String {
     format!("{absolute}.ck-image")
 }
 
@@ -211,7 +262,7 @@ fn exists(root: &Root, absolute: &str) -> Result<bool, Error> {
         .map_err(|e| Error::io(format!("checking {absolute}"), e))
 }
 
-fn image_absent_path(absolute: &str) -> String {
+pub(crate) fn image_absent_path(absolute: &str) -> String {
     format!("{absolute}.ck-image-absent")
 }
 
@@ -270,32 +321,43 @@ pub(crate) fn image_list(root: &Root) -> Result<Option<String>, Error> {
     }
 }
 
-/// Removes a file written by an earlier boot. A file that is not there is fine.
-fn remove(root: &Root, absolute: &str) -> Result<(), Error> {
-    match fs::remove_file(root.path(absolute)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Error::io(format!("removing {absolute}"), e)),
-    }
-}
-
 /// The shortest wait after the desktop appears before the recorder starts.
 const MIN_START_DELAY_S: u64 = 30;
 
 /// Shell variables that `ck-recorder` reads with `.`.
-fn recording_conf(config: &StickConfig) -> String {
+fn recording_conf(
+    config: &StickConfig,
+    window: Option<ck_protocol::ContestWindow>,
+    now: time::OffsetDateTime,
+) -> String {
     let recording = &config.settings.recording;
-    let mut conf = format!(
-        "{GENERATED}MODE={}\nSTART_DELAY={}\n",
-        recording.mode.as_str(),
+    // A stick that reboots inside the contest window records at once: the notice was shown at the first boot (L11).
+    let in_window = window.is_some_and(|window| {
+        window.start.as_offset_date_time() <= now && now < window.end.as_offset_date_time()
+    });
+    let delay = if in_window {
+        0
+    } else {
         // The contestant must have the privacy notice on screen before anything is recorded.
         recording.start_delay_s.max(MIN_START_DELAY_S)
+    };
+    let mut conf = format!(
+        "{GENERATED}MODE={}\nSTART_DELAY={delay}\n",
+        recording.mode.as_str(),
     );
     if let Some(start_at) = recording.start_at {
         let _ = writeln!(conf, "START_AT=\"{start_at}\"");
     }
     if let Some(interval) = recording.snapshot_interval_s {
         let _ = writeln!(conf, "SNAPSHOT_INTERVAL={interval}");
+    }
+    if let Some(recipient) = &config.settings.data_recipient {
+        // Settings validation restricts the recipient to the age public key alphabet.
+        let _ = writeln!(conf, "DATA_RECIPIENT={recipient}");
+    } else if config.settings.api.url.is_empty() {
+        // Only a stick with no Hub has no organisation key to wait for. The recorder refuses plaintext
+        // without this line, so a lost or unreadable recipient never turns into clear recordings.
+        let _ = writeln!(conf, "ALLOW_PLAINTEXT=1");
     }
     if matches!(
         recording.upload,
@@ -328,7 +390,7 @@ pub(crate) fn allowlist(settings: &Settings) -> Option<String> {
 
 /// Replaces the file in one step, so a crash never leaves a half-written file: the content goes to
 /// a new file next to it, is flushed to disk, and is then renamed over the old one.
-pub(crate) fn write(root: &Root, absolute: &str, content: &[u8], mode: u32) -> Result<(), Error> {
+pub fn write(root: &Root, absolute: &str, content: &[u8], mode: u32) -> Result<(), Error> {
     let path = root.path(absolute);
     let folder = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(folder)
@@ -366,10 +428,6 @@ fn set_creation_mode(options: &mut OpenOptions, mode: u32) {
     options.mode(mode);
 }
 
-// Permissions only exist on the stick (Linux); this keeps the crate building on Windows.
-#[cfg(not(unix))]
-fn set_creation_mode(_options: &mut OpenOptions, _mode: u32) {}
-
 /// Makes the rename survive a power loss. Best effort: not every system can flush a folder.
 #[cfg(unix)]
 fn sync_folder(folder: &Path) {
@@ -378,5 +436,53 @@ fn sync_folder(folder: &Path) {
     }
 }
 
-#[cfg(not(unix))]
-fn sync_folder(_folder: &Path) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conf_at(now: &str) -> String {
+        let mut config: StickConfig = serde_json::from_str(
+            r#"{"schema":1,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"t","recording":{"mode":"low"}}"#,
+        )
+        .expect("config");
+        config.settings.contest_window = Some(ck_protocol::ContestWindow {
+            start: "2026-12-10T08:00:00Z".parse().expect("start"),
+            end: "2026-12-10T13:00:00Z".parse().expect("end"),
+        });
+        let now = time::OffsetDateTime::parse(now, &time::format_description::well_known::Rfc3339)
+            .expect("now");
+        recording_conf(&config, config.settings.contest_window, now)
+    }
+
+    #[test]
+    fn plaintext_is_allowed_only_for_a_stick_with_no_hub_and_no_recipient() {
+        let conf = |hub: &str, recipient: &str| {
+            let json = format!(
+                r#"{{"schema":1,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","token":"t","api":{{"url":"{hub}"}}{recipient}}}"#
+            );
+            let config: StickConfig = serde_json::from_str(&json).expect("config");
+            recording_conf(&config, None, time::OffsetDateTime::now_utc())
+        };
+        let key =
+            r#","data_recipient":"age15feryxhrdz9m6y09mr8wrerwzgj6f8ntxvhxyrdlm5aahn0t09nl4ujy86""#;
+        assert!(conf("", "").contains("ALLOW_PLAINTEXT=1"));
+        assert!(!conf("https://hub.example", "").contains("ALLOW_PLAINTEXT"));
+        let keyed = conf("", key);
+        assert!(keyed.contains("DATA_RECIPIENT=age1") && !keyed.contains("ALLOW_PLAINTEXT"));
+    }
+
+    #[test]
+    fn the_recorder_starts_at_once_only_while_the_contest_window_covers_now() {
+        assert!(
+            conf_at("2026-12-10T09:00:00Z")
+                .lines()
+                .any(|l| l == "START_DELAY=0")
+        );
+        for outside in ["2026-12-10T07:59:59Z", "2026-12-10T13:00:00Z"] {
+            assert!(
+                !conf_at(outside).lines().any(|l| l == "START_DELAY=0"),
+                "{outside}"
+            );
+        }
+    }
+}

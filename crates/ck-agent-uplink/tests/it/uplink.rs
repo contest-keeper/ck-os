@@ -140,6 +140,560 @@ fn time() -> Timestamp {
     "2026-11-12T10:00:00Z".parse().expect("time")
 }
 
+/// The request is version 2: the signature holds behind its own tag only, and not for a changed body.
+fn assert_tagged(request: &Captured, key: &[u8; 32]) {
+    use ck_protocol::{
+        EVENT_SIGNATURE_DOMAIN, HEARTBEAT_SIGNATURE_DOMAIN, SIGNATURE_VERSION_HEADER,
+        UPLOAD_START_SIGNATURE_DOMAIN,
+    };
+    let domain = match request.path.as_str() {
+        "/api/v1/heartbeat" => HEARTBEAT_SIGNATURE_DOMAIN,
+        "/api/v1/events" => EVENT_SIGNATURE_DOMAIN,
+        "/api/v1/recordings" => UPLOAD_START_SIGNATURE_DOMAIN,
+        other => panic!("no tag for {other}"),
+    };
+    assert_eq!(request.header(SIGNATURE_VERSION_HEADER), Some("2"));
+    let signature = request
+        .header(ck_protocol::SIGNATURE_HEADER)
+        .expect("signature");
+    assert!(ck_crypto::verify_tagged(
+        domain,
+        key,
+        &request.body,
+        signature
+    ));
+    for other in [
+        HEARTBEAT_SIGNATURE_DOMAIN,
+        EVENT_SIGNATURE_DOMAIN,
+        UPLOAD_START_SIGNATURE_DOMAIN,
+        b"",
+    ] {
+        assert_eq!(
+            ck_crypto::verify_tagged(other, key, &request.body, signature),
+            other == domain
+        );
+    }
+    let mut changed = request.body.clone();
+    changed[0] ^= 1;
+    assert!(!ck_crypto::verify_tagged(domain, key, &changed, signature));
+}
+
+#[test]
+fn session_switches_offline_traffic_to_the_starting_secrets_online_key() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SESSION_PATH,
+        SESSION_SIGNATURE_DOMAIN, SIGNATURE_HEADER, SessionReply, SessionRequest,
+    };
+
+    let next_secret = ck_crypto::generate_stick_token();
+    let nonce = ck_crypto::generate_boot_nonce();
+    let reply = SessionReply {
+        next_secret: next_secret.clone(),
+        next_secret_id: "next".to_owned(),
+        boot_nonce: nonce.clone(),
+        hub_time: time(),
+    };
+    let hub = fake_hub_replies(vec![
+        (429, Vec::new()),
+        (200, Vec::new()),
+        (200, serde_json::to_vec(&reply).expect("reply")),
+        (200, Vec::new()),
+        (200, Vec::new()),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let config_file = root.join("etc/ck/config.json");
+    let config = fs::read(&config_file).expect("settings");
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let attempt = std::time::Instant::now();
+    assert!(matches!(
+        uplink.maintain_session(Some(&queue), time(), attempt),
+        Err(Error::Rejected(429))
+    ));
+    let offline = uplink.next_heartbeat(time(), RecorderState::Off);
+    let url = uplink.url().expect("url");
+    uplink.send(&url, &offline).expect("offline report");
+    uplink
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(59))
+        .expect("wait for the retry");
+    uplink
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(60))
+        .expect("session");
+    let online = uplink.next_heartbeat(time(), RecorderState::Off);
+    uplink.send(&url, &online).expect("online report");
+
+    let mut restarted = Uplink::load(root).expect("same boot after process restart");
+    restarted
+        .maintain_session(Some(&queue), time(), attempt + Duration::from_secs(120))
+        .expect("has already rotated");
+    let resumed = restarted.next_heartbeat(time(), RecorderState::Off);
+    restarted
+        .send(&url, &resumed)
+        .expect("online after restart");
+    assert_eq!(fs::read(config_file).expect("settings"), config);
+
+    let requests = hub.requests.lock().expect("requests");
+    let (stick, boot) = uplink.identity();
+    let starting = Token::new(TOKEN);
+    let offline_key = ck_crypto::offline_boot_key(&starting, stick, boot);
+    let online_key = ck_crypto::boot_key(&starting, &nonce, stick, boot).expect("boot key");
+    for request in [&requests[0], &requests[2]] {
+        assert_eq!(request.path, SESSION_PATH);
+        let body: SessionRequest = serde_json::from_slice(&request.body).expect("session body");
+        assert_eq!(body.secret_id, ENROL_SECRET_ID);
+        assert!(ck_crypto::verify_tagged(
+            SESSION_SIGNATURE_DOMAIN,
+            starting.expose().as_bytes(),
+            &request.body,
+            request.header(SIGNATURE_HEADER).expect("session signature")
+        ));
+    }
+    for (index, mode, key) in [
+        (1, KEY_OFFLINE, &offline_key),
+        (3, KEY_ONLINE, &online_key),
+        (4, KEY_ONLINE, &online_key),
+    ] {
+        let request = &requests[index];
+        assert_eq!(request.header(KEY_HEADER), Some(mode));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        let heartbeat: Heartbeat = serde_json::from_slice(&request.body).expect("heartbeat");
+        assert!(
+            heartbeat
+                .capabilities
+                .iter()
+                .any(|name| name == ck_protocol::capability::SESSION)
+        );
+        assert_tagged(request, key.expose());
+    }
+}
+
+fn files_under(folder: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else if path.is_file() {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_stale_staging_file_is_removed_when_the_agent_starts() {
+    let hub = fake_hub(vec![]);
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &hub.base);
+    // After a reboot /run is empty, so nothing but CKSTATE holds the leftover.
+    let runtime = root.join("run/ck-session");
+    let uplink = Uplink::load(root).expect("uplink");
+    let (stick, _) = uplink.identity();
+    let secret = ck_agent_config::boot_secret_path(
+        &ck_agent_config::Root::new(root),
+        &ck_crypto::sha256_hex(&fs::read(root.join("etc/ck/config.json")).expect("settings")),
+    )
+    .with_extension("pending");
+    let older = secret.with_file_name("older.pending");
+    let signer = runtime.join(format!("{stick}-online.pending"));
+    for stale in [&secret, &older, &signer] {
+        fs::create_dir_all(stale.parent().expect("folder")).expect("folder");
+        fs::write(stale, b"next\nsecret").expect("stale file");
+    }
+    Uplink::load(root).expect("restart");
+    assert!(!secret.exists() && !older.exists() && !signer.exists());
+}
+
+#[test]
+fn the_queue_stays_open_to_producers_while_an_old_boot_is_probed() {
+    use ck_protocol::MAX_OFFLINE_BOOTS;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let (pushed, wait) = std::sync::mpsc::channel::<()>();
+    let hub = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("probe request");
+        let mut buffer = [0_u8; 8192];
+        let _ = stream.read(&mut buffer);
+        // The Hub answers only once a producer has added an event during the probe.
+        let produced = wait.recv_timeout(Duration::from_secs(3)).is_ok();
+        let body = br#"{"accepted":1}"#;
+        let head = format!(
+            "HTTP/1.1 200 X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(body);
+        produced
+    });
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &base);
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let (stick, boot) = {
+        let (stick, boot) = uplink.identity();
+        (stick.clone(), boot.to_owned())
+    };
+    for i in 0..=MAX_OFFLINE_BOOTS {
+        queue
+            .push(
+                &stick,
+                &format!("archived-{i:02}"),
+                EventKind::Login,
+                json!({"handle":"test"}),
+                time(),
+            )
+            .expect("old event");
+        queue.archive((i + 1) as u64).expect("ingress receipt");
+    }
+    let producer = Queue::open_system(root).expect("second handle");
+    let worker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        producer
+            .push(&stick, &boot, EventKind::Message, json!({}), time())
+            .expect("an event during the probe");
+        let _ = pushed.send(());
+    });
+    let _ = uplink.maintain_session(Some(&queue), time(), std::time::Instant::now());
+    worker.join().expect("producer");
+    assert!(hub.join().expect("hub"), "the probe held the queue lock");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Trace one credential across two boots and a separate uploader.
+fn rotates_enrolment_and_keeps_offline_event_and_upload_authentication() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, KEY_ONLINE, SECRET_ID_HEADER, SessionReply,
+        SessionRequest,
+    };
+
+    let next = ck_crypto::generate_stick_token();
+    let nonce = ck_crypto::generate_boot_nonce();
+    let hub = fake_hub_replies(vec![
+        recording_reply(200, &json!({"stick_id":"03c9f556"})),
+        (503, Vec::new()),
+        (
+            200,
+            serde_json::to_vec(&SessionReply {
+                next_secret: next.clone(),
+                next_secret_id: "second".to_owned(),
+                boot_nonce: nonce.clone(),
+                hub_time: time(),
+            })
+            .expect("session response"),
+        ),
+        (200, Vec::new()),
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 1024, "next_chunk": 1, "complete": true}),
+        ),
+    ]);
+    let dir = TempDir::new().expect("machine files");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    apply_enrolment(root);
+    let config_file = root.join("ck-config/config.json");
+    let config = fs::read(&config_file).expect("settings");
+    let hash = ck_crypto::sha256_hex(&config);
+    let secret_file = ck_agent_config::boot_secret_path(&ck_agent_config::Root::new(root), &hash);
+    let (_, starting) = ck_agent_config::read_boot_secret(&secret_file).expect("bootstrap token");
+
+    let attempt = std::time::Instant::now();
+    let queue = Queue::open_system(root).expect("queue");
+    let mut first = Uplink::load(root).expect("enrolment");
+    first.claim_enrolment().expect("claim");
+    assert!(matches!(
+        first.maintain_session(Some(&queue), time(), attempt),
+        Err(Error::Rejected(503))
+    ));
+    let (stick, first_boot) = first.identity();
+    let event = queue
+        .push(
+            stick,
+            first_boot,
+            EventKind::Message,
+            json!({"text":"test"}),
+            time(),
+        )
+        .expect("queued during first boot");
+    let offline = ck_crypto::offline_boot_key(&starting, stick, first_boot);
+
+    fs::remove_dir_all(root.join("run/ck-session")).expect("a reboot clears runtime state");
+    fs::write(root.join("proc/sys/kernel/random/boot_id"), "another-boot")
+        .expect("new kernel boot");
+    let mut second = Uplink::load(root).expect("next boot");
+    second
+        .maintain_session(Some(&queue), time(), attempt)
+        .expect("rotation");
+    let url = second.events_url().expect("events URL");
+    assert_eq!(second.flush(&queue, &url).expect("offline event"), 1);
+
+    // The timer starts another process which reads its signer from /run.
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("recordings");
+    fs::write(pending.join("screen-1.mkv"), b"fixture").expect("test clip");
+    assert_eq!(
+        Uplink::load(root)
+            .expect("uploader")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+
+    assert_eq!(fs::read(config_file).expect("ckconfig bytes"), config);
+    assert_eq!(
+        fs::read(root.join("etc/ck/config.json")).expect("applied config bytes"),
+        config
+    );
+    assert_eq!(
+        ck_agent_config::read_boot_secret(&secret_file).expect("next credential"),
+        ("second".to_owned(), next)
+    );
+    // The boot nonce is on no disk at all. The old secret is only in the settings the image shipped.
+    for path in files_under(root) {
+        let bytes = fs::read(&path).expect("file contents");
+        let may_hold_old = path.starts_with(root.join("etc"));
+        let forbidden: &[&str] = if may_hold_old {
+            &[&nonce]
+        } else {
+            &[starting.expose(), &nonce]
+        };
+        for forbidden in forbidden {
+            assert!(
+                !bytes
+                    .windows(forbidden.len())
+                    .any(|part| part == forbidden.as_bytes()),
+                "{} holds a secret",
+                path.display()
+            );
+        }
+    }
+
+    let requests = hub.requests.lock().expect("requests");
+    let rotation: SessionRequest = serde_json::from_slice(&requests[2].body).expect("session");
+    assert_eq!(rotation.offline_boots, vec![first_boot]);
+    let (stick, second_boot) = second.identity();
+    let online = ck_crypto::boot_key(&starting, &nonce, stick, second_boot).expect("online key");
+    for (request, mode, key) in [
+        (&requests[3], KEY_OFFLINE, &offline),
+        (&requests[4], KEY_ONLINE, &online),
+    ] {
+        assert_eq!(request.header(KEY_HEADER), Some(mode));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        assert_tagged(request, key.expose());
+    }
+    assert_eq!(requests[3].body, event.canonical_bytes());
+    assert_eq!(requests[4].path, "/api/v1/recordings");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercise the HTTP and archive sides of one migration.
+fn rotation_binds_overflow_boots_and_replays_a_retained_legacy_archive() {
+    use ck_protocol::{
+        ENROL_SECRET_ID, KEY_HEADER, KEY_OFFLINE, MAX_OFFLINE_BOOTS, SECRET_ID_HEADER,
+        SESSION_PATH, SessionReply, SessionRequest,
+    };
+
+    let nonce = ck_crypto::generate_boot_nonce();
+    let hub = fake_hub_replies(vec![
+        (202, b"{}".to_vec()),
+        (409, b"another conflict".to_vec()),
+        (409, b"event 1 was already received".to_vec()),
+        (
+            200,
+            serde_json::to_vec(&SessionReply {
+                next_secret: ck_crypto::generate_stick_token(),
+                next_secret_id: "new".to_owned(),
+                boot_nonce: nonce.clone(),
+                hub_time: time(),
+            })
+            .expect("session response"),
+        ),
+        (200, Vec::new()),
+        (200, Vec::new()),
+    ]);
+    let dir = TempDir::new().expect("machine");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let queue = Queue::open_system(root).expect("queue");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let (stick, _) = uplink.identity();
+    let original = queue
+        .push(
+            stick,
+            "archived-00",
+            EventKind::Login,
+            json!({"handle":"test"}),
+            time(),
+        )
+        .expect("legacy event");
+    queue.archive(1).expect("legacy ingress receipt");
+    for i in 1..=MAX_OFFLINE_BOOTS {
+        queue
+            .push(
+                stick,
+                &format!("archived-{i:02}"),
+                EventKind::Login,
+                json!({"handle":"test"}),
+                time(),
+            )
+            .expect("legacy event");
+        queue
+            .archive((i + 1) as u64)
+            .expect("legacy ingress receipt");
+    }
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        uplink.maintain_session(Some(&queue), time(), started),
+        Err(Error::SessionBacklog)
+    ));
+    uplink
+        .maintain_session(Some(&queue), time(), started + Duration::from_secs(60))
+        .expect("rotation");
+
+    let reopened = Uplink::load(root).expect("service restart after rotation");
+    let (stick, boot) = reopened.identity();
+    let starting = Token::new(TOKEN);
+    let online = ck_crypto::boot_key(&starting, &nonce, stick, boot).expect("online key");
+    let resend = ck_crypto::sign_command_with_boot_key(
+        &online,
+        Command {
+            id: "resend-legacy".to_owned(),
+            stick_id: stick.clone(),
+            issued_at: time(),
+            expires_at: "2026-11-12T10:01:00Z".parse().expect("expiry"),
+            action: Action::Resend {
+                boot_id: "archived-00".to_owned(),
+                from_seq: 1,
+                to_seq: 1,
+            },
+        },
+    );
+    assert_eq!(
+        reopened.process_commands(&queue, &[resend], time(), &Camera),
+        1
+    );
+    assert!(
+        root.join("var/lib/ck/queue/event-000000000001.replay")
+            .is_file()
+    );
+    assert_eq!(
+        reopened
+            .flush(&queue, &reopened.events_url().expect("events"))
+            .expect("replay and ack"),
+        2
+    );
+    assert!(
+        root.join("var/lib/ck/queue/event-000000000001.sent")
+            .is_file()
+    );
+
+    let requests = hub.requests.lock().expect("requests");
+    for (index, boot_id) in [
+        (0, "archived-00"),
+        (1, "archived-01"),
+        (2, "archived-02"),
+        (4, "archived-00"),
+    ] {
+        let request = &requests[index];
+        assert_eq!(request.path, "/api/v1/events");
+        let event: ck_protocol::Event = serde_json::from_slice(&request.body).expect("event");
+        assert_eq!(event.boot_id, boot_id);
+        let expected_key = ck_crypto::offline_boot_key(&starting, stick, boot_id);
+        assert_eq!(request.header(KEY_HEADER), Some(KEY_OFFLINE));
+        assert_eq!(request.header(SECRET_ID_HEADER), Some(ENROL_SECRET_ID));
+        assert_tagged(request, expected_key.expose());
+    }
+    assert_eq!(requests[0].body, original.canonical_bytes());
+    assert_eq!(requests[4].body, requests[0].body);
+    assert_eq!(requests[3].path, SESSION_PATH);
+    let rotation: SessionRequest =
+        serde_json::from_slice(&requests[3].body).expect("session request");
+    assert_eq!(rotation.offline_boots.len(), MAX_OFFLINE_BOOTS);
+    assert!(rotation.offline_boots.contains(&original.boot_id));
+    assert!(!rotation.offline_boots.iter().any(|id| id == "archived-02"));
+}
+
+#[test]
+fn refused_or_invalid_sessions_keep_using_the_same_offline_credential() {
+    use ck_protocol::{ENROL_SECRET_ID, SessionReply, SessionRequest};
+    let bad_reply = SessionReply {
+        next_secret: ck_crypto::generate_stick_token(),
+        next_secret_id: "next".to_owned(),
+        boot_nonce: "invalid-nonce".to_owned(),
+        hub_time: time(),
+    };
+    let hub = fake_hub_replies(vec![
+        (401, Vec::new()),
+        (409, Vec::new()),
+        (429, Vec::new()),
+        (
+            200,
+            serde_json::to_vec(&bad_reply).expect("malformed success"),
+        ),
+    ]);
+    let dir = TempDir::new().expect("machine");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let config = fs::read(root.join("etc/ck/config.json")).expect("settings");
+    let mut uplink = Uplink::load(root).expect("uplink");
+    let attempt = std::time::Instant::now();
+    for (minute, status) in [(0, 401), (1, 409), (2, 429), (3, 200)] {
+        let result =
+            uplink.maintain_session(None, time(), attempt + Duration::from_secs(minute * 60));
+        if status == 200 {
+            assert!(matches!(result, Err(Error::SessionReply)));
+        } else {
+            assert!(matches!(result, Err(Error::Rejected(actual)) if actual == status));
+        }
+    }
+    let path = ck_agent_config::boot_secret_path(
+        &ck_agent_config::Root::new(root),
+        &ck_crypto::sha256_hex(&config),
+    );
+    assert!(!path.exists());
+    let requests = hub.requests.lock().expect("requests");
+    for request in &*requests {
+        let rotation: SessionRequest = serde_json::from_slice(&request.body).expect("rotation");
+        assert_eq!(rotation.secret_id, ENROL_SECRET_ID);
+    }
+}
+
+fn apply_enrolment(root: &Path) {
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("etc/ck/config.json")).expect("config"))
+            .expect("settings");
+    config["schema"] = json!(3);
+    config["enrolment_code"] = json!("ABCD-EFGH-JKLM-NPQR-STUV");
+    config
+        .as_object_mut()
+        .expect("settings object")
+        .remove("token");
+    fs::create_dir_all(root.join("ck-config")).expect("ckconfig folder");
+    let secret = ck_crypto::ConfigSigningKey::generate();
+    fs::write(
+        root.join("etc/ck/config-public-keys"),
+        secret.verifying_key().to_base64(),
+    )
+    .expect("config verification key");
+    let file = root.join("ck-config/config.json");
+    let config = serde_json::to_vec(&config).expect("settings JSON");
+    fs::write(&file, &config).expect("enrolment settings");
+    fs::write(
+        file.with_extension("json.sig"),
+        secret.sign(&config).to_file_text(),
+    )
+    .expect("signed enrolment settings");
+    let root = ck_agent_config::Root::new(root);
+    let settings = ck_agent_config::load(&root).expect("first boot");
+    ck_agent_config::apply_basics(&root, &settings).expect("apply settings");
+}
+
 #[test]
 fn an_enrolment_retry_keeps_its_proof_across_a_restart() {
     let hub = fake_hub_replies(vec![
@@ -148,24 +702,7 @@ fn an_enrolment_retry_keeps_its_proof_across_a_restart() {
     ]);
     let dir = TempDir::new().expect("machine files");
     machine(dir.path(), &hub.base);
-    let mut config: serde_json::Value =
-        serde_json::from_slice(&fs::read(dir.path().join("etc/ck/config.json")).expect("config"))
-            .expect("settings");
-    config["schema"] = json!(3);
-    config["enrolment_code"] = json!("ABCD-EFGH-JKLM-NPQR-STUV");
-    config
-        .as_object_mut()
-        .expect("settings object")
-        .remove("token");
-    fs::create_dir_all(dir.path().join("ck-config")).expect("ckconfig folder");
-    fs::write(
-        dir.path().join("ck-config/config.json"),
-        serde_json::to_vec(&config).expect("settings JSON"),
-    )
-    .expect("enrolment settings");
-    let root = ck_agent_config::Root::new(dir.path());
-    let settings = ck_agent_config::load(&root).expect("first boot");
-    ck_agent_config::apply_basics(&root, &settings).expect("apply settings");
+    apply_enrolment(dir.path());
 
     let first = Uplink::load(dir.path()).expect("load first boot");
     assert!(first.enrolment_pending().expect("pending state"));
@@ -223,6 +760,173 @@ fn recording_settings(root: &Path, mode: &str, end: Option<&str>, retention: Opt
     value["recording"]["retention_days"] = json!(retention);
     value["contest"]["end"] = json!(end);
     fs::write(config, value.to_string()).expect("config");
+}
+
+fn picture_upload_replies() -> [(u16, Vec<u8>); 3] {
+    [
+        recording_reply(
+            200,
+            &json!({"id": RECORDING_ID, "chunk_size": 4096, "next_chunk": 0, "complete": false}),
+        ),
+        recording_reply(200, &json!({"next_chunk": 1})),
+        recording_reply(200, &json!({"complete": true})),
+    ]
+}
+
+fn assert_media_upload(requests: &[Captured], file: &str, kind: &str) {
+    let start = &requests[0];
+    let chunk = &requests[1];
+    let digest = ck_crypto::sha256_hex(&chunk.body);
+    assert_eq!(start.path, "/api/v1/recordings");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&start.body).expect("start"),
+        json!({"file": file, "kind": kind, "size": chunk.body.len(), "sha256": digest})
+    );
+    assert_eq!(
+        start.header("x-ck-signature"),
+        Some(ck_crypto::sign(&Token::new(TOKEN), &start.body).as_str())
+    );
+    assert_eq!(chunk.header("x-ck-chunk-sha256"), Some(digest.as_str()));
+    assert_eq!(
+        chunk.header("x-ck-signature"),
+        Some(
+            ck_crypto::sign(
+                &Token::new(TOKEN),
+                format!("ck-recording-chunk\n{RECORDING_ID}\n0\n{digest}").as_bytes(),
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        requests[2].path,
+        format!("/api/v1/recordings/{RECORDING_ID}/complete")
+    );
+}
+
+#[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+fn encrypted_recordings_keep_the_hub_filename_and_sign_the_ciphertext() {
+    let hub = fake_hub_replies(picture_upload_replies().into());
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    let identity = age::x25519::Identity::generate();
+    let encrypted =
+        age::encrypt(&identity.to_public(), b"generated recording").expect("encryption");
+    let name = "screen-1.mkv.age";
+    fs::write(pending.join(name), &encrypted).expect("encrypted recording");
+    fs::write(pending.join(".capturing.age"), b"unfinished").expect("in-progress file");
+
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("upload"),
+        1
+    );
+    let requests = hub.requests.lock().expect("requests");
+    assert_media_upload(&requests, "screen-1.mkv", "video");
+    assert_eq!(requests[1].body, encrypted);
+    assert_eq!(
+        fs::read(root.join(RECORDINGS).join("uploaded/03c9f556").join(name)).expect("local copy"),
+        encrypted
+    );
+    assert!(pending.join(".capturing.age").exists());
+}
+
+#[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
+fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
+    struct Camera;
+    impl Executor for Camera {
+        fn run(&self, _: &Action) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn picture(&self) -> Result<Vec<u8>, String> {
+            Ok(b"generated picture".to_vec())
+        }
+    }
+
+    {
+        let hub = fake_hub_replies(
+            picture_upload_replies()
+                .into_iter()
+                .chain(picture_upload_replies())
+                .collect(),
+        );
+        let dir = TempDir::new().expect("temp dir");
+        let root = dir.path();
+        machine(root, &hub.base);
+        let identity = age::x25519::Identity::generate();
+        let path = root.join("etc/ck/config.json");
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
+        config["data_recipient"] = json!(identity.to_public().to_string());
+        fs::write(path, config.to_string()).expect("update settings");
+        let uplink = Uplink::load(root).expect("load");
+        let queue = Queue::open(root.join("var/lib/ck/queue")).expect("queue");
+        let time: Timestamp = "2026-11-18T10:01:00Z".parse().expect("time");
+        let signed = ck_crypto::sign_command(
+            &Token::new(TOKEN),
+            Command {
+                id: "shot-1".to_owned(),
+                stick_id: StickId::parse("03c9f556").expect("id"),
+                issued_at: "2026-11-18T10:00:00Z".parse().expect("time"),
+                expires_at: "2026-11-18T10:05:00Z".parse().expect("time"),
+                action: Action::Screenshot,
+            },
+        );
+        assert_eq!(uplink.process_commands(&queue, &[signed], time, &Camera), 1);
+        uplink
+            .network_alert(
+                &queue,
+                &Camera,
+                ck_agent_uplink::AlertKind::Blocked,
+                "example.test",
+                time,
+            )
+            .expect("alert");
+        let events = queue.pending().expect("queued events");
+        let ack: CommandAck = serde_json::from_value(events[0].1.payload.clone()).expect("ack");
+        assert_eq!(ack.result, AckResult::Ok);
+        let alert: ck_protocol::NetworkAlert =
+            serde_json::from_value(events[1].1.payload.clone()).expect("alert");
+        let requests = hub.requests.lock().expect("requests");
+        assert_media_upload(&requests[..3], "screenshot-shot-1.jpg", "snapshot");
+        assert_media_upload(
+            &requests[3..],
+            &alert.screenshot.expect("alert picture"),
+            "snapshot",
+        );
+        for request in [&requests[1], &requests[4]] {
+            assert_ne!(request.body, b"generated picture");
+            assert!(age::decrypt(&age::x25519::Identity::generate(), &request.body).is_err());
+            assert_eq!(
+                age::decrypt(&identity, &request.body).expect("decrypt picture"),
+                b"generated picture"
+            );
+        }
+        assert!(!root.join(RECORDINGS).exists());
+    }
+}
+
+#[test]
+fn a_screenshot_without_a_recipient_is_refused_and_nothing_reaches_the_hub() {
+    let hub = fake_hub_replies(picture_upload_replies().into());
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let uplink = Uplink::load(root).expect("load");
+    assert!(matches!(
+        uplink.upload_screenshot("shot-1", b"generated picture"),
+        Err(RecordingError::NoRecipient)
+    ));
+    assert!(hub.requests.lock().expect("requests").is_empty());
+    assert!(!root.join(RECORDINGS).exists());
 }
 
 #[test]
@@ -380,6 +1084,43 @@ fn a_recording_whose_name_was_uploaded_before_is_kept_under_a_new_name() {
 }
 
 #[test]
+fn organisation_retention_overrides_the_legacy_age_without_pruning_uploads_in_waiting() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, "http://127.0.0.1:1");
+    recording_settings(root, "keep", None, Some(90));
+    let config = root.join("etc/ck/config.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config).expect("config")).expect("config JSON");
+    value["retention_days"] = json!(30);
+    fs::write(config, value.to_string()).expect("organisation retention");
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    let expired = root.join(RECORDINGS).join("expired.mkv");
+    let waiting = pending.join("waiting.mkv");
+    let active = root.join(RECORDINGS).join("active.mkv.tmp");
+    for path in [&expired, &waiting, &active] {
+        let file = File::create(path).expect("file");
+        file.set_times(
+            FileTimes::new().set_modified(SystemTime::now() - Duration::from_hours(31 * 24)),
+        )
+        .expect("mtime");
+    }
+    let recent = root.join(RECORDINGS).join("recent.mkv");
+    fs::write(&recent, b"recent").expect("recent");
+
+    assert_eq!(
+        Uplink::load(root)
+            .expect("settings")
+            .upload_recordings()
+            .expect("prune"),
+        0
+    );
+    assert!(!expired.exists());
+    assert!(waiting.exists() && active.exists() && recent.exists());
+}
+
+#[test]
 fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
     let dir = TempDir::new().expect("temp dir");
     let root = dir.path();
@@ -390,7 +1131,7 @@ fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
     let active = pending.join("capture.jpg.tmp");
     let recent = pending.join("recent.mkv");
     let local_only = root.join(RECORDINGS).join("without-upload.mkv");
-    let old_time = SystemTime::now() - Duration::from_secs(3 * 86_400);
+    let old_time = SystemTime::now() - Duration::from_hours(72);
     for path in [&old_file, &active, &local_only] {
         let file = File::create(path).expect("file");
         file.set_times(FileTimes::new().set_modified(old_time))
@@ -413,7 +1154,8 @@ fn recordings_respect_opt_in_and_clean_only_expired_closed_files() {
             .expect("before end"),
         0
     );
-    assert!(!old_file.exists() && !local_only.exists());
+    // An old file the Hub has not confirmed stays; a local-only one (no upload) ages out.
+    assert!(old_file.exists() && !local_only.exists());
     assert!(active.exists() && recent.exists());
     recording_settings(root, "after_contest", None, None);
     assert_eq!(
@@ -477,6 +1219,11 @@ fn the_heartbeat_says_what_the_stick_made_of_its_settings_file() {
             "unchecked
 ",
             Some(ConfigTrust::Unchecked),
+        ),
+        (
+            "missing
+",
+            Some(ConfigTrust::Missing),
         ),
         (
             "something else
@@ -609,6 +1356,19 @@ fn a_refusal_and_an_unreachable_hub_are_different_errors() {
     assert!(matches!(
         uplink.send(&dead, &heartbeat),
         Err(Error::Unreachable(_))
+    ));
+}
+
+#[test]
+fn an_unreadable_heartbeat_body_still_counts_as_a_reply() {
+    let hub = fake_hub_replies(vec![(200, vec![b'x'; 1024 * 1024 + 1])]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let heartbeat = uplink.next_heartbeat(time(), RecorderState::Waiting);
+    assert!(matches!(
+        uplink.send(&uplink.url().expect("url"), &heartbeat),
+        Err(Error::IncompleteReply(_))
     ));
 }
 
@@ -757,8 +1517,75 @@ fn network_reports_leave_room_in_a_filling_queue_for_logins_and_submissions() {
     assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
     assert!(matches!(add(EventKind::Message), Err(Error::Queue(_))));
     let next = add(EventKind::Submission).expect("a submission still fits");
-    assert_eq!(next.seq, 4, "the Hub sees that a report is missing");
-    assert_eq!(add(EventKind::Login).expect("a login still fits").seq, 5);
+    assert_eq!(next.seq, 5, "one missing report and one gap notice");
+    let tail = add(EventKind::Login).expect("a login still fits");
+    assert_eq!(tail.seq, 6);
+    let mut uplink = uplink;
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.capabilities, [ck_protocol::capability::RESEND]);
+    assert_eq!(heartbeat.event_head, Some(tail.head(sha)));
+    let status = heartbeat.queue.expect("reported queue");
+    assert_eq!(status.pending, 5);
+    assert_eq!(status.oldest_pending_seq, Some(1));
+    assert_eq!(status.full_since, Some(time()));
+    let gap = &queue.pending().expect("pending")[2].1;
+    assert_eq!(gap.kind, EventKind::QueueGap);
+    assert_eq!(
+        gap.payload,
+        json!({"from_seq": 3, "to_seq": 3, "cause": "full"})
+    );
+}
+
+#[test]
+fn a_hard_full_gap_survives_reboot_and_is_reported_when_space_returns() {
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), "http://127.0.0.1:1");
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("queue");
+    let queue = Queue::open(&queue_dir).expect("open");
+    let (stick, boot) = uplink.identity();
+    let boot = boot.to_owned();
+    let tail = push(&queue, &uplink, "ana");
+    let recordings = dir
+        .path()
+        .join("var/lib/ck/recordings/upload-ready")
+        .join(stick.as_str());
+    fs::create_dir_all(&recordings).expect("recordings");
+    fs::write(recordings.join("screen-clip.mkv"), b"closed").expect("closed clip");
+    fs::write(recordings.join("screen-clip.mkv.tmp"), b"writing").expect("open clip");
+    for n in 1..ck_agent_uplink::MAX_PENDING {
+        File::create(queue_dir.join(format!("event-{:012}.json", 1_000_000 + n))).expect("file");
+    }
+    let result = queue.push(stick, &boot, EventKind::Submission, json!({}), time());
+    assert!(matches!(result, Err(Error::Queue(_))));
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.event_head, Some(tail.head(sha)));
+    assert_eq!(
+        heartbeat.queue.as_ref().expect("state").full_since,
+        Some(time())
+    );
+    assert_eq!(heartbeat.queue.expect("state").recordings_pending, 1);
+
+    fs::write(
+        dir.path().join("proc/sys/kernel/random/boot_id"),
+        "later-boot\n",
+    )
+    .expect("reboot");
+    let mut uplink = Uplink::load(dir.path()).expect("reload");
+    let queue = Queue::open(&queue_dir).expect("reopen");
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(heartbeat.event_head, None);
+    assert_eq!(heartbeat.queue.expect("state").full_since, None);
+    let waiting = queue.pending().expect("waiting");
+    let gap = &waiting[1].1;
+    assert_eq!(
+        (gap.boot_id.as_str(), gap.seq, gap.kind),
+        (boot.as_str(), 3, EventKind::QueueGap)
+    );
+    assert_eq!(
+        gap.payload,
+        json!({"from_seq": 2, "to_seq": 2, "cause": "full"})
+    );
 }
 
 #[test]
@@ -843,6 +1670,16 @@ fn queued_events_form_a_chain_that_carries_on_after_a_restart_and_starts_again_e
         4,
         "the old boot's events wait too"
     );
+    queue.archive(1).expect("old boot's first event was sent");
+    let mut uplink = uplink;
+    let heartbeat = uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    let status = heartbeat.queue.expect("reported queue");
+    assert_eq!(status.pending, 3);
+    assert_eq!(
+        status.oldest_pending_seq,
+        Some(1),
+        "the lowest sequence can be in a later boot"
+    );
 }
 
 #[test]
@@ -879,6 +1716,182 @@ fn events_are_sent_in_order_signed_and_taken_out_of_the_queue() {
             signature
         ));
     }
+}
+
+#[test]
+fn resend_replays_an_older_boot_with_the_original_bytes_and_signatures() {
+    let hub = fake_hub(vec![202; 8]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let old = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    let (_, boot_id) = old.identity();
+    for user in ["ana", "bob", "cris"] {
+        push(&queue, &old, user);
+    }
+    let url = old.events_url().expect("url");
+    assert_eq!(old.flush(&queue, &url).expect("initial flush"), 3);
+    fs::remove_file(queue_dir.join("event-000000000002.sent")).expect("expire one event");
+    let pending = push(&queue, &old, "dan");
+    fs::write(
+        dir.path().join("proc/sys/kernel/random/boot_id"),
+        "later-boot\n",
+    )
+    .expect("reboot");
+    let uplink = Uplink::load(dir.path()).expect("reopen");
+    let (stick_id, _) = uplink.identity();
+    let command = ck_crypto::sign_command(
+        &Token::new(TOKEN),
+        Command {
+            id: "repair-1".to_owned(),
+            stick_id: stick_id.clone(),
+            issued_at: time(),
+            expires_at: Timestamp::from(time().as_offset_date_time() + Duration::from_secs(60)),
+            action: Action::Resend {
+                boot_id: boot_id.to_owned(),
+                from_seq: 1,
+                to_seq: 4,
+            },
+        },
+    );
+    assert_eq!(
+        uplink.process_commands(&queue, &[command], time(), &Camera),
+        1
+    );
+    assert_eq!(uplink.flush(&queue, &url).expect("replay flush"), 5);
+    let requests = hub.requests.lock().expect("requests");
+    for (original, replay) in [(0, 3), (2, 4)] {
+        assert_eq!(requests[replay].body, requests[original].body);
+        assert_eq!(
+            requests[replay].header("X-CK-Signature"),
+            requests[original].header("X-CK-Signature")
+        );
+    }
+    assert_eq!(requests[5].body, pending.canonical_bytes());
+    let missing: ck_protocol::Event = serde_json::from_slice(&requests[6].body).expect("gap event");
+    assert_eq!(missing.kind, EventKind::QueueGap);
+    assert_eq!(
+        missing.payload,
+        json!({"boot_id": boot_id, "from_seq": 2, "to_seq": 2, "cause": "resend_missing"})
+    );
+}
+
+fn resend_command(uplink: &Uplink, id: &str, from_seq: u64, to_seq: u64) -> SignedCommand {
+    let (stick_id, boot_id) = uplink.identity();
+    ck_crypto::sign_command(
+        &Token::new(TOKEN),
+        Command {
+            id: id.to_owned(),
+            stick_id: stick_id.clone(),
+            issued_at: time(),
+            expires_at: Timestamp::from(time().as_offset_date_time() + Duration::from_secs(60)),
+            action: Action::Resend {
+                boot_id: boot_id.to_owned(),
+                from_seq,
+                to_seq,
+            },
+        },
+    )
+}
+
+#[test]
+fn a_sparse_resend_queues_a_few_gaps_with_the_last_one_covering_the_rest() {
+    let hub = fake_hub(vec![202; 40]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    for n in 0..40 {
+        push(&queue, &uplink, &format!("user{n}"));
+    }
+    let url = uplink.events_url().expect("url");
+    // One flush sends a bounded number.
+    let sent =
+        uplink.flush(&queue, &url).expect("flush") + uplink.flush(&queue, &url).expect("flush");
+    assert_eq!(sent, 40);
+    // Every other event has expired: 20 separate missing numbers.
+    for counter in (1..=40).step_by(2) {
+        fs::remove_file(queue_dir.join(format!("event-{counter:012}.sent"))).expect("expire");
+    }
+    let command = resend_command(&uplink, "repair-sparse", 1, 40);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    let gaps: Vec<_> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.kind == EventKind::QueueGap)
+        .collect();
+    assert_eq!(gaps.len(), 16);
+    let last = &gaps[15].1.payload;
+    assert_eq!(
+        (last["from_seq"].as_u64(), last["to_seq"].as_u64()),
+        (Some(31), Some(39))
+    );
+}
+
+#[test]
+fn a_resend_into_a_nearly_full_queue_is_refused_before_anything_moves() {
+    let hub = fake_hub(vec![202]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    push(&queue, &uplink, "ana");
+    let url = uplink.events_url().expect("url");
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 1);
+    for n in 1..ck_agent_uplink::MAX_PENDING {
+        File::create(queue_dir.join(format!("event-{:012}.json", 1_000_000 + n))).expect("file");
+    }
+    let command = resend_command(&uplink, "repair-full", 1, 3);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    assert!(queue_dir.join("event-000000000001.sent").exists());
+    assert!(!queue_dir.join("event-000000000001.replay").exists());
+}
+
+#[test]
+fn a_resend_of_a_number_left_out_because_the_queue_was_full_reports_it_as_missing() {
+    let hub = fake_hub(vec![202; 4]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let mut uplink = Uplink::load(dir.path()).expect("load");
+    let queue_dir = dir.path().join("var/lib/ck/queue");
+    let queue = Queue::open(&queue_dir).expect("queue");
+    let (stick, boot) = uplink.identity();
+    push(&queue, &uplink, "ana");
+    let junk: Vec<_> = (1..ck_agent_uplink::MAX_PENDING)
+        .map(|n| queue_dir.join(format!("event-{:012}.json", 1_000_000 + n)))
+        .collect();
+    for path in &junk {
+        File::create(path).expect("file");
+    }
+    assert!(
+        queue
+            .push(stick, boot, EventKind::Submission, json!({}), time())
+            .is_err()
+    );
+    for path in &junk {
+        fs::remove_file(path).expect("space returns");
+    }
+    // Number 2 was left out and announced as a `full` gap, which took number 3.
+    let url = uplink.events_url().expect("url");
+    uplink.heartbeat_with_queue(time(), RecorderState::Off, Some(&queue));
+    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 2);
+    let command = resend_command(&uplink, "repair-gap", 1, 3);
+    uplink.process_commands(&queue, &[command], time(), &Camera);
+    let payloads: Vec<_> = queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.payload["cause"] == "resend_missing")
+        .map(|(_, event)| event.payload)
+        .collect();
+    assert_eq!(
+        payloads,
+        [json!({"from_seq": 2, "to_seq": 2, "cause": "resend_missing"})]
+    );
 }
 
 #[test]
@@ -962,6 +1975,17 @@ fn the_status_page_is_read_without_the_sticks_name_or_signature() {
 }
 
 #[test]
+fn the_status_page_with_added_fields_is_still_read() {
+    // Extra top-level keys the Hub now adds (shapes abridged); only "hub" is read.
+    let page = br#"{"hub":"up","hours":[{"hour":"2026-12-10T10:00:00Z","state":"ok"}],"components":{"downloads":"ok"},"days":[{"day":"2026-12-10","state":"ok"}],"incidents":[{"title":"x","components":["downloads"]}]}"#.to_vec();
+    let hub = fake_hub_replies(vec![(200, page)]);
+    let dir = TempDir::new().expect("temp dir");
+    machine(dir.path(), &hub.base);
+    let uplink = Uplink::load(dir.path()).expect("load");
+    assert_eq!(uplink.hub_up_by_status_page(), Some(true));
+}
+
+#[test]
 fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), "https://hub.example.org");
@@ -975,15 +1999,26 @@ fn a_stick_that_gets_nothing_through_waits_longer_but_not_for_ever() {
 }
 
 #[test]
-fn an_event_the_hub_already_has_counts_as_sent_and_an_unreachable_hub_loses_nothing() {
-    let hub = fake_hub(vec![409]);
+fn only_the_matching_duplicate_conflict_archives_an_event() {
+    let hub = fake_hub_replies(vec![
+        (409, b"rotated".to_vec()),
+        (409, b"event 2 was already received".to_vec()),
+        (409, b"event 1 was already received".to_vec()),
+    ]);
     let dir = TempDir::new().expect("temp dir");
     machine(dir.path(), &hub.base);
     let uplink = Uplink::load(dir.path()).expect("load");
     let queue = Queue::open(dir.path().join("queue")).expect("open");
     push(&queue, &uplink, "ana");
     let url = uplink.events_url().expect("url");
-    assert_eq!(uplink.flush(&queue, &url).expect("flush"), 1);
+    for _ in 0..2 {
+        assert!(matches!(
+            uplink.flush(&queue, &url),
+            Err(Error::Rejected(409))
+        ));
+        assert_eq!(queue.pending().expect("pending").len(), 1);
+    }
+    assert_eq!(uplink.flush(&queue, &url).expect("genuine duplicate"), 1);
     assert_eq!(queue.pending().expect("pending").len(), 0);
 
     push(&queue, &uplink, "bob");
@@ -1151,17 +2186,21 @@ impl Executor for Camera {
 }
 
 #[test]
+#[allow(deprecated)] // The settings contract uses the classic age X25519 recipient.
 fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
-    let hub = fake_hub_replies(vec![
-        recording_status(0),
-        recording_reply(200, &json!({"next_chunk": 1})),
-        recording_reply(200, &json!({"complete": true})),
-        recording_reply(404, &json!({})),
-    ]);
+    let mut replies = picture_upload_replies().to_vec();
+    replies.push(recording_reply(404, &json!({})));
+    let hub = fake_hub_replies(replies);
     let dir = TempDir::new().expect("machine files");
     machine(dir.path(), &hub.base);
     // The default upload setting keeps recordings on the stick; a screenshot goes anyway.
     recording_settings(dir.path(), "keep", None, None);
+    let path = dir.path().join("etc/ck/config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).expect("settings")).expect("settings JSON");
+    let identity = age::x25519::Identity::generate();
+    config["data_recipient"] = json!(identity.to_public().to_string());
+    fs::write(path, config.to_string()).expect("update settings");
     let queue = Queue::open(dir.path().join("var/lib/ck/queue")).expect("queue");
     let commands: Vec<SignedCommand> = ["shot-1", "shot-2"]
         .map(|id| {
@@ -1205,6 +2244,9 @@ fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
     let start: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("start");
     assert_eq!(start["file"], "screenshot-shot-1.jpg");
     assert_eq!(start["kind"], "snapshot");
-    assert_eq!(requests[1].body, b"jpeg");
+    assert_eq!(
+        age::decrypt(&identity, &requests[1].body).expect("decrypt"),
+        b"jpeg"
+    );
     assert!(requests[2].path.ends_with("/complete"));
 }

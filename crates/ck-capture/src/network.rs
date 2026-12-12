@@ -56,7 +56,7 @@ pub fn parse_line(line: &str) -> Option<Value> {
 }
 
 /// The site and the path of a URL, without the user name and password in it and without the query.
-fn site_and_path<'a>(method: &str, url: &'a str) -> (&'a str, &'a str) {
+pub(crate) fn site_and_path<'a>(method: &str, url: &'a str) -> (&'a str, &'a str) {
     // A tunnel is asked for as `host:port`.
     if method == "CONNECT" {
         return (url, "");

@@ -7,20 +7,56 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use ck_agent_config::Root;
-use ck_protocol::{AckResult, Action, CommandAck, EventKind, Refusal, SignedCommand, Timestamp};
+use ck_protocol::{
+    AckResult, Action, CommandAck, EventKind, GapCause, NetworkAlert, QueueGap, Refusal,
+    SignedCommand, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::queue::write_atomically;
-use crate::{Error, Queue, Uplink};
+use crate::{Error, Queue, Uplink, keep_identity_required};
 
 /// Where the ids of the commands already run are kept, next to the event queue.
 const SEEN_FILE: &str = "var/lib/ck/queue/commands-seen.json";
 
 /// More ids than this means something is flooding the stick with commands: it runs no more.
 const MAX_SEEN: usize = 1000;
+
+static NEXT_ALERT_SHOT: AtomicU64 = AtomicU64::new(1);
+
+/// Which alert rule triggered a screenshot, used to disambiguate screenshot IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Blocked,
+    Outside,
+    Bluetooth,
+}
+
+impl AlertKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Outside => "outside",
+            Self::Bluetooth => "bluetooth",
+        }
+    }
+}
+
+/// Builds a unique screenshot ID for an alert so concurrent alerts within the same second do not
+/// overwrite each other.
+#[must_use]
+pub fn alert_screenshot_id(kind: AlertKind, at: Timestamp) -> String {
+    let seq = NEXT_ALERT_SHOT.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "alert-{}-{}-{seq}",
+        kind.as_str(),
+        at.as_offset_date_time().unix_timestamp()
+    )
+}
 
 /// The reply to a heartbeat is not signed as a whole, so a man in the middle could pad it. A real
 /// reply carries a few commands; the rest wait for the next heartbeat (the Hub sends them again).
@@ -41,7 +77,7 @@ pub trait Executor {
     }
 
     /// Checks the proxy's configuration and makes the proxy read it, for
-    /// [`Action::SetAllowedSites`].
+    /// the allowed-sites actions.
     ///
     /// # Errors
     /// A short reason, shown in the log only. The proxy still has its old list then.
@@ -75,7 +111,7 @@ impl Uplink {
         for signed in commands.iter().take(MAX_PER_REPLY) {
             // An upload before this command may have taken long: it is checked against the time it runs.
             let at = Timestamp::from(now.as_offset_date_time() + started.elapsed());
-            let Some(ack) = self.run_command(signed, at, executor, &mut pictured) else {
+            let Some(ack) = self.run_command(queue, signed, at, executor, &mut pictured) else {
                 continue;
             };
             if ack.result == AckResult::Ok {
@@ -90,8 +126,10 @@ impl Uplink {
         ran
     }
 
+    #[allow(clippy::too_many_lines)] // One check after the other, then one arm per action.
     fn run_command(
         &self,
+        queue: &Queue,
         signed: &SignedCommand,
         now: Timestamp,
         executor: &dyn Executor,
@@ -112,7 +150,11 @@ impl Uplink {
             refusal: None,
         };
 
-        if let Err(reason) = ck_crypto::verify_command(&self.config.token, signed) {
+        let signature = match &self.session {
+            Some(session) => session.verify_command(signed),
+            None => ck_crypto::verify_command(&self.config.token, signed),
+        };
+        if let Err(reason) = signature {
             return Some(refuse(reason));
         }
         if let Err(reason) = command.check(&self.config.stick_id, now) {
@@ -163,6 +205,41 @@ impl Uplink {
                 sites,
                 &|| executor.reload_proxy(),
             ),
+            Action::ReplaceAllowedSites { sites } => ck_agent_config::apply_replacement(
+                &Root::new(&self.root),
+                &self.config.settings,
+                Some(sites),
+                &|| executor.reload_proxy(),
+            ),
+            Action::ResetAllowedSites => ck_agent_config::apply_replacement(
+                &Root::new(&self.root),
+                &self.config.settings,
+                None,
+                &|| executor.reload_proxy(),
+            ),
+            Action::SetIdentityRequired { mode } => {
+                keep_identity_required(&self.root, *mode).map_err(|error| error.to_string())
+            }
+            Action::Resend {
+                boot_id,
+                from_seq,
+                to_seq,
+            } => self
+                .resend(queue, boot_id, *from_seq..=*to_seq, now)
+                .map_err(|error| error.to_string()),
+            Action::SetContestWindow { start, end } => {
+                self.update_contest_window(*start, *end, command.issued_at)
+            }
+            Action::Note { text } => self.keep_note(text, now),
+            Action::Pause { minutes, reason } => self.start_pause(
+                queue,
+                executor,
+                &command.id,
+                *minutes,
+                reason.as_deref(),
+                now,
+            ),
+            Action::Resume => self.resume(queue, executor, now),
             action => executor.run(action),
         };
         Some(match outcome {
@@ -177,6 +254,101 @@ impl Uplink {
             }
         })
     }
+
+    /// Without `data_recipient` the note has nowhere to go, so the command fails rather than keep plaintext.
+    fn keep_note(&self, text: &str, now: Timestamp) -> Result<(), String> {
+        let recipient = self
+            .config
+            .settings
+            .data_recipient
+            .as_deref()
+            .ok_or("the stick keeps no evidence")?;
+        let item = serde_json::json!({"text": text});
+        crate::evidence::append(&self.root, recipient, &self.boot_id, now, "note", &item)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn update_contest_window(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+        issued_at: Timestamp,
+    ) -> Result<(), String> {
+        ck_agent_config::keep_contest_window(
+            &Root::new(&self.root),
+            &self.settings_sha256,
+            issued_at,
+            ck_protocol::ContestWindow { start, end },
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+impl Uplink {
+    fn resend(
+        &self,
+        queue: &Queue,
+        boot_id: &str,
+        range: std::ops::RangeInclusive<u64>,
+        now: Timestamp,
+    ) -> Result<(), Error> {
+        let (stick, boot) = self.identity();
+        let require_signature =
+            boot != boot_id && self.session_secret_id != ck_protocol::ENROL_SECRET_ID;
+        for missing in queue.requeue(stick, boot_id, range, require_signature)? {
+            let gap = QueueGap {
+                boot_id: (boot != boot_id).then(|| boot_id.to_owned()),
+                from_seq: *missing.start(),
+                to_seq: *missing.end(),
+                cause: GapCause::ResendMissing,
+            };
+            let payload = serde_json::to_value(gap).expect("a gap always serializes");
+            queue.push(stick, boot, EventKind::QueueGap, payload, now)?;
+        }
+        Ok(())
+    }
+
+    /// Reports that the firewall blocked `what`: takes a picture of the screen at once, uploads it and queues a
+    /// `network_alert` event that names the picture. The event is queued even when the picture could not be taken
+    /// or sent (no screen, the Hub is away), without the picture, so the alert itself is never lost.
+    ///
+    /// # Errors
+    /// [`Error::Queue`] when the event cannot be queued.
+    pub fn network_alert(
+        &self,
+        queue: &Queue,
+        executor: &dyn Executor,
+        kind: AlertKind,
+        what: &str,
+        at: Timestamp,
+    ) -> Result<(), Error> {
+        let screenshot = if self.enrolment_pending().unwrap_or(true) {
+            None
+        } else {
+            // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
+            let id = alert_screenshot_id(kind, at);
+            match executor.picture().and_then(|jpeg| {
+                self.upload_screenshot(&id, &jpeg)
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(()) => Some(ck_protocol::screenshot_file(&id)),
+                Err(error) => {
+                    tracing::warn!("the alert has no picture: {error}");
+                    None
+                }
+            }
+        };
+        let alert = NetworkAlert {
+            what: what.to_owned(),
+            screenshot,
+        };
+        let payload = serde_json::to_value(&alert).expect("an alert always serializes");
+        let (stick, boot) = self.identity();
+        queue
+            .push(stick, boot, EventKind::NetworkAlert, payload, at)
+            .map(|_| ())
+    }
 }
 
 fn kind_of(action: &Action) -> &'static str {
@@ -189,6 +361,15 @@ fn kind_of(action: &Action) -> &'static str {
         Action::StartRecording => "start_recording",
         Action::StopRecording => "stop_recording",
         Action::SetAllowedSites { .. } => "set_allowed_sites",
+        Action::ReplaceAllowedSites { .. } => "replace_allowed_sites",
+        Action::ResetAllowedSites => "reset_allowed_sites",
+        Action::SetIdentityRequired { .. } => "set_identity_required",
+        Action::Resend { .. } => "resend",
+        Action::SelfTest => "self_test",
+        Action::SetContestWindow { .. } => "set_contest_window",
+        Action::Note { .. } => "note",
+        Action::Pause { .. } => "pause",
+        Action::Resume => "resume",
         _ => "unknown",
     }
 }

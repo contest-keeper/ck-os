@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Documentation
+Name[ro]=Documentație
+Exec=firefox file:///opt/ck-docs/index.html
+Icon=help-browser
+Terminal=false

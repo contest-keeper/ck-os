@@ -1,0 +1,2 @@
+# No welcome page on the first start, and no keyring prompt (passwords are off).
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run --password-store=basic"

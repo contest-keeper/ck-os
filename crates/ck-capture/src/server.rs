@@ -115,7 +115,7 @@ fn handle(stream: TcpStream, shared: &Shared, prefix: &str) -> Result<(), Error>
             let note = serde_json::json!({"event": "icap_read", "what": what});
             write_note(shared, prefix, &note.to_string());
         };
-        let request = match icap::read_request(&mut reader, &mut trace) {
+        let mut request = match icap::read_request(&mut reader, &mut trace) {
             Ok(Some(request)) => request,
             Ok(None) => return Ok(()),
             Err(error) => {
@@ -127,10 +127,17 @@ fn handle(stream: TcpStream, shared: &Shared, prefix: &str) -> Result<(), Error>
                 return Err(error);
             }
         };
+        let had_preview = request.preview;
+        if needs_full_form_body(&request) {
+            icap::write_continue(&mut writer)?;
+            request.preview = false;
+            request.body_truncated = false;
+            icap::read_chunked(&mut reader, &mut request, &mut trace)?;
+        }
         let note = serde_json::json!({
             "event": "icap",
             "method": request.method,
-            "preview": request.preview,
+            "preview": had_preview,
             "allow_204": request.allow_204,
             "body_bytes": request.body.len(),
             "body_cut": request.body_truncated,
@@ -150,6 +157,47 @@ fn handle(stream: TcpStream, shared: &Shared, prefix: &str) -> Result<(), Error>
         handle_outputs(shared, prefix, outputs);
         icap::write_unchanged(&mut writer, &request)?;
     }
+}
+
+fn needs_full_form_body(request: &IcapRequest) -> bool {
+    if request.method != "REQMOD" {
+        return false;
+    }
+    // A completed preview (or non-preview message) must not receive `100 Continue`.
+    if !request.preview || !request.body_truncated {
+        return false;
+    }
+    // A preview that already filled the retention buffer cannot gain more bytes by continuing.
+    if request.body.len() >= icap::MAX_KEPT_BODY {
+        return false;
+    }
+    let Some(head) = parse_request_head(&request.req_head) else {
+        return false;
+    };
+    if head.method != "POST" {
+        return false;
+    }
+    let media_type = head
+        .header("content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if !media_type.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        && !media_type.eq_ignore_ascii_case("multipart/form-data")
+    {
+        return false;
+    }
+    let content_length = head
+        .header("content-length")
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    // Large uploads beyond the read budget keep their preview `204` instead of failing mid-stream.
+    if content_length.is_some_and(|len| len > icap::MAX_BODY_READ) {
+        return false;
+    }
+    // Without `Allow: 204`, we must echo the complete body; decline continuation unless we know it fits.
+    request.allow_204 || content_length.is_some_and(|len| len <= icap::MAX_KEPT_BODY)
 }
 
 fn is_timeout(error: &Error) -> bool {
@@ -381,5 +429,222 @@ Encapsulated: req-hdr=0, null-body={}
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, EventKind::Login);
         assert_eq!(seen[0].1["username"], "ana");
+    }
+
+    #[test]
+    fn requests_full_urlencoded_form_after_preview_truncation() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Capture::default();
+        let sink = seen.clone();
+        std::thread::spawn(move || {
+            serve(
+                &listener,
+                Box::new(Observer),
+                Box::new(sink),
+                Box::new(NoEvents),
+                "",
+            )
+        });
+
+        let pad = "a".repeat(50 * 1024);
+        let body = format!("pad={pad}&handleOrEmail=ana&password=hunter2");
+        let (preview, rest) = body.split_at(48 * 1024);
+        let head = "POST https://codeforces.com/enter HTTP/1.1\r\n\
+                    Content-Type: application/x-www-form-urlencoded; charset=UTF-8\r\n\r\n";
+        let reqmod = format!(
+            "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nAllow: 204\r\nPreview: 49152\r\n\
+             Encapsulated: req-hdr=0, req-body={}\r\n\r\n{head}{:x}\r\n{preview}\r\n0\r\n\r\n",
+            head.len(),
+            preview.len()
+        );
+
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(reqmod.as_bytes()).unwrap();
+        assert!(read_reply(&mut stream).starts_with("ICAP/1.0 100 Continue"));
+
+        let remainder = format!("{:x}\r\n{rest}\r\n0\r\n\r\n", rest.len());
+        stream.write_all(remainder.as_bytes()).unwrap();
+        assert!(read_reply(&mut stream).starts_with("ICAP/1.0 204"));
+
+        let written = String::from_utf8(seen.0.lock().unwrap().clone()).unwrap();
+        assert!(written.contains(r#""fields":["pad","handleOrEmail","password"]"#));
+        assert!(written.contains(r#""body_cut":false"#));
+        assert!(!written.contains("hunter2"));
+    }
+
+    #[test]
+    fn requests_full_multipart_form_after_preview_truncation_and_skips_json() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Capture::default();
+        let sink = seen.clone();
+        std::thread::spawn(move || {
+            serve(
+                &listener,
+                Box::new(Observer),
+                Box::new(sink),
+                Box::new(NoEvents),
+                "",
+            )
+        });
+
+        let pad = "b".repeat(50 * 1024);
+        let body = format!(
+            "--b\r\nContent-Disposition: form-data; name=\"pad\"\r\n\r\n{pad}\r\n\
+             --b\r\nContent-Disposition: form-data; name=\"action\"\r\n\r\nsubmit\r\n--b--\r\n"
+        );
+        let (preview, rest) = body.split_at(48 * 1024);
+        let head = format!(
+            "POST https://codeforces.com/contest/1/submit HTTP/1.1\r\n\
+             Content-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let reqmod = format!(
+            "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nPreview: 49152\r\n\
+             Encapsulated: req-hdr=0, req-body={}\r\n\r\n{head}{:x}\r\n{preview}\r\n0\r\n\r\n",
+            head.len(),
+            preview.len()
+        );
+
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream.write_all(reqmod.as_bytes()).unwrap();
+        assert!(read_reply(&mut stream).starts_with("ICAP/1.0 100 Continue"));
+
+        let remainder = format!("{:x}\r\n{rest}\r\n0\r\n\r\n", rest.len());
+        stream.write_all(remainder.as_bytes()).unwrap();
+        let reply = read_reply(&mut stream);
+        assert!(reply.starts_with("ICAP/1.0 200 OK"));
+        let mut rest_echo = Vec::new();
+        let mut byte = [0u8; 1];
+        while !rest_echo.ends_with(b"\r\n0\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            rest_echo.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&rest_echo).contains("name=\"action\""));
+
+        // A non-form POST does not trigger 100 Continue.
+        let json_head =
+            "POST https://vjudge.net/api HTTP/1.1\r\nContent-Type: application/json\r\n\r\n";
+        let json_preview = format!(r#"{{"pad":"{}"}}"#, "c".repeat(48 * 1024));
+        let json_reqmod = format!(
+            "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nAllow: 204\r\nPreview: 49152\r\n\
+             Encapsulated: req-hdr=0, req-body={}\r\n\r\n{json_head}{:x}\r\n{json_preview}\r\n0\r\n\r\n",
+            json_head.len(),
+            json_preview.len()
+        );
+        stream.write_all(json_reqmod.as_bytes()).unwrap();
+        assert!(read_reply(&mut stream).starts_with("ICAP/1.0 204"));
+
+        let written = String::from_utf8(seen.0.lock().unwrap().clone()).unwrap();
+        assert!(written.contains(r#""fields":["pad","action"]"#));
+
+        // Oversized forms without `Allow: 204` and uploads above `MAX_BODY_READ` stay on preview 204.
+        for (allow, content_len) in [
+            ("", 300 * 1024),
+            ("Allow: 204\r\n", icap::MAX_BODY_READ + 1),
+        ] {
+            let big_head = format!(
+                "POST https://codeforces.com/contest/1/submit HTTP/1.1\r\n\
+                 Content-Type: multipart/form-data; boundary=b\r\nContent-Length: {content_len}\r\n\r\n"
+            );
+            let big_preview = "d".repeat(48 * 1024);
+            let big_reqmod = format!(
+                "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\n{allow}Preview: 49152\r\n\
+                 Encapsulated: req-hdr=0, req-body={}\r\n\r\n{big_head}{:x}\r\n{big_preview}\r\n0\r\n\r\n",
+                big_head.len(),
+                big_preview.len()
+            );
+            stream.write_all(big_reqmod.as_bytes()).unwrap();
+            assert!(read_reply(&mut stream).starts_with("ICAP/1.0 204"));
+        }
+    }
+
+    #[test]
+    fn needs_full_form_body_checks_method_preview_and_content_type() {
+        let make = |method: &str,
+                    allow_204: bool,
+                    preview: bool,
+                    truncated: bool,
+                    len: usize,
+                    req_head: &[u8]| IcapRequest {
+            method: method.to_string(),
+            uri: "icap://127.0.0.1/reqmod".to_string(),
+            allow_204,
+            preview,
+            req_head: req_head.to_vec(),
+            res_head: Vec::new(),
+            body: vec![b'x'; len],
+            body_truncated: truncated,
+        };
+        let urlencoded = b"POST /enter HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded; charset=UTF-8\r\n\r\n";
+        let multipart =
+            b"POST /submit HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\n\r\n";
+        let multipart_fits =
+            b"POST /submit HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 60000\r\n\r\n";
+        let multipart_over_kept =
+            b"POST /submit HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 307200\r\n\r\n";
+        let multipart_over_max =
+            b"POST /submit HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 17825792\r\n\r\n";
+        let json = b"POST /api HTTP/1.1\r\nContent-Type: application/json\r\n\r\n";
+        let get_req =
+            b"GET /enter HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\n";
+
+        assert!(needs_full_form_body(&make(
+            "REQMOD", true, true, true, 100, urlencoded
+        )));
+        assert!(needs_full_form_body(&make(
+            "REQMOD", true, true, true, 100, multipart
+        )));
+        assert!(needs_full_form_body(&make(
+            "REQMOD",
+            false,
+            true,
+            true,
+            100,
+            multipart_fits
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD", false, true, true, 100, multipart
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD",
+            false,
+            true,
+            true,
+            100,
+            multipart_over_kept
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD",
+            true,
+            true,
+            true,
+            100,
+            multipart_over_max
+        )));
+        assert!(!needs_full_form_body(&make(
+            "RESPMOD", true, true, true, 100, urlencoded
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD", true, false, true, 100, urlencoded
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD", true, true, false, 100, urlencoded
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD",
+            true,
+            true,
+            true,
+            icap::MAX_KEPT_BODY,
+            urlencoded
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD", true, true, true, 100, json
+        )));
+        assert!(!needs_full_form_body(&make(
+            "REQMOD", true, true, true, 100, get_req
+        )));
     }
 }

@@ -16,6 +16,10 @@ pub struct Report {
     pub uptime_seconds: f64,
     pub applied: Applied,
     pub units: Vec<UnitState>,
+    /// The checks of the self-test (`lang.*`, `ide.*`, `unit.*`, ...): the same list the `SelfTest`
+    /// event carries. Empty from an older agent.
+    #[serde(default)]
+    pub checks: Vec<ck_protocol::Check>,
 }
 
 /// What the agent actually wrote to the system, read back from the system's own files.
@@ -55,6 +59,9 @@ pub struct Applied {
     pub wifi_ssid: Option<String>,
     /// The connection file is readable by root only (mode 0600). `None` where modes do not exist.
     pub wifi_profile_private: Option<bool>,
+    /// The network lock is loaded in the kernel, not just started: both of its chains drop by default
+    /// and the rule for the network slice is there. `None` when the rules could not be listed.
+    pub netlock_enforcing: Option<bool>,
 }
 
 /// What `systemctl is-active` and `is-enabled` say about one service.
@@ -119,6 +126,7 @@ mod tests {
                 active: "active".to_owned(),
                 enabled: "enabled".to_owned(),
             }],
+            checks: Vec::new(),
         }
     }
 

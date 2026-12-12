@@ -1,7 +1,10 @@
 use std::fs;
 use std::io::{ErrorKind, Write};
 
-use ck_protocol::{ENROLMENT_SCHEMA, EnrolmentCode, EnrolmentConfig, SCHEMA, StickConfig, Token};
+use ck_protocol::{
+    ENROL_SECRET_ID, ENROLMENT_SCHEMA, EnrolmentCode, EnrolmentConfig, SCHEMA, StickConfig, Token,
+    is_valid_32_byte_base64, is_valid_secret_id,
+};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{Error, Root, apply::write};
@@ -63,18 +66,8 @@ pub(crate) fn resolve(
 
     let bootstrap: EnrolmentConfig = parse(raw)?;
     let fingerprint = ck_crypto::sha256_hex(raw);
-    let key_path = root.path(&format!("{STATE}/{fingerprint}.key"));
-    let read_key = || {
-        let text = fs::read_to_string(&key_path)?;
-        // An empty or cut-off key file must not become the token.
-        if text.trim().len() < MIN_KEY_CHARS {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidData,
-                "the private enrolment key is empty or cut off",
-            ));
-        }
-        Ok(Token::new(text))
-    };
+    let key_path = boot_secret_path(root, &fingerprint);
+    let read_key = || read_boot_secret(&key_path).map(|(_, token)| token);
     let token = match read_key() {
         Err(error) if error.kind() == ErrorKind::NotFound && prepare_key => {
             let token = ck_crypto::generate_stick_token();
@@ -102,6 +95,31 @@ pub(crate) fn resolve(
             fingerprint,
         }),
     ))
+}
+
+pub fn boot_secret_path(root: &Root, config_sha256: &str) -> std::path::PathBuf {
+    root.path(&format!("{STATE}/{config_sha256}.key"))
+}
+
+pub fn read_boot_secret(path: &std::path::Path) -> std::io::Result<(String, Token)> {
+    let text = fs::read_to_string(path)?;
+    match text.split_once('\n') {
+        Some((id, secret))
+            if id != ENROL_SECRET_ID
+                && is_valid_secret_id(id)
+                && is_valid_32_byte_base64(secret) =>
+        {
+            Ok((id.to_owned(), Token::new(secret)))
+        }
+        None if text.trim().len() >= MIN_KEY_CHARS => {
+            Ok((ENROL_SECRET_ID.to_owned(), Token::new(text)))
+        }
+        // A corrupt generation must not take over as the next boot's credential.
+        _ => Err(std::io::Error::new(
+            ErrorKind::InvalidData,
+            "invalid private boot credential",
+        )),
+    }
 }
 
 fn parse<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Error> {

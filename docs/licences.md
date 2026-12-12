@@ -4,6 +4,18 @@ Status: **draft for the owners to approve.** This is a summary of the published 
 Where it matters, ask a lawyer or the vendor. The decisions it touches are 1 (the image is built in CI and downloaded), 6
 (VSCodium and Code::Blocks only) and 14 (licence policy), in `sessions/DECISIONS.md` of the planning workspace.
 
+## Legal review of 2026-12-10 (owner decisions)
+
+- **Production releases are built from Debian only.** Develop and private builds may keep the other profiles (Ubuntu, Linux Mint):
+  they are for internal development and admin self-builds. A production release carries no Debian logos or branding and the SPI
+  non-endorsement notice in `SOURCE-OFFER.txt` (the Debian profile template, `image/profiles/debian/SOURCE-OFFER.txt.in`).
+  Required before the first production release, **not built yet:** a CI guard that refuses to publish a non-Debian profile, and an
+  audit that no Debian logo or artwork is left in the Debian image (the build already names the system Keeper OS in `os-release`
+  and GRUB).
+- **Firefox is being replaced by Chromium** (Debian main, BSD-3-Clause); a later PR does it. No branded Firefox in production releases.
+- **Not built yet, required before the first production release:** the CI archive of the exact Debian source packages (see "Source
+  offer") and the local CC BY-SA text inside the cppreference package (see "Attribution page").
+
 ## Policy (decision 14)
 
 Our code stays Apache-2.0 and its dependencies stay permissive. In the image, GPL and LGPL software is welcome when it helps, as long as
@@ -24,14 +36,19 @@ which most licences allow only on conditions. An admin building an image for the
 
 | Component | Licence | May we ship it in a published image? | What we must do |
 |---|---|---|---|
-| Ubuntu packages (kernel, tools, XFCE) | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices. Mind the trademark row below |
+| Debian packages (kernel, tools, desktop): the production base | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices |
+| **The Debian name and logos** | Trademark of Software in the Public Interest, Inc. | Not to suggest endorsement | Keep the SPI non-endorsement notice in `SOURCE-OFFER.txt`; leave out Debian logos and artwork |
+| Ubuntu packages (kernel, tools, XFCE); develop and private builds only | Mostly GPL, LGPL, MIT and other free licences | Yes | Give source access (see "Source offer"). Keep notices. Mind the trademark row below |
 | **The Ubuntu name, logos and look** | Canonical trademark and IP policy | **Only unmodified Ubuntu may carry them** | Remove the trademarks from the modified image, or get Canonical's approval (see below) |
 | **Visual Studio Code (Microsoft binary)** | Microsoft product licence | **No.** It forbids sharing, publishing or offering the software to others | Do not put it in the published image (see below) |
 | VSCodium (VS Code built without Microsoft branding) | MIT | Yes | Keep the MIT notice. Extensions come from Open VSX, not the Microsoft marketplace |
-| Linux Mint repository (`--profile mint` only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
+| Linux Mint repository (`--profile mint` only; develop and private builds only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
 | Code::Blocks | GPL v3 (SDK: LGPL v3) | Yes | Source offer, keep the notice and licence text |
-| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Not checked yet | Read the Mozilla trademark policy before shipping a branded Firefox with our policies and bookmarks |
-| OpenJDK 21, Python 3, GCC, Kotlin | GPLv2 with Classpath exception, PSF, GPL with runtime exception, Apache 2.0 | Yes in general | Not checked in detail; keep notices, source offer |
+| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Being replaced by Chromium (Debian main, BSD-3-Clause); no branded Firefox in production releases | Mozilla's policy needs prior written permission (trademark-permissions@mozilla.com) for branded Firefox with changed defaults, bookmarks or policies. Until the swap, Firefox is in develop and private builds only |
+| Chromium (Debian main) | BSD-3-Clause (plus the licences of its bundled parts, see its `copyright` file) | Yes, once it replaces Firefox | Keep the notices; managed policy goes in `/etc/chromium/policies/managed/` |
+| clangd extension (`llvm-vs-code-extensions.vscode-clangd` 0.6.0), from Open VSX | MIT | Yes | Keep the MIT notice; pinned, SHA-256 checked, auto-update off |
+| Native Debug extension (`webfreak.debug` 0.27.0), from Open VSX | Unlicense (public domain) | Yes | We patch `out/src/backend/linux/console.js` with `image/keeper/fix-debug-terminal.py` (terminal on the locked desktop); say so in the source offer |
+| OpenJDK 21, Python 3, GCC, Kotlin | GPLv2 with Classpath exception, PSF, GPL with runtime exception, Apache 2.0 | Yes in general (the software only; the documentation packages are in the table at the end of this file) | Not checked in detail; keep notices, source offer |
 | Keeper OS parts (ck-agent and the others) | Apache 2.0 (`LICENSE`) | Yes | Keep the licence file |
 
 ## Ubuntu name and modified images
@@ -87,16 +104,21 @@ Redistribution is allowed if we:
 - add no further restrictions (our network lock and desktop settings are configuration, not a restriction on the licence's rights);
 - state our changes to modified files (we modify configuration, not the programs).
 
-### Source offer (to do)
+### Source offer
 
-Put a `SOURCE-OFFER.txt` next to every published image and in `/usr/share/doc/keeper-os/`. It names the Ubuntu release and snapshot the
-image was built from (the build already records the package list in `keeper-os-<version>.packages.txt`), points to the Ubuntu source
-archive for those versions, and gives a contact address for requests. Lane A adds the file to `tools/build-image` output and the CI
-upload.
+`tools/build-image` writes a `SOURCE-OFFER.txt` from the profile's template (`image/profiles/<profile>/SOURCE-OFFER.txt.in`, or
+`image/SOURCE-OFFER.txt.in`) next to every image and into `/usr/share/doc/keeper-os/`. It names the release and snapshot the image was
+built from (the package list is in `keeper-os-<version>.packages.txt`), points to the snapshot source archive, and gives a contact
+address. The Debian template also carries the SPI non-endorsement notice and the component notices.
+
+**Not built yet, required before the first production release:** CI copies the exact Debian source packages (`.dsc`, `.orig.tar.*`,
+`.debian.tar.*`) of every production release into a storage bucket and keeps them for at least three years, so the offer does not rest
+on an upstream archive that may prune old versions. Until it exists, the template points only to snapshot.debian.org, and the offer
+must not be changed to name a bucket that is not there.
 
 ## Not covered
 
-- Mozilla trademark policy for Firefox, and the exact licences of every installed package (the package list is in the build output).
+- The exact licences of every installed package (the package list is in the build output).
 - Per-country issues, export rules, and anything about the contestants' own code.
 - JetBrains, NetBeans and Eclipse are out of scope (decision 6) and must not be in the Keeper image.
 
@@ -108,3 +130,41 @@ its licence, so the published image may carry it (decision 14). Add a row only a
 `--local-deb FILE` installs a deb the admin supplies (JetBrains, Sublime Text, Microsoft VS Code and the like). We cannot redistribute
 these, so the build refuses the flag when `GITHUB_ACTIONS` is set: they exist only in images an admin builds for their own use. This
 needs decisions 6 and 14 amended by the owners; until then the published image still carries only the default set.
+
+## Offline documentation packages for the stick
+
+The contest stick can carry an offline library of language references. A package is published only when its row below says
+**yes**. A row that says **not shipped** is left out on purpose. Read on 2026-12-08 from each project's own
+pages. This is a summary of published terms, not legal advice.
+
+| Package | Source read | Licence | May we put it on the stick? | Why, and what we must do |
+|---|---|---|---|---|
+| C and C++ reference (cppreference) | [FAQ](https://en.cppreference.com/w/Cppreference:FAQ), [CC-BY-SA text](https://en.cppreference.com/w/Cppreference:Copyright/CC-BY-SA), [archives page](https://en.cppreference.com/w/Cppreference:Archives); the [PeterFeicht fork](https://github.com/PeterFeicht/cppreference-doc) (repository and release v20250209 read, archive not opened) | CC BY-SA 3.0 Unported; the FAQ also names the GFDL (the linked text is 1.3). The fork's build scripts are GPL-3.0 | **yes** | The FAQ allows mirroring and copying. Keep the licence notice and a link back to cppreference.com on an attribution page inside the package (see below), and mark any change we make. Changed content must stay under the same licence. **Archive to use: the official HTML book of 2019-06-07 by default.** It is the one the cppreference archives page itself lists. It predates C++20 and C++23 pages, so the newer unofficial HTML book of 2025-02-09 is preferred if the build step (5a.3) opens it and confirms two things: the pages still carry the cppreference licence notice, and nothing was added under another licence. Its scripts being GPL-3.0 is not a problem, because they are a build tool and are not shipped on the stick (decision 14). Whichever archive is used, its version and URL go in the manifest |
+| Python documentation | [download page](https://docs.python.org/3/download.html), [licence page](https://docs.python.org/3/license.html) (3.15 HTML archive listed there; the archive itself was not downloaded) | Python Software Foundation License v2; code examples are also under the Zero-Clause BSD licence (since 3.8.6) | **yes** | Keep the PSF licence text and the line "Copyright © 2001 Python Software Foundation; All Rights Reserved" with the package. If we change the content, add a short summary of the changes. Zero-Clause BSD needs no notice |
+| Kotlin documentation and standard library reference | [kotlin-web-site repository](https://github.com/JetBrains/kotlin-web-site) and its LICENSE, [Kotlin repository](https://github.com/JetBrains/kotlin) and its `license` folder, the footer of kotlinlang.org | The two repositories are Apache-2.0. The site footer says Kotlin is licensed under Apache 2. **No page says which licence covers the published documentation text or the generated API reference** | **not shipped (decision 2026-12-08)** | There is no official offline copy, and the site's own build needs a private JetBrains package registry, so we cannot rebuild the documentation site. The documentation source is inside an Apache-2.0 repository, which points to yes, but nothing states it for the text itself, and trademarks and logos are not licensed. A possible route is a reference built with Dokka from a tagged Kotlin source release (Apache-2.0); Dokka's own output notices were not checked. An owner decides whether that route, written confirmation from JetBrains, or dropping Kotlin is acceptable |
+| Java SE API documentation from Oracle | [Oracle documentation redistribution policy](https://www.oracle.com/java/technologies/redistribution-policy.html), [legal notices of the Java SE 21 documentation](https://docs.oracle.com/en/java/javase/21/docs/legal/copyright.html) | Oracle's terms | **no** | The policy says the Java SE API specification is not redistributable, apart from at most 10 unaltered screenshots, and that it may be shared internally but not made available on the Internet. A stick given to contestants is outside that. Do not ship it |
+| Java API documentation built from the OpenJDK source | [OpenJDK GPLv2 with Classpath Exception](https://openjdk.org/legal/gplv2+ce.html) | The OpenJDK source is GPLv2 with the Classpath Exception | **not shipped (decision 2026-12-08)** | The source licence is clear. Whether the generated javadoc pages (the comments are part of that source, but the pages carry an Oracle copyright footer and bundled third-party scripts) may be handed out under that licence is a legal reading that was not settled from the pages available. Until an owner decides, the stick carries no Java API reference |
+
+Every package built for the stick carries a manifest line with the name, version, source URL, licence and the attribution
+text above, so the stick's documentation index can show them. Do not add a package without a row in this table.
+
+### Attribution page for the cppreference package
+
+The package carries a page `ATTRIBUTION.html`, linked from the documentation index, that says:
+
+- the content is from cppreference.com, with a link to https://en.cppreference.com;
+- it is licensed under Creative Commons Attribution-ShareAlike 3.0 Unported (https://creativecommons.org/licenses/by-sa/3.0/),
+  and also under the GNU Free Documentation License, with the **full licence texts kept inside the package** (the stick is offline,
+  so a web link is not enough; **not built yet, required before the first production release**);
+- which archive it is (name, date, where it was downloaded) and that we changed nothing in the pages, or what we did change;
+- that a changed copy must stay under the same licence.
+
+The notices already in the archive's pages stay as they are. The Python package carries the PSF licence text and its copyright
+line in the same way, so the index links one attribution entry per package.
+
+### Not shipped
+
+On 2026-12-08 the owners decided that the library carries only the C and C++ reference and the Python documentation. Kotlin
+documentation and Java API documentation built from the OpenJDK source are not shipped, so their licence questions (which licence
+covers the published Kotlin text, and whether OpenJDK-built javadoc may be redistributed) are closed for now. Oracle's Java
+documentation stays a **no**. Reopen a row only with a new decision and a new licence check.

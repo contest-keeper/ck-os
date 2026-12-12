@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Apply the Keeper files and settings to a COPY of the contest image.
-# Usage: bash apply-to-image.sh --in-place <image.img> --agent <ck-agent>
+# Usage: bash apply-to-image.sh --in-place <image.img> --agent <ck-agent> [--config-public-keys <file>]
+#   --config-public-keys: the Hub's public keys (as for tools/build-image); without them the stick applies no settings.
 #   The image file is modified: pass a copy. <ck-agent> is the static Linux build from
 #   tools/build-agent.ps1.
 # Requires Bash, debugfs, e2fsck and sfdisk. Ubuntu cloud images also need mtools.
 # On Windows, run through WSL.
 set -euo pipefail
 
-usage="usage: apply-to-image.sh --in-place <image.img> --agent <ck-agent>"
+usage="usage: apply-to-image.sh --in-place <image.img> --agent <ck-agent> [--config-public-keys <file>]"
 # The patch changes the image file itself. Never run it on the original image: make a copy
 # first, and pass --in-place to confirm that the file you name is that copy.
 if [[ "${1:-}" != --in-place ]]; then
@@ -24,6 +25,14 @@ shift
   exit 2
 }
 agent_file=${2:?$usage}
+shift 2
+# The agent applies only settings the Hub signed with a key on /etc/ck/config-public-keys. Without the option the
+# patch neither installs nor removes that list: an image that has none applies no settings (fail closed), one that
+# already has a list keeps it.
+config_public_keys=
+if [[ "${1:-}" == --config-public-keys ]]; then
+  config_public_keys=${2:?--config-public-keys requires a file of public keys}
+fi
 patch_directory=$(cd "$(dirname "$0")" && pwd)
 
 # shellcheck source-path=SCRIPTDIR
@@ -49,11 +58,18 @@ commands_file="$work_directory/commands"
 prepare_payload "$patch_directory/rootfs" "$payload_directory"
 # Added after prepare_payload, which rewrites line endings and would corrupt a program.
 add_agent_binary "$agent_file" "$payload_directory"
+if [[ -n "$config_public_keys" ]]; then
+  add_config_public_keys "$config_public_keys" "$payload_directory"
+fi
 : >"$commands_file"
 
 # 3. Plan the changes. The image is not written during these steps.
 if [[ -n "$boot_filesystem" ]]; then
   prepare_cloud_payload "$patch_directory" "$payload_directory"
+  # This payload replaces policies.json, so the saved copy from before the patch must go: ck-config would rebuild the
+  # policies from it and drop the new ones. Without a cloud payload policies.json stays, and so does its copy.
+  printf 'rm /usr/lib/firefox/distribution/policies.json.ck-image
+' >>"$commands_file"
   boot_payload="$work_directory/bootfs"
   boot_commands="$work_directory/boot-commands"
   prepare_cloud_grub "$boot_filesystem" "$payload_directory" "$boot_payload"
@@ -76,7 +92,9 @@ queue_enabled_service ck-netlock.service sysinit.target "$commands_file"
 queue_direct_dns "$commands_file"
 queue_enabled_service ck-selftest.service multi-user.target "$commands_file"
 queue_enabled_service ck-uplink.service multi-user.target "$commands_file"
+queue_enabled_service ck-boot-marker.service multi-user.target "$commands_file"
 queue_enabled_service ck-capture.service multi-user.target "$commands_file"
+queue_enabled_service ck-bluetooth-record.service multi-user.target "$commands_file"
 queue_efi_permissions "$filesystem" "$work_directory" "$commands_file"
 if [[ -z "$boot_filesystem" ]]; then
   queue_squid_include "$filesystem" "$work_directory" "$commands_file"
@@ -105,7 +123,9 @@ verify_enabled_service ck-netlock.service sysinit.target "$filesystem" || verifi
 verify_direct_dns "$filesystem" || verification_failed=1
 verify_enabled_service ck-selftest.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-uplink.service multi-user.target "$filesystem" || verification_failed=1
+verify_enabled_service ck-boot-marker.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-capture.service multi-user.target "$filesystem" || verification_failed=1
+verify_enabled_service ck-bluetooth-record.service multi-user.target "$filesystem" || verification_failed=1
 verify_squid_include "$filesystem" || verification_failed=1
 verify_efi_permissions "$filesystem" || verification_failed=1
 if [[ -z "$boot_filesystem" ]]; then

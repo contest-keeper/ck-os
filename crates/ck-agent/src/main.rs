@@ -7,13 +7,22 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ck_agent_config::{
-    Error, Root, Trust, apply_basics, apply_branding, apply_files, bluetooth_unblock_needed,
-    finish_bluetooth_unblock, load_for_boot, write_trust,
+    Error, Root, Trust, apply_basics, apply_branding, apply_docs, apply_files,
+    apply_saved_replacement, block_bluetooth_wanted, bluetooth_unblock_needed, clear_docs_cache,
+    clear_docs_ready, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
+    write_trust,
 };
-use ck_agent_uplink::{Queue, Uplink, recorder_state};
+use ck_agent_uplink::{QUEUE_FOLDER, Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
 
 mod admin_account;
+mod alerts;
+mod bluetooth;
+mod connectivity;
+mod countdown;
+mod devices;
+mod fallback;
+mod fallback_actions;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -21,8 +30,6 @@ mod self_test;
 /// The settings file is missing, so the image keeps its defaults. The service treats this
 /// differently from a real failure.
 const EXIT_NO_SETTINGS: u8 = 3;
-/// Where waiting events are kept, below the root.
-const QUEUE_FOLDER: &str = "var/lib/ck/queue";
 /// Where the contestant's messages window connects; systemd makes the folder on the stick.
 const MESSAGES_SOCKET: &str = "run/ck-messages/socket";
 const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -32,7 +39,7 @@ const ENROLMENT_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
     name = "ck-agent",
     version,
     about = "The Contest Keeper agent on the stick",
-    long_about = "The Contest Keeper agent on the stick. Supports Keeper OS enrolment schema 3. Checks settings signatures (signed settings 1)."
+    long_about = "The Contest Keeper agent on the stick. Supports Keeper OS enrolment schema 3. Checks settings signatures (signed settings 1). Unpacks signed archives (offline docs 1)."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -41,6 +48,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the countdown text for the desktop panel.
+    Countdown {
+        /// Emit the one-line XFCE panel markup instead of opening the countdown window.
+        #[arg(long)]
+        line: bool,
+    },
     /// Read the admin's settings from the CKCONFIG partition and apply them to this machine
     ApplyConfig {
         /// The folder that stands for `/` (only for tests; the stick uses `/`)
@@ -56,11 +69,19 @@ enum Command {
         #[arg(long)]
         once: bool,
     },
+    /// Apply or clean up the temporary network policy through the root systemd service.
+    Fallback { action: fallback_actions::Action },
     /// Upload a batch of completed recordings and apply local retention
     UploadRecordings {
         /// The folder that stands for / in tests
         #[arg(long, default_value = "/")]
         root: PathBuf,
+    },
+    /// Encrypt one recording from standard input to standard output.
+    EncryptRecording {
+        /// The age X25519 public key from the stick's settings.
+        #[arg(long)]
+        recipient: String,
     },
     /// Add an event to the queue `uplink` sends from, for tools and tests
     Enqueue {
@@ -106,6 +127,8 @@ enum Command {
 const PROXY_LOG: &str = "var/log/squid/access.log";
 /// Where the place reached in that log is kept, so a restart does not send it again.
 const NETWORK_STATE: &str = "var/lib/ck/netlog/offset";
+/// The `VJudge` run ids this stick submitted: written by the capture service, read by the alerts.
+const VJUDGE_RUNS: &str = "var/lib/ck/netlog/vjudge-runs";
 const NETWORK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn main() -> ExitCode {
@@ -117,9 +140,12 @@ fn main() -> ExitCode {
         .init();
 
     match cli.command {
+        Command::Countdown { line } => countdown::show(line),
         Command::ApplyConfig { root } => apply_config(&Root::new(root)),
         Command::Uplink { root, once } => uplink(&root, once),
+        Command::Fallback { action } => fallback_actions::run(action),
         Command::UploadRecordings { root } => upload_recordings(&root),
+        Command::EncryptRecording { recipient } => encrypt_recording(&recipient),
         Command::Enqueue {
             root,
             kind,
@@ -140,10 +166,22 @@ fn main() -> ExitCode {
 }
 
 fn apply_config(root: &Root) -> ExitCode {
+    let docs_ready = clear_docs_ready(root)
+        .inspect_err(|error| {
+            tracing::warn!("cannot clear the offline documentation marker: {error}");
+        })
+        .is_ok();
+    if let Err(error) = apply_saved_replacement(root) {
+        tracing::error!("the saved list of allowed sites was not applied: {error}");
+    }
     let booted = match load_for_boot(root) {
         Ok(booted) => booted,
         Err(Error::SettingsMissing(path)) => {
             tracing::error!("no settings at {path}; keeping the image defaults");
+            // Whatever was recorded before must not keep saying the settings are verified.
+            if let Err(error) = mark_missing_if_recorded(root) {
+                tracing::error!("cannot keep what the settings check found: {error}");
+            }
             return ExitCode::from(EXIT_NO_SETTINGS);
         }
         Err(Error::SettingsRejected { sha256, reason }) => {
@@ -182,9 +220,20 @@ fn apply_config(root: &Root) -> ExitCode {
         tracing::error!("placing the files failed: {error}");
         failed = true;
     }
+    if docs_ready {
+        // A refused or missing file keeps the last verified cache; only a stick with no key to check clears it.
+        let result = match booted.trust {
+            Trust::Verified => apply_docs(root, &loaded),
+            Trust::Unchecked => clear_docs_cache(root),
+            _ => Ok(()),
+        };
+        if let Err(error) = result {
+            tracing::warn!("offline documentation is unavailable: {error}");
+        }
+    }
     if root.is_real_root() {
         set_running_hostname(&loaded.config.computer_name());
-        if loaded.config.settings.block_bluetooth {
+        if block_bluetooth_wanted(root, loaded.config.settings.block_bluetooth) {
             block_bluetooth();
         } else if bluetooth_unblock_needed(root) {
             if unblock_bluetooth() {
@@ -240,66 +289,39 @@ fn set_admin_password(hash: Option<&str>) {
 
 /// Makes udev read the rules `apply-config` wrote and run them on the devices that are already there.
 fn apply_usb_storage_rules() {
-    let mut activated = true;
     for arguments in [
         &["control", "--reload"][..],
         &["trigger", "--subsystem-match=usb", "--action=add"][..],
         &["settle", "--timeout=20"][..],
     ] {
-        match std::process::Command::new("udevadm")
-            .args(arguments)
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                activated = false;
-                tracing::warn!("udevadm {} failed ({status})", arguments[0]);
-            }
-            Err(error) => {
-                activated = false;
-                tracing::warn!("cannot run udevadm, USB storage is not blocked: {error}");
-            }
-        }
-        // Without a running udev the later steps would only wait for events that never come.
-        if !activated {
-            break;
+        if let Err(error) = hub_commands::run("udevadm", arguments) {
+            // Without a running udev the later steps would only wait for events that never come.
+            tracing::warn!("USB storage is not blocked: {error}");
+            return;
         }
     }
-    if activated {
-        tracing::info!("USB storage blocked, except the stick itself");
-    }
+    tracing::info!("USB storage blocked, except the stick itself");
 }
 
 /// Switches Bluetooth off for this boot. It runs at every boot, because the radio's state is not
 /// kept across reboots on every machine. A machine without the tool or a radio is not an error.
 fn block_bluetooth() {
-    match std::process::Command::new("rfkill")
-        .args(["block", "bluetooth"])
-        .status()
-    {
-        Ok(status) if status.success() => tracing::info!("Bluetooth blocked"),
-        Ok(status) => tracing::warn!("rfkill could not block Bluetooth ({status})"),
-        Err(error) => tracing::warn!("cannot run rfkill, Bluetooth is not blocked: {error}"),
+    match hub_commands::run("rfkill", &["block", "bluetooth"]) {
+        Ok(()) => tracing::info!("Bluetooth blocked"),
+        Err(error) => tracing::warn!("Bluetooth is not blocked: {error}"),
     }
 }
 
 /// Switches Bluetooth on again when an earlier boot blocked it and the settings no longer ask for it.
 /// `true` when the radio is on again (or there is none to switch).
 fn unblock_bluetooth() -> bool {
-    match std::process::Command::new("rfkill")
-        .args(["unblock", "bluetooth"])
-        .status()
-    {
-        Ok(status) if status.success() => {
+    match hub_commands::run("rfkill", &["unblock", "bluetooth"]) {
+        Ok(()) => {
             tracing::info!("Bluetooth unblocked");
             true
         }
-        Ok(status) => {
-            tracing::warn!("rfkill could not unblock Bluetooth ({status})");
-            false
-        }
         Err(error) => {
-            tracing::warn!("cannot run rfkill, Bluetooth stays as it is: {error}");
+            tracing::warn!("Bluetooth stays as it is: {error}");
             false
         }
     }
@@ -308,13 +330,9 @@ fn unblock_bluetooth() -> bool {
 /// Makes `NetworkManager` read the connection files again, so the venue network is known even when
 /// `NetworkManager` started before the agent. No password is on the command line.
 fn reload_network_connections() {
-    match std::process::Command::new("nmcli")
-        .args(["connection", "reload"])
-        .status()
-    {
-        Ok(status) if status.success() => tracing::info!("network connections reloaded"),
-        Ok(status) => tracing::warn!("nmcli could not reload the connections ({status})"),
-        Err(error) => tracing::warn!("cannot run nmcli: {error}"),
+    match hub_commands::run("nmcli", &["connection", "reload"]) {
+        Ok(()) => tracing::info!("network connections reloaded"),
+        Err(error) => tracing::warn!("the connections were not reloaded: {error}"),
     }
 }
 
@@ -353,7 +371,7 @@ fn capture(
         &listener,
         Box::new(ck_capture::Rules(vec![
             Box::new(ck_capture::Codeforces::new(observe)),
-            Box::new(ck_capture::Vjudge::new()),
+            Box::new(ck_capture::Vjudge::new().keeping_runs_in(root.join(VJUDGE_RUNS))),
         ])),
         sink,
         Box::new(Shared(events)),
@@ -373,7 +391,10 @@ fn follow_proxy_log(root: &std::path::Path, events: &std::sync::Arc<dyn ck_captu
     let log = root.join(PROXY_LOG);
     let state = root.join(NETWORK_STATE);
     let events = std::sync::Arc::clone(events);
-    let since = time::OffsetDateTime::now_utc().unix_timestamp() - uptime_seconds(root);
+    let uptime = i64::try_from(ck_agent_uplink::uptime_seconds(root)).unwrap_or(i64::MAX);
+    let since = time::OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .saturating_sub(uptime);
     std::thread::spawn(move || {
         ck_capture::follow_network(&log, &state, since, &events, NETWORK_INTERVAL);
     });
@@ -384,15 +405,18 @@ fn now() -> ck_protocol::Timestamp {
     ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc())
 }
 
-/// Seconds since the machine started, so lines of an earlier boot in the log are not reported.
-fn uptime_seconds(root: &std::path::Path) -> i64 {
-    let text = std::fs::read_to_string(root.join("proc/uptime")).unwrap_or_default();
-    // "12345.67 54321.00": the first number is the uptime.
-    let seconds = text
-        .split_whitespace()
-        .next()
-        .and_then(|n| n.split('.').next());
-    seconds.and_then(|n| n.parse().ok()).unwrap_or(0)
+/// What runs beside the heartbeats: the messages window, the proxy alerts and the Bluetooth alerts.
+fn watch_in_background(
+    root: &std::path::Path,
+    uplink: &Uplink,
+    once: bool,
+) -> bluetooth::SharedTraffic {
+    if once {
+        return bluetooth::SharedTraffic::default();
+    }
+    answer_messages(root, uplink);
+    alerts::watch(root, &root.join(PROXY_LOG), &root.join(VJUDGE_RUNS));
+    bluetooth::watch(root)
 }
 
 /// Lets two threads use the one queue.
@@ -410,8 +434,6 @@ struct QueuedEvents {
     queue: Queue,
     stick: ck_protocol::StickId,
     boot: String,
-    /// The queue's chain state is read and written again for each event: one at a time.
-    one_at_a_time: std::sync::Mutex<()>,
 }
 
 impl ck_capture::EventSink for QueuedEvents {
@@ -421,7 +443,7 @@ impl ck_capture::EventSink for QueuedEvents {
             ck_capture::EventKind::Submission => ck_protocol::EventKind::Submission,
             ck_capture::EventKind::Network => ck_protocol::EventKind::Network,
         };
-        let _guard = self.one_at_a_time.lock().map_err(|e| e.to_string())?;
+        // Serialized by `LazyEvents::ready`'s mutex so the queue's hash chain stays ordered.
         self.queue
             .push(&self.stick, &self.boot, kind, payload, now())
             .map(|_| ())
@@ -440,13 +462,12 @@ struct LazyEvents {
 impl LazyEvents {
     fn open(&self) -> Result<QueuedEvents, String> {
         let uplink = Uplink::load(&self.root).map_err(|e| e.to_string())?;
-        let queue = Queue::open(self.root.join(QUEUE_FOLDER)).map_err(|e| e.to_string())?;
+        let queue = Queue::open_system(&self.root).map_err(|e| e.to_string())?;
         let (stick, boot) = uplink.identity();
         Ok(QueuedEvents {
             queue,
             stick: stick.clone(),
             boot: boot.to_owned(),
-            one_at_a_time: std::sync::Mutex::new(()),
         })
     }
 }
@@ -490,7 +511,11 @@ fn self_test(
         tracing::info!("not a test machine, no self-test report");
         return ExitCode::SUCCESS;
     }
-    let report = self_test::collect(root, &self_test::systemctl_state);
+    let report = self_test::collect(
+        root,
+        &self_test::systemctl_state,
+        &hub_commands::capture_for,
+    );
     let block = ck_selftest::to_serial_block(&report);
     let written = match serial {
         Some(port) => OpenOptions::new()
@@ -525,6 +550,9 @@ fn upload_recordings(root: &std::path::Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(error) = uplink.upload_evidence() {
+        tracing::warn!("evidence upload will retry later: {error}");
+    }
     match uplink.upload_recordings() {
         Ok(sent) => {
             if sent > 0 {
@@ -539,8 +567,22 @@ fn upload_recordings(root: &std::path::Path) -> ExitCode {
     }
 }
 
+fn encrypt_recording(recipient: &str) -> ExitCode {
+    match ck_agent_uplink::encrypt_recording(
+        recipient,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("cannot encrypt recording: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
-    let mut uplink = match Uplink::load(root) {
+    let uplink = match Uplink::load(root) {
         Ok(uplink) => uplink,
         // An unconfigured stick has nothing to report; stopping quietly keeps the service from
         // being restarted again and again.
@@ -553,22 +595,44 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let window = uplink.contest_window();
+    let countdown = countdown::Display::new(root, window, once);
     let Some(url) = uplink.url() else {
         tracing::info!("the settings name no server, so nothing is reported");
+        while !once && window.is_some() {
+            std::thread::park();
+        }
         return ExitCode::SUCCESS;
     };
+    report_uplink(root, once, uplink, &url, countdown)
+}
+
+#[allow(clippy::too_many_lines)] // A report round orders the session, heartbeat, commands and events.
+fn report_uplink(
+    root: &std::path::Path,
+    once: bool,
+    mut uplink: Uplink,
+    url: &str,
+    mut countdown: countdown::Display<'_>,
+) -> ExitCode {
     tracing::info!(%url, "reporting to the Hub");
-    let queue = match Queue::open(root.join(QUEUE_FOLDER)) {
-        Ok(queue) => Some(queue),
+    let queue = match Queue::open_system(root) {
+        Ok(queue) => Some(std::sync::Arc::new(queue)),
         Err(error) => {
             tracing::warn!("events cannot be queued, only heartbeats are sent: {error}");
             None
         }
     };
 
-    if !once {
-        answer_messages(root, &uplink);
-    }
+    report_boot(root, queue.as_deref(), &uplink);
+    let self_tests = queue.as_ref().and_then(|queue| {
+        self_test::Scheduler::new(root, queue, uplink.identity(), uplink.contest_window())
+    });
+    let executor = hub_commands::SystemExecutor {
+        self_tests: self_tests.as_ref(),
+    };
+    let mut connectivity =
+        connectivity::Collector::new(root, watch_in_background(root, &uplink, once));
     if !enrolled(&uplink, once) {
         return ExitCode::FAILURE;
     }
@@ -577,13 +641,63 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
     // Rounds in a row in which neither the heartbeat nor any event got through.
     let mut stuck = 0_u32;
     let mut notice = offline::Notice::default();
+    let mut device_reports = devices::Reporter::default();
+    let mut fallback = fallback::Monitor::default();
+    let fallback_queue = queue
+        .as_deref()
+        .filter(|_| fallback_actions::supported(root));
     loop {
+        if let Some(queue) = fallback_queue {
+            uplink.set_fallback_proxy(fallback.close_at_deadline(
+                queue,
+                &uplink,
+                uplink.contest_window(),
+                countdown.offset_ms(),
+            ));
+        }
+        if let Err(error) =
+            uplink.maintain_session(queue.as_deref(), now(), std::time::Instant::now())
+        {
+            tracing::warn!("the stick session will retry: {error}");
+        }
         let running = self_test::systemctl_state("ck-recorder").active == "active";
-        let heartbeat = uplink.next_heartbeat(
-            now(),
-            recorder_state(root, uplink.recording_mode(), running),
-        );
-        let result = uplink.send_heartbeat(&url, &heartbeat);
+        let recorder = recorder_state(root, uplink.recording_mode(), running);
+        let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_deref());
+        heartbeat.connectivity = Some(connectivity.collect());
+        heartbeat.clock_offset_ms = countdown.offset_ms();
+        if queue.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::COUNTDOWN.to_owned());
+        }
+        // The digest is only sent with the means to report the inventory it stands for.
+        if let Some(queue) = &queue {
+            heartbeat.devices_sha256 = device_reports.round(root, queue, uplink.identity());
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::DEVICES.to_owned());
+        }
+        if self_tests.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::SELF_TEST.to_owned());
+        }
+        if fallback_queue.is_some() {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::FALLBACK.to_owned());
+        }
+        if queue.is_some() && ck_agent_uplink::screen_unlock_supported(root) {
+            heartbeat
+                .capabilities
+                .push(ck_protocol::capability::PAUSE.to_owned());
+        }
+        let sent_at = now();
+        let result = uplink.send_heartbeat(url, &heartbeat);
+        let received = countdown::midpoint(sent_at, now());
+        if let Some(tests) = &self_tests {
+            tests.after_heartbeat(result.as_ref().ok(), heartbeat.protection, now());
+        }
         // Say it once when reporting starts to fail and once when it works again, not every 15 s.
         match &result {
             Ok(_) if failing => {
@@ -604,33 +718,34 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
         if let (Ok(reply), Some(queue)) = (&result, &queue)
             && !reply.commands.is_empty()
         {
-            let ran = uplink.process_commands(
-                queue,
-                &reply.commands,
-                now(),
-                &hub_commands::SystemExecutor,
-            );
+            // Unsigned Hub time corrects the display only, never command freshness.
+            let ran = uplink.process_commands(queue, &reply.commands, now(), &executor);
             tracing::info!(received = reply.commands.len(), ran, "Hub commands handled");
         }
-        let mut delivered = false;
-        if let (Some(queue), Some(events_url)) = (&queue, uplink.events_url()) {
-            match uplink.flush(queue, &events_url) {
-                Ok(0) => {}
-                Ok(sent) => {
-                    delivered = true;
-                    tracing::info!(sent, "events delivered to the Hub");
-                }
-                Err(error) => {
-                    tracing::warn!("events are waiting, the Hub did not take them: {error}");
-                }
-            }
+        if let Some(queue) = &queue {
+            uplink.end_pause_if_due(queue, &executor, now());
         }
+        let window = uplink.contest_window();
+        let hub = result.as_ref().ok().and_then(|reply| reply.hub_time);
+        countdown.update(window, hub, received);
+        if let Some(tests) = &self_tests {
+            tests.set_window(window);
+        }
+        if once && let Some(tests) = &self_tests {
+            tests.finish_once();
+        }
+        let delivered = flush_events(&uplink, queue.as_deref());
         if once {
             return if result.is_ok() {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
             };
+        }
+        let heard = (result.as_ref().err(), delivered, countdown.offset_ms());
+        if let Some(queue) = fallback_queue {
+            uplink
+                .set_fallback_proxy(fallback.after_heartbeat(root, &uplink, queue, window, heard));
         }
         // Events that still get through (after the contest, when heartbeats are refused) keep the pace.
         stuck = if result.is_ok() || delivered {
@@ -647,7 +762,36 @@ fn uplink(root: &std::path::Path, once: bool) -> ExitCode {
                 hub_commands::tell_contestant,
             );
         }
-        std::thread::sleep(uplink.wait_after(stuck));
+        let wait = uplink.session_wait(std::time::Instant::now(), uplink.wait_after(stuck));
+        std::thread::sleep(fallback.wait(wait, window, countdown.offset_ms()));
+    }
+}
+
+fn flush_events(uplink: &Uplink, queue: Option<&Queue>) -> bool {
+    let (Some(queue), Some(url)) = (queue, uplink.events_url()) else {
+        return false;
+    };
+    match uplink.flush(queue, &url) {
+        Ok(0) => false,
+        Ok(sent) => {
+            tracing::info!(sent, "events delivered to the Hub");
+            true
+        }
+        Err(error) => {
+            tracing::warn!("events are waiting, the Hub did not take them: {error}");
+            false
+        }
+    }
+}
+
+/// First in the chain of this boot, before the watchers queue anything of their own.
+// shortcut: ck-capture is another process and may queue a network report first; the Hub does not need
+// the Boot event to be sequence 1.
+fn report_boot(root: &std::path::Path, queue: Option<&Queue>, uplink: &Uplink) {
+    let Some(queue) = queue else { return };
+    let (stick, boot_id) = uplink.identity();
+    if let Some(event) = ck_agent_uplink::report_boot(root, queue, stick, boot_id, now()) {
+        tracing::info!(seq = event.seq, "boot reported");
     }
 }
 
@@ -683,7 +827,7 @@ fn answer_messages(root: &std::path::Path, uplink: &Uplink) {
         if !socket.parent().is_some_and(std::path::Path::is_dir) {
             return;
         }
-        let served = Queue::open(root.join(QUEUE_FOLDER))
+        let served = Queue::open_system(root)
             .map_err(|e| e.to_string())
             .and_then(|queue| {
                 ck_agent_uplink::serve_messages(&socket, contestant_group(root), uplink.desk(queue))
@@ -714,7 +858,7 @@ fn enqueue(root: &std::path::Path, kind: &str, payload: &str) -> ExitCode {
         }
     };
     let result = Uplink::load(root).and_then(|uplink| {
-        let queue = Queue::open(root.join(QUEUE_FOLDER))?;
+        let queue = Queue::open_system(root)?;
         let (stick, boot) = uplink.identity();
         queue.push(stick, boot, kind, payload, now())
     });

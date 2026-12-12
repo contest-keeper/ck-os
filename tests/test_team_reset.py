@@ -20,10 +20,11 @@ STUBS = {
     "ipcs": '#!/bin/sh\nprintf "shmid perms cuid cgid uid gid\n7 600 contestant x contestant x\n8 600 root x root x\n"\n',
     "sleep": "#!/bin/sh\n",
 }
-for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync"):
+for name in ("systemctl", "loginctl", "pkill", "userdel", "useradd", "passwd", "gpasswd", "chage", "ipcrm", "chmod", "sync", "ck-quota"):
     STUBS[name] = LOG
 # Nothing is active unless a test says so (3 is systemctl's "inactive").
 STUBS["systemctl"] = LOG + '[ "$1" != is-active ] || { echo inactive; exit 3; }\n'
+STUBS["userdel"] = LOG + '[ -z "$CK_USERDEL_FAIL" ] || exit 4\n'  # exits 4 when a test asks
 # mv is logged and then really done, so the order of the rename and the syncs can be checked.
 STUBS["mv"] = LOG + 'exec /bin/mv "$@"\n'
 
@@ -45,13 +46,25 @@ class TeamResetTests(unittest.TestCase):
         self.calls = base / "calls.log"
         self.calls.write_text("")
 
-    def run_reset(self, account=True):
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
+    def run_reset(self, account=True, **extra):
+        env = dict(os.environ, **extra, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
                    CK_CALLS=str(self.calls), CK_ACCOUNT="yes" if account else "")
         return subprocess.run(["bash", str(SCRIPT)], env=env, cwd=self.root, capture_output=True, text=True)
 
     def calls_text(self):
         return self.calls.read_text()
+
+    def test_the_disk_limit_is_worked_out_again_after_the_new_account_exists(self):
+        self.assertEqual(self.run_reset().returncode, 0)
+        calls = self.calls_text().splitlines()
+        useradd = next(i for i, line in enumerate(calls) if line.startswith("useradd"))
+        self.assertIn("ck-quota", [line.strip() for line in calls[useradd + 1:]])
+
+    def test_a_failed_quota_run_does_not_stop_the_reset(self):
+        (self.bin / "ck-quota").write_text("#!/bin/sh\nexit 1\n")
+        result = self.run_reset()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ck-quota ended with status", result.stderr)
 
     def test_a_reset_during_a_hub_lock_ends_the_lock(self):
         marker = self.root / "run/ck-screen/session"
@@ -98,6 +111,15 @@ class TeamResetTests(unittest.TestCase):
         self.assertNotIn("userdel", self.calls_text())
         self.assertNotIn("gpasswd", self.calls_text())
 
+    def test_a_failed_userdel_is_said_and_the_cleanup_still_runs(self):
+        leftover = self.root / "home/contestant/file"
+        leftover.write_text("x")
+        result = self.run_reset(CK_USERDEL_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("userdel contestant ended with status 4", result.stderr)
+        self.assertFalse(leftover.exists())
+        self.assertNotIn("userdel", self.run_reset().stderr)
+
     def test_a_reset_removes_what_userdel_leaves_for_the_next_team(self):
         crontab = self.root / "var/spool/cron/crontabs/contestant"
         linger = self.root / "var/lib/systemd/linger/contestant"
@@ -110,15 +132,25 @@ class TeamResetTests(unittest.TestCase):
         team.write_text("Old team")
         person = history.with_name("person")
         person.write_text("Old person")
+        identity = history.with_name("identity")
+        identity.write_text("name" + chr(10) + "Old person")
+        identity_pending = history.with_name("identity.pending")
+        identity_pending.write_text("name" + chr(10) + "Old person")
+        runs = self.root / "var/lib/ck/netlog/vjudge-runs"
+        runs.parent.mkdir(parents=True)
+        runs.write_text("111" + chr(10))
         # The cleanup must name its files exactly: an unrelated file in the working directory stays.
         (self.root / "n").write_text("keep")
         result = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(crontab.exists())
+        self.assertFalse(runs.exists(), "the next team could open this team's solutions unflagged")
         self.assertFalse(linger.exists())
         self.assertFalse(history.exists(), "the next team would read these messages")
         self.assertFalse(team.exists(), "the next team would not be asked for its name")
         self.assertFalse(person.exists(), "the next team would see the old contestant's name")
+        self.assertFalse(identity.exists(), "the next contestant would not be asked for a name")
+        self.assertFalse(identity_pending.exists(), "pending identity marker stayed behind")
         self.assertTrue((self.root / "n").exists())
         calls = self.calls_text()
         self.assertLess(calls.index("systemctl stop ck-uplink.service"), calls.index("userdel"),
@@ -127,6 +159,29 @@ class TeamResetTests(unittest.TestCase):
                         "the agent started without the contestant group, so its messages socket is root only")
         self.assertIn("ipcrm -m 7", calls)
         self.assertNotIn("ipcrm -m 8", calls, "another account's shared memory was removed")
+
+    def test_a_reset_wipes_recordings_events_and_proxy_logs_but_not_the_counter(self):
+        files = {}
+        for name in ("var/lib/ck/recordings/upload-ready/a/x.mkv", "var/lib/ck/queue/event-000000000001.json",
+                     "var/lib/ck/queue/event-000000000002.sent", "var/lib/ck/queue/event-000000000003.refused",
+                     "var/lib/ck/queue/state.json", "var/lib/ck/queue/.lock", "var/log/squid/access.log",
+                     "var/log/squid/access.log.1", "var/log/squid/cache.log", "var/log/squid/access.log-20261210"):
+            files[name] = self.root / name
+            files[name].parent.mkdir(parents=True, exist_ok=True)
+            files[name].write_text("secret")
+        result = self.run_reset()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("var/lib/ck/recordings/upload-ready/a/x.mkv", "var/lib/ck/queue/event-000000000001.json",
+                     "var/lib/ck/queue/event-000000000002.sent", "var/lib/ck/queue/event-000000000003.refused",
+                     "var/log/squid/access.log.1", "var/log/squid/access.log-20261210"):
+            self.assertFalse(files[name].exists(), name)
+        for name in ("var/lib/ck/queue/state.json", "var/lib/ck/queue/.lock"):
+            self.assertTrue(files[name].exists(), name)
+        for name in ("var/log/squid/access.log", "var/log/squid/cache.log"):
+            self.assertEqual(files[name].read_text(), "", name)
+        calls = self.calls_text()
+        self.assertLess(calls.index("systemctl stop ck-recorder.service"), calls.index("userdel"))
+        self.assertLess(calls.index("useradd"), calls.index("systemctl start ck-uplink.service ck-recorder.service ck-recording-upload.timer"))
 
     def test_a_reset_after_a_power_cut_between_userdel_and_useradd_still_makes_the_account(self):
         first = self.run_reset()  # saves the uid

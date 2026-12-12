@@ -14,6 +14,7 @@ on:
       - 'image/**'
       - 'tools/build-image'
       - 'tools/qemu-smoke'
+      - 'tools/perf-guest.sh'
       - 'tools/ci-test-config-keys'
   push:
     branches: [develop]
@@ -22,6 +23,7 @@ on:
       - 'image/**'
       - 'tools/build-image'
       - 'tools/qemu-smoke'
+      - 'tools/perf-guest.sh'
       - 'tools/ci-test-config-keys'
   workflow_dispatch:
 
@@ -32,50 +34,14 @@ defaults:
   run:
     shell: bash
 
+# A new push to a pull request stops the old image builds (six 10-minute jobs); runs on develop get a group of their own, so none is cut short or replaced while it waits.
+concurrency:
+  group: image-profiles-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  profile:
-    name: ${{ matrix.name }}
+  build-agent:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The Ubuntu archive snapshot server answers slowly to the runners at times (the package install of
-          # the image took over 20 minutes and never finished). A boot test does not need the pinned snapshot, so
-          # it takes the archive mirror the runners themselves use. The published image (keeper-image.yml) still
-          # builds from the snapshot.
-          - name: ubuntu
-            profile: ubuntu
-            checks: true
-            modes: all
-            mirror: http://azure.archive.ubuntu.com/ubuntu
-          - name: debian
-            profile: debian
-            checks: false
-            modes: all
-            mirror: ''
-          - name: mint
-            profile: mint
-            checks: false
-            modes: all
-            mirror: http://azure.archive.ubuntu.com/ubuntu
-          # Protected variants. UEFI only, so no BIOS boot.
-          - name: debian-readonly
-            profile: debian
-            checks: false
-            build: --read-only-root
-            modes: layout
-          - name: debian-verity
-            profile: debian
-            checks: false
-            build: --verity
-            modes: verity tamper
-          - name: debian-signed
-            profile: debian
-            checks: false
-            build: --verity --uki
-            modes: signed refused tamper
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,6 +58,85 @@ jobs:
           shared-key: ck-os-agent
       - name: Build the static agent
         run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ck-agent-musl
+          path: target/x86_64-unknown-linux-musl/release/ck-agent
+          if-no-files-found: error
+
+  profile:
+    needs: build-agent
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The Ubuntu archive snapshot server answers slowly to the runners at times (the package install of
+          # the image took over 20 minutes and never finished). A boot test does not need the pinned snapshot, so
+          # it takes the archive mirror the runners themselves use. The published image (keeper-image.yml) still
+          # builds from the snapshot.
+          - name: ubuntu
+            profile: ubuntu
+            checks: true
+            modes: all
+            mirror: http://azure.archive.ubuntu.com/ubuntu
+          # The timing run is the longest step, so it gets its own job and runs next to the boots and checks.
+          - name: ubuntu-perf
+            profile: ubuntu
+            perf: true
+            checks: false
+            modes: ''
+            mirror: http://azure.archive.ubuntu.com/ubuntu
+          - name: debian
+            profile: debian
+            perf: true
+            checks: false
+            modes: all
+            mirror: ''
+          - name: mint
+            profile: mint
+            perf: true
+            checks: false
+            modes: all
+            mirror: http://azure.archive.ubuntu.com/ubuntu
+          # Protected variants. UEFI only, so no BIOS boot.
+          - name: debian-readonly
+            profile: debian
+            checks: false
+            build: --read-only-root
+            modes: layout
+          - name: debian-verity
+            profile: debian
+            checks: false
+            build: --verity
+            modes: verity tamper
+            # The same memory as debian-toram's timing run, so the two can be compared.
+            perf: true
+            perf_mem: 10240
+          # The root copied into memory at boot. verity (3 GiB) checks the fallback to the stick.
+          - name: debian-toram
+            profile: debian
+            checks: false
+            build: --toram
+            modes: toram tamper-toram verity
+            perf: true
+            perf_mem: 10240
+          - name: debian-signed
+            profile: debian
+            checks: false
+            build: --verity --uki
+            modes: signed refused tamper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ck-agent-musl
+          path: target/x86_64-unknown-linux-musl/release
+      - run: chmod +x target/x86_64-unknown-linux-musl/release/ck-agent
       - name: Install Linux image and VM tools
         run: |
           sudo apt-get update
@@ -115,7 +160,10 @@ jobs:
           # stuck package script or download shows up in the job log, then stop the job instead of waiting an hour.
           (
             set +e # the step runs with errexit and pipefail; a failed diagnostic must not skip the pkill below
-            sleep 1500
+            sleep 1500 &
+            sleep_pid=$!
+            trap 'kill "$sleep_pid" 2>/dev/null || true' EXIT
+            wait "$sleep_pid" || exit 0
             echo "::warning::the image build is still running after 25 minutes; process list follows"
             ps -eo pid,ppid,etime,stat,wchan:24,args --forest | cut -c1-200
             sudo ss -tinp 2>/dev/null | grep -A1 ':443' | head -30
@@ -125,6 +173,7 @@ jobs:
             sudo pkill -f tools/build-image
           ) &
           watchdog=$!
+          trap 'kill "$watchdog" 2>/dev/null || true' EXIT
           args=()
           for arg in $BUILD_ARGS; do
             if [[ $arg == --uki ]]; then
@@ -139,23 +188,66 @@ jobs:
           sudo env CK_CACHE="$CK_CACHE" CK_MIRROR="${{ matrix.mirror }}" tools/build-image --profile "${{ matrix.profile }}" --no-compress --out "$RUNNER_TEMP/image" \
             --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
             --config-public-keys tools/ci-test-config-keys --serial-console --debug-login "${args[@]}"
-          kill "$watchdog"
+          kill "$watchdog" 2>/dev/null || true
+          wait "$watchdog" 2>/dev/null || true
       - name: Boot in QEMU
+        if: matrix.modes != ''
         env:
           MODES: ${{ matrix.modes }}
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
-          failed=0
-          for mode in $MODES; do
-            # signed boots with the job's certificate enrolled in the firmware; refused and tamper must NOT reach a login.
+          read -r -a boot_modes <<< "$MODES"
+          if (( ${#boot_modes[@]} == 1 )); then
+            timeout=360
+            [[ ${boot_modes[0]} == refused || ${boot_modes[0]} == tamper* ]] && timeout=150
+            sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "${boot_modes[0]}" "$timeout"
+            exit $?
+          fi
+          # A toram guest takes 10 GiB of the runner's 16, so those boots run one after another.
+          if [[ $MODES == *toram* ]]; then
+            failed=0
+            for mode in "${boot_modes[@]}"; do
+              timeout=360
+              [[ $mode == tamper* ]] && timeout=150
+              sudo tools/qemu-smoke "$image" "$mode" "$timeout" || failed=1
+            done
+            exit "$failed"
+          fi
+          # Run independent boot modes concurrently (same RAM budget as qemu-smoke all) with buffered logs.
+          log_dir=$(mktemp -d)
+          trap 'rm -rf "$log_dir"' EXIT
+          pids=()
+          for mode in "${boot_modes[@]}"; do
             timeout=360
             [[ $mode == refused || $mode == tamper ]] && timeout=150
-            sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "$mode" "$timeout" || failed=1
+            {
+              sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "$mode" "$timeout"
+            } >"$log_dir/$mode.log" 2>&1 &
+            pids+=($!)
+          done
+          failed=0
+          for i in "${!boot_modes[@]}"; do
+            if ! wait "${pids[$i]}"; then failed=1; fi
+            cat "$log_dir/${boot_modes[$i]}.log"
           done
           exit "$failed"
-      # The checks suite assumes the Ubuntu profile (Firefox pin, Xubuntu menu paths), so only that one runs it.
+      # The checks suite knows the Ubuntu profile (Xubuntu menu paths); the others do not run it.
       - name: Run the checks suite in QEMU
         if: matrix.checks
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
-          sudo tools/qemu-smoke "$image" checks 900
+          sudo env CK_SCREENSHOT="$RUNNER_TEMP/desktop.jpg" tools/qemu-smoke "$image" checks 900
+      # The booted contestant desktops, including the countdown.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.checks
+        with:
+          name: desktop-${{ matrix.profile }}
+          path: ${{ runner.temp }}/desktop*.jpg
+          if-no-files-found: error
+      # Boot time, memory, stick traffic and program start times, printed to compare profiles and changes. Last, so a
+      # number that cannot be taken never keeps the checks above from running.
+      - name: Measure in QEMU
+        if: matrix.perf
+        run: |
+          image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
+          sudo env CK_SMOKE_MEM="${{ matrix.perf_mem }}" tools/qemu-smoke "$image" perf 1200

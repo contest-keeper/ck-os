@@ -99,7 +99,7 @@ class ImagePublishTests(unittest.TestCase):
         azure.write_text(FAKE_AZ)
         azure.chmod(0o755)
 
-    def write_build_info(self, profile="ubuntu", debug_login="0", serial_console="0", config_public_keys="supplied"):
+    def write_build_info(self, profile="debian", debug_login="0", serial_console="0", config_public_keys="supplied"):
         (self.files / "keeper-os-1.2.3.build.txt").write_text(
             f"profile={profile}\ndebug_login={debug_login}\nserial_console={serial_console}\n"
             f"config_public_keys={config_public_keys}\n")
@@ -115,13 +115,50 @@ class ImagePublishTests(unittest.TestCase):
     def storage(self):
         return json.loads(self.state.read_text())
 
+    def run_docs_publish(self):
+        return subprocess.run(
+            [sys.executable, PUBLISH, self.files, "--docs", "--account", "cktest"],
+            env=dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}",
+                     CK_TEST_STATE=str(self.state)),
+            text=True, capture_output=True,
+        )
+
+    def test_docs_catalog_is_published_after_verified_immutable_archives(self):
+        packages = []
+        for language in ("cpp", "python3"):
+            content = language.encode()
+            digest = hashlib.sha256(content).hexdigest()
+            package_id = f"{language}-1-{digest[:16]}"
+            name = f"{package_id}.tar.zst"
+            (self.files / name).write_bytes(content)
+            packages.append({"id": package_id, "filename": name, "blob": f"docs/{name}",
+                             "size": len(content), "sha256": digest})
+        manifest = self.files / "docs.json"
+        manifest.write_text(json.dumps({"packages": packages}))
+
+        last = self.files / packages[-1]["filename"]
+        last.write_bytes(b"corrupt")
+        refused = self.run_docs_publish()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("size or SHA-256", refused.stderr)
+        self.assertEqual(self.storage()["calls"], [])
+
+        last.write_bytes(b"python3")
+        published = self.run_docs_publish()
+        self.assertEqual(published.returncode, 0, published.stderr)
+        manifest_blob = "docs/docs.json"
+        self.assertEqual(self.uploaded(), [package["blob"] for package in packages] + [manifest_blob])
+        retry = self.run_docs_publish()
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.uploaded().count(packages[0]["blob"]), 1)
+
     def test_staging_uses_the_hub_manifest_contract(self):
         run = self.run_publish()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout), {"images": [{
             "id": "keeper-os-1.2.3", "name": "Keeper OS", "version": "1.2.3",
             "filename": NAME, "blob": f"images/{NAME}", "size": self.size, "sha256": self.sha,
-            "family": "ubuntu", "profile": "generic",
+            "family": "debian", "profile": "generic",
             "source_offer": "images/keeper-os-1.2.3.SOURCE-OFFER.txt",
         }]})
         self.assertEqual(self.storage()["calls"], [])
@@ -147,14 +184,48 @@ class ImagePublishTests(unittest.TestCase):
         self.assertEqual(images[1]["sha256"], self.sha)
         self.assertIn(f'attachment; filename="{NAME}"', uploads[0][1])
 
+    def protect(self, der=b"public certificate"):
+        (self.files / "keeper-os-1.2.3.build.txt").write_text(
+            "profile=debian\ndebug_login=0\nserial_console=0\nconfig_public_keys=supplied\nsigned_uki=1\n")
+        if der is not None:
+            (self.files / "keeper-os-1.2.3.uki-cert.der").write_bytes(der)
+
+    def uploaded(self):
+        return [name for action, name, _ in self.storage()["calls"] if action == "upload"]
+
+    def test_a_signed_image_publishes_its_public_certificate(self):
+        self.protect()
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("images/keeper-os-1.2.3.uki-cert.der", self.uploaded())
+        self.assertNotIn("key", " ".join(n for n in self.uploaded() if n.endswith(".der")))
+
+    def test_an_unsigned_image_publishes_no_certificate(self):
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse([n for n in self.uploaded() if n.endswith(".der")])
+
+    def test_a_signed_image_without_its_certificate_is_refused(self):
+        self.protect(der=None)
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("uki-cert.der", run.stderr)
+        self.assertEqual(self.storage()["calls"], [])
+
+    def test_a_certificate_beside_an_unsigned_image_is_refused(self):
+        (self.files / "keeper-os-1.2.3.uki-cert.der").write_bytes(b"x")
+        run = self.run_publish("--account", "cktest")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(self.storage()["calls"], [])
+
     def test_only_the_newest_two_images_of_each_family_stay(self):
         def listed(family, version):
             image_id = f"keeper-os-{version}"
             return {"id": image_id, "version": version, "family": family, "filename": f"{image_id}.img.zst",
                     "blob": f"images/{image_id}.img.zst", "source_offer": f"images/{image_id}.SOURCE-OFFER.txt"}
 
-        old = [listed("ubuntu", "1.2.0"), listed("debian", "1.2.0-debian"), listed("ubuntu", "1.2.1"),
-               listed("ubuntu", "1.2.2")]
+        old = [listed("debian", "1.2.0"), listed("ubuntu", "1.2.0-ubuntu"), listed("debian", "1.2.1"),
+               listed("debian", "1.2.2")]
         blobs = {INDEX: {"data": json.dumps({"images": old}).encode().hex(), "properties": {"etag": "e"}}}
         for image in old:
             for name in (image["blob"], f"images/{image['filename']}.sha256", f"images/{image['id']}.packages.txt",
@@ -166,11 +237,11 @@ class ImagePublishTests(unittest.TestCase):
         state = self.storage()
         index = json.loads(bytes.fromhex(state["blobs"][INDEX]["data"]))
         self.assertEqual([image["id"] for image in index["images"]],
-                         ["keeper-os-1.2.0-debian", "keeper-os-1.2.2", "keeper-os-1.2.3"])
+                         ["keeper-os-1.2.0-ubuntu", "keeper-os-1.2.2", "keeper-os-1.2.3"])
         self.assertNotIn("images/keeper-os-1.2.0.img.zst", state["blobs"])
         self.assertNotIn("images/keeper-os-1.2.1.SOURCE-OFFER.txt", state["blobs"])
         self.assertIn("images/keeper-os-1.2.2.img.zst", state["blobs"])
-        self.assertIn("images/keeper-os-1.2.0-debian.img.zst", state["blobs"])
+        self.assertIn("images/keeper-os-1.2.0-ubuntu.img.zst", state["blobs"])
         actions = [(action, name) for action, name, _ in state["calls"] if action in ("upload", "delete")]
         self.assertLess(actions.index(("upload", INDEX)), actions.index(("delete", "images/keeper-os-1.2.0.img.zst")))
 
@@ -187,6 +258,17 @@ class ImagePublishTests(unittest.TestCase):
         module["refuse_test_build"](info, "1.2.3-dev.4.1-debian")
         with self.assertRaises(ValueError):
             module["refuse_test_build"](info, "1.2.3-debian")
+
+    def test_only_the_newest_dev_image_of_each_family_stays(self):
+        module = runpy.run_path(str(PUBLISH))
+        images = [
+            {"id": "keeper-os-1.2.0-dev.1", "family": "ubuntu"},
+            {"id": "keeper-os-1.2.0-dev.1-debian", "family": "debian"},
+            {"id": "keeper-os-1.2.0-dev.2", "family": "ubuntu"},
+        ]
+        kept, removed = module["prune"](images, keep=module["KEEP_PER_FAMILY_DEV"])
+        self.assertEqual([image["id"] for image in kept], ["keeper-os-1.2.0-dev.1-debian", "keeper-os-1.2.0-dev.2"])
+        self.assertEqual([image["id"] for image in removed], ["keeper-os-1.2.0-dev.1"])
 
     def test_an_image_without_the_agents_licence_notices_is_refused(self):
         (self.files / "keeper-os-1.2.3.THIRD-PARTY-LICENSES.txt").unlink()
@@ -208,6 +290,18 @@ class ImagePublishTests(unittest.TestCase):
             "data": old_data, "properties": {"etag": "previous-etag"},
         }}}))
         return old_data
+
+    def test_a_rebuild_of_a_published_release_leaves_it_as_it_is(self):
+        old_data = json.dumps({"images": [{"id": "keeper-os-1.2.3", "sha256": "an earlier build"}]}).encode().hex()
+        self.state.write_text(json.dumps({"calls": [], "blobs": {INDEX: {
+            "data": old_data, "properties": {"etag": "previous-etag"},
+        }}}))
+        run = self.run_publish("--account", "cktest")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("already published", run.stderr)
+        state = self.storage()
+        self.assertEqual([c for c in state["calls"] if c[0] in ("upload", "delete")], [])
+        self.assertEqual(state["blobs"][INDEX]["data"], old_data)
 
     def test_a_stale_manifest_writer_cannot_replace_the_existing_index(self):
         old_data = self.stored_index()
@@ -241,6 +335,18 @@ class ImagePublishTests(unittest.TestCase):
         run = self.run_publish()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(json.loads(run.stdout)["images"][0]["family"], "debian")
+
+    def test_a_release_publishes_only_the_debian_profile(self):
+        for profile in ("ubuntu", "mint"):
+            with self.subTest(profile):
+                self.write_build_info(profile=profile)
+                self.assertEqual(self.run_publish().returncode, 0)  # staging is not publishing
+                run = self.run_publish("--account", "cktest")
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("only publish the debian profile", run.stderr)
+                self.assertEqual(self.storage()["calls"], [])
+        module = runpy.run_path(str(PUBLISH))
+        module["refuse_non_debian_release"]({"profile": "mint"}, "1.2.3-dev.4.1-mint")
 
     def test_a_test_build_is_staged_but_never_published(self):
         for field in ({"debug_login": "1"}, {"serial_console": "1"}, {"config_public_keys": "test"},

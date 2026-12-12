@@ -7,6 +7,7 @@
 //! involved. A sign-in (`POST /user/login`, a 2xx when taken) names the user before any submit.
 //! Only public facts leave this module: no password, cookie, access code or source code.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ck_crypto::sha256_hex;
@@ -53,12 +54,32 @@ pub struct Vjudge {
     signing_in: Option<SignIn>,
     pending: Vec<Pending>,
     awaiting: Vec<Awaiting>,
+    /// Where the run ids of this stick's submits are kept, one a line.
+    runs: Option<PathBuf>,
 }
 
 impl Vjudge {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps the run id of every taken submit in `file`, so opening one's own run is not taken for
+    /// opening somebody else's, also after a restart.
+    #[must_use]
+    pub fn keeping_runs_in(mut self, file: PathBuf) -> Self {
+        self.runs = Some(file);
+        self
+    }
+
+    fn keep_run(&self, run_id: u64) {
+        let Some(file) = &self.runs else {
+            return;
+        };
+        let kept = add_line(file, run_id);
+        if let Err(error) = kept {
+            tracing::warn!("a run id cannot be kept, opening that run will be flagged: {error}");
+        }
     }
 
     /// Tells the submits that waited too long, without an author or a time.
@@ -73,6 +94,37 @@ impl Vjudge {
             .map(|waiting| event(waiting, None, None))
             .collect()
     }
+}
+
+/// `file` with `suffix` added to the whole name, so it is never `file` itself.
+fn beside(file: &Path, suffix: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Adds a line to `file`, replacing it whole: a half-written run id must never join the next one
+/// into the id of somebody else's run.
+fn add_line(file: &Path, run_id: u64) -> std::io::Result<()> {
+    // Held until the new file is in place: a team reset removes `file` under the same lock, so a
+    // write under way cannot bring the old team's runs back.
+    let lock = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(beside(file, ".lock"))?;
+    lock.lock()?;
+    let mut lines = match std::fs::read_to_string(file) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Writing over a file that cannot be read would lose the runs in it.
+        Err(error) => return Err(error),
+    };
+    lines.truncate(lines.rfind('\n').map_or(0, |end| end + 1));
+    lines.push_str(&run_id.to_string());
+    lines.push('\n');
+    let new = beside(file, ".new");
+    std::fs::write(&new, lines)?;
+    std::fs::rename(new, file)
 }
 
 fn event(waiting: &Awaiting, author: Option<&str>, judge_time_ms: Option<i64>) -> Output {
@@ -128,14 +180,19 @@ fn login(name: &str) -> Output {
     }
 }
 
-/// `("871412", "C")` in `/contest/submit/871412/C`.
+/// `("871412", "C")` in `/contest/submit/871412/C`; a practice submit `/problem/submit/{id}` is contest "0",
+/// the number the Hub gives runs that belong to no contest.
 fn submit_path(path: &str) -> Option<(String, String)> {
-    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
     match parts.as_slice() {
         ["contest", "submit", contest, problem]
             if contest.bytes().all(|b| b.is_ascii_digit()) && !contest.is_empty() =>
         {
             Some(((*contest).to_owned(), (*problem).to_owned()))
+        }
+        ["problem", "submit", problem] if problem.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(("0".to_owned(), (*problem).to_owned()))
         }
         _ => None,
     }
@@ -143,7 +200,18 @@ fn submit_path(path: &str) -> Option<(String, String)> {
 
 /// `74477117` in `/solution/data/74477117`.
 fn solution_run(path: &str) -> Option<u64> {
-    path.strip_prefix("/solution/data/")?.parse().ok()
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
+    match parts.as_slice() {
+        ["solution", "data", run] => run.parse().ok(),
+        _ => None,
+    }
+}
+
+fn is_login_path(path: &str) -> bool {
+    let owned = crate::http::normalize_path_segments(path);
+    let parts: Vec<&str> = owned.iter().map(String::as_str).collect();
+    parts.as_slice() == ["user", "login"]
 }
 
 fn submission_from(request: &Request) -> Option<Pending> {
@@ -175,7 +243,7 @@ fn submission_from(request: &Request) -> Option<Pending> {
 impl Rule for Vjudge {
     fn on_request(&mut self, request: &Request) -> Vec<Output> {
         let head = &request.head;
-        if head.method == "POST" && is_vjudge(head) && head.path() == "/user/login" {
+        if head.method == "POST" && is_vjudge(head) && is_login_path(head.path()) {
             let now = Instant::now();
             self.signing_in = Some(match self.signing_in.take() {
                 // One that was never answered stops counting after the hold, but only once no name is tied to it: its
@@ -216,7 +284,7 @@ impl Rule for Vjudge {
         if !is_vjudge(request) || request.method != "POST" {
             return Vec::new();
         }
-        if request.path() == "/user/login" {
+        if is_login_path(request.path()) {
             let Some(mut waiting) = self.signing_in.take() else {
                 return Vec::new();
             };
@@ -253,6 +321,8 @@ impl Rule for Vjudge {
                 }
                 return vec![refused];
             };
+            // Before this answer reaches the browser, so before its page asks for the run.
+            self.keep_run(run_id);
             // The oldest is told without author or time rather than lost.
             let evicted = (self.awaiting.len() >= MAX_WAITING)
                 .then(|| self.awaiting.remove(0))
@@ -552,6 +622,38 @@ mod tests {
     }
 
     #[test]
+    fn the_run_ids_of_taken_submits_are_kept_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runs.new");
+        for run in [7, 8] {
+            let mut rule = Vjudge::new().keeping_runs_in(file.clone());
+            let (post, head) = submit("/contest/submit/871412/C", "x");
+            let _ = rule.on_request(&post);
+            let _ = rule.on_response(&head, &json_answer(200, &format!(r#"{{"runId":{run}}}"#)));
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n8\n");
+        // A line cut short by a full disk or a power cut is dropped, not glued to the next.
+        std::fs::write(&file, "7\n12").unwrap();
+        add_line(&file, 9).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "7\n9\n");
+        // While a team reset holds the lock nothing is written, and afterwards the runs it removed
+        // stay removed.
+        let reset = std::fs::File::open(beside(&file, ".lock")).unwrap();
+        reset.lock().unwrap();
+        let target = file.clone();
+        let writer = std::thread::spawn(move || add_line(&target, 10).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            !writer.is_finished(),
+            "the write did not wait for the reset"
+        );
+        std::fs::remove_file(&file).unwrap();
+        drop(reset);
+        writer.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "10\n");
+    }
+
+    #[test]
     fn the_contest_and_problem_come_from_the_path() {
         assert_eq!(
             submit_path("/contest/submit/871412/C"),
@@ -559,7 +661,23 @@ mod tests {
         );
         assert_eq!(submit_path("/contest/submit/abc/C"), None);
         assert_eq!(submit_path("/contest/871412"), None);
+        assert_eq!(
+            submit_path("/problem/submit/12345"),
+            Some(("0".to_owned(), "12345".to_owned()))
+        );
+        assert_eq!(submit_path("/problem/submit/abc"), None);
         assert_eq!(solution_run("/solution/data/74477117"), Some(74_477_117));
         assert_eq!(solution_run("/solution/data/x"), None);
+        assert_eq!(
+            submit_path("/contest/%73ubmit/871412/C"),
+            Some(("871412".to_owned(), "C".to_owned()))
+        );
+        assert_eq!(
+            submit_path("/contest/submit;x=1/871412/C"),
+            Some(("871412".to_owned(), "C".to_owned()))
+        );
+        assert_eq!(solution_run("/%73olution/data/333"), Some(333));
+        assert_eq!(solution_run("/solution;x=1/data/333"), Some(333));
+        assert_eq!(solution_run("/a/../solution/data/333"), Some(333));
     }
 }

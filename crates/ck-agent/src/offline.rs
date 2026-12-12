@@ -36,7 +36,7 @@ impl Notice {
         }
         // A refusal (a retired key, a contest that is over) is not a matter of being offline.
         let server_failed = match error {
-            Some(Error::Unreachable(_)) => false,
+            Some(Error::Unreachable(_) | Error::IncompleteReply(_)) => false,
             Some(Error::Rejected(500..=599)) => true,
             _ => return,
         };

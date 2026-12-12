@@ -1,10 +1,24 @@
 name: Keeper OS image
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/keeper-image.yml'
+      - 'tools/build-docs'
+      - 'tools/build-docs-requirements.txt'
+      - 'tools/cppreference-licences/**'
+      - 'tools/publish-image'
   push:
     branches: [develop]
-    # Every deploy of develop publishes new images; a change to docs alone does not need one.
-    paths-ignore: ['docs/**', '**/*.md']
+    # A develop push only builds and boots the images. Uploads are billed per block, so the develop Hub gets new
+    # images only from a manual run (workflow_dispatch). Docs and workflow changes cannot change an image, so they
+    # do not build one; this workflow itself still does.
+    paths:
+      - '**'
+      - '!docs/**'
+      - '!**/*.md'
+      - '!.github/**'
+      - '.github/workflows/keeper-image.yml'
   workflow_call:
     inputs:
       tag:
@@ -12,10 +26,15 @@ on:
         required: true
         type: string
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Image profile to build and publish (the index keeps the other families as they are)
+        type: choice
+        default: all
+        options: [all, ubuntu, debian, mint]
 
 permissions:
   contents: read
-  id-token: write
 
 defaults:
   run:
@@ -23,25 +42,150 @@ defaults:
 
 # One run at a time: all jobs update the same image index, which a second writer must not overwrite.
 concurrency:
-  group: keeper-os-image-${{ inputs.tag != '' && 'production' || 'develop' }}
+  group: keeper-os-image-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || inputs.tag != '' && 'production' || 'develop' }}
   cancel-in-progress: false
 
 jobs:
+  build-docs:
+    if: github.event_name == 'pull_request' || inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Read-only: this job runs upstream build code and pip, so it holds no identity token. attest-docs signs the result.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - name: Build and verify the offline documentation
+        run: |
+          python3 -m venv "$RUNNER_TEMP/docs-python"
+          "$RUNNER_TEMP/docs-python/bin/pip" install --require-hashes --only-binary=:all: -r tools/build-docs-requirements.txt
+          "$RUNNER_TEMP/docs-python/bin/python" tools/build-docs "$RUNNER_TEMP/keeper-docs"
+          python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs/*
+          if-no-files-found: error
+
+  # Signs the archives exactly as the build job uploaded them. Nothing here runs build code or installs packages.
+  attest-docs:
+    needs: build-docs
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs
+      - name: Sign documentation build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/keeper-docs/*
+
+  publish-docs:
+    needs: [build-docs, attest-docs]
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
+    env:
+      PUBLISH: ${{ vars.CK_IMAGE_PUBLISH_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.PUBLISH == 'true'
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: env.PUBLISH == 'true'
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs
+      - name: Sign in to the private downloads account
+        if: env.PUBLISH == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
+        with:
+          client-id: ${{ vars.CK_IMAGE_PUBLISH_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - name: Publish the documentation archives and catalog
+        if: env.PUBLISH == 'true'
+        env:
+          DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
+        run: |
+          : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
+          python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs --account "$DOWNLOAD_ACCOUNT"
+
+  build-agent:
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.17.0
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        with:
+          tool: cargo-zigbuild,cargo-about
+      - run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ck-os-agent
+      - name: Build the static agent
+        run: |
+          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
+          file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
+      - name: Write the agent's third-party licences
+        run: |
+          mkdir -p agent-bundle
+          cp target/x86_64-unknown-linux-musl/release/ck-agent agent-bundle/ck-agent
+          cargo about generate --locked --manifest-path crates/ck-agent/Cargo.toml about.hbs \
+            -o agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+          grep -q "Permission is hereby granted" agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+          grep -q "Apache License" agent-bundle/THIRD-PARTY-LICENSES-ck-agent.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ck-agent-bundle-${{ inputs.tag != '' && 'production' || 'develop' }}
+          path: agent-bundle/*
+          if-no-files-found: error
+
   image:
+    needs: build-agent
     name: image (${{ matrix.profile }})
-    # A release calls this from the develop push that merged the release PR, with the tag set.
-    if: github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Production calls this from a push to main that brings a new release, with the tag set.
+    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # Scope the identity token to jobs that sign provenance or publish to the authorized storage environment.
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
-        profile: [ubuntu, debian, mint]
+        # A release publishes only Debian (legal review); publish-image refuses any other profile for a release.
+        profile: ${{ fromJSON(inputs.tag != '' && '["debian"]' || inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["ubuntu", "debian", "mint"]') }}
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
     env:
       RELEASE_TAG: ${{ inputs.tag }}
+      # A release, or a manual run of develop. 'true' or 'false'.
+      PUBLISH: ${{ vars.CK_IMAGE_PUBLISH_ENABLED == 'true' && (inputs.tag != '' || github.event_name == 'workflow_dispatch') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -59,30 +203,16 @@ jobs:
           # build-image names the files and the image after the profile, except for the default (ubuntu).
           [[ "${{ matrix.profile }}" == ubuntu ]] || version="$version-${{ matrix.profile }}"
           echo "KEEPER_IMAGE_VERSION=$version" >> "$GITHUB_ENV"
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          version: 0.17.0
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
-        with:
-          tool: cargo-zigbuild,cargo-about
-      - run: rustup toolchain install --profile minimal
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ck-os-agent
-      - name: Build the static agent
-        run: |
-          cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p ck-agent
-          file target/x86_64-unknown-linux-musl/release/ck-agent | grep -q "statically linked"
-      - name: Write the agent's third-party licences
-        run: |
-          notices="$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt"
-          cargo about generate --locked --manifest-path crates/ck-agent/Cargo.toml about.hbs -o "$notices"
-          grep -q "Permission is hereby granted" "$notices"
-          grep -q "Apache License" "$notices"
+          name: ck-agent-bundle-${{ inputs.tag != '' && 'production' || 'develop' }}
+          path: ${{ runner.temp }}/agent
+      - run: chmod +x "$RUNNER_TEMP/agent/ck-agent"
       - name: Install Linux image and VM tools
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring
+          sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring \
+            cryptsetup-bin systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
       # The packages and downloads of the build, kept between runs: the snapshot server is slow to the runners.
       # build-image checks every download against its pinned hash or the signed package index before it is used, so a
       # cached file cannot change an image.
@@ -97,24 +227,28 @@ jobs:
         # When the image is built again below, this smoke build is thrown away, so it is not compressed
         # (compressing takes about 12 of its 19 minutes). Without the second build it is the one verified.
         env:
-          SMOKE_COMPRESS: ${{ (vars.CK_IMAGE_PUBLISH_ENABLED == 'true' || inputs.tag != '') && '--no-compress' || '' }}
+          SMOKE_COMPRESS: ${{ (env.PUBLISH == 'true' || inputs.tag != '') && '--no-compress' || '' }}
         run: |
           mkdir -p "$RUNNER_TEMP/keeper-image"
           # shellcheck disable=SC2086 # SMOKE_COMPRESS is empty or one flag
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
-            --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys tools/ci-test-config-keys --serial-console $SMOKE_COMPRESS --profile "${{ matrix.profile }}"
       - name: Boot UEFI, Secure Boot and BIOS in QEMU
         run: sudo tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" all 360
       # The smoke build above carries a CI test key, so it can never be published. A build that is
       # published (or released) is built again with the Hub's public keys and fails without them.
       - name: Build again with the keys that sign stick settings
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true' || inputs.tag != ''
+        if: env.PUBLISH == 'true' || inputs.tag != ''
         env:
           CK_CONFIG_PUBLIC_KEYS: ${{ vars.CK_CONFIG_PUBLIC_KEYS }}
           PUBLISH_ENABLED: ${{ vars.CK_IMAGE_PUBLISH_ENABLED }}
+          # The boot signing key and certificate (docs/protected-image.md). Without both, the image stays unprotected.
+          CK_UKI_SIGNING_KEY: ${{ secrets.CK_UKI_SIGNING_KEY }}
+          CK_UKI_SIGNING_CERT: ${{ secrets.CK_UKI_SIGNING_CERT }}
         run: |
+          rm -f "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img"
           # A release that built but did not publish would look done while organizers get nothing.
           if [[ -n "$RELEASE_TAG" && "$PUBLISH_ENABLED" != true ]]; then
             echo "::error::CK_IMAGE_PUBLISH_ENABLED is not true in the production environment"
@@ -136,10 +270,24 @@ jobs:
             echo "::error::CK_CONFIG_PUBLIC_KEYS holds the develop Hub's key: a release needs the production key"
             exit 1
           fi
+          protect=()
+          if [[ -n "$CK_UKI_SIGNING_KEY" && -n "$CK_UKI_SIGNING_CERT" ]]; then
+            (umask 077 && printf '%s\n' "$CK_UKI_SIGNING_KEY" >"$RUNNER_TEMP/uki.key" &&
+              printf '%s\n' "$CK_UKI_SIGNING_CERT" >"$RUNNER_TEMP/uki.crt")
+            protect=(--verity --uki-key "$RUNNER_TEMP/uki.key" --uki-cert "$RUNNER_TEMP/uki.crt")
+            echo "CK_PROTECTED=true" >> "$GITHUB_ENV"
+          else
+            echo "::warning::CK_UKI_SIGNING_KEY or CK_UKI_SIGNING_CERT is not set: this image is published unprotected"
+          fi
           sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/keeper-image" \
-            --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --agent-notices "$RUNNER_TEMP/THIRD-PARTY-LICENSES-ck-agent.txt" \
-            --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}"
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --config-public-keys "$RUNNER_TEMP/config-public-keys" --profile "${{ matrix.profile }}" "${protect[@]}"
+      # The exact file that is published, started with no debug flag: the agent's self-test report on the serial port
+      # is the proof that the signed image booted through Secure Boot and the system came up.
+      - name: Boot the protected image and check its self-test report
+        if: env.CK_PROTECTED == 'true'
+        run: sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" report 360
       # The cache is saved by the runner user, which cannot read apt's root-only download folders.
       - name: Make the download cache readable for saving
         if: success()
@@ -151,16 +299,35 @@ jobs:
           python3 tools/publish-image "$RUNNER_TEMP/keeper-image" "$KEEPER_IMAGE_VERSION" \
             > "$RUNNER_TEMP/keeper-image/images.json"
       - name: Sign in to the private downloads account
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true'
+        if: env.PUBLISH == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
         with:
           client-id: ${{ vars.CK_IMAGE_PUBLISH_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
       - name: Publish image and Hub manifest
-        if: vars.CK_IMAGE_PUBLISH_ENABLED == 'true'
+        if: env.PUBLISH == 'true'
         env:
           DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
         run: |
           : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
           python3 tools/publish-image "$RUNNER_TEMP/keeper-image" "$KEEPER_IMAGE_VERSION" --account "$DOWNLOAD_ACCOUNT"
+      # Until the signing secrets exist the published image is unprotected, but the protected build is still built and
+      # booted here, after the publish step (it frees the unprotected image's disk space), with a key made for this job. That image is thrown away: it carries the CI test settings key.
+      - name: Build and boot a protected image with a throw-away key
+        if: env.CK_PROTECTED != 'true' && matrix.profile == 'debian'
+        run: |
+          rm -f "$RUNNER_TEMP"/keeper-image/*.img
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Keeper OS CI test boot key" \
+            -keyout "$RUNNER_TEMP/uki-test.key" -out "$RUNNER_TEMP/uki-test.crt"
+          mkdir -p "$RUNNER_TEMP/protected-test"
+          sudo --preserve-env=CK_CACHE tools/build-image --out "$RUNNER_TEMP/protected-test" --no-compress \
+            --agent "$RUNNER_TEMP/agent/ck-agent" \
+            --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
+            --config-public-keys tools/ci-test-config-keys --profile "${{ matrix.profile }}" \
+            --verity --uki-key "$RUNNER_TEMP/uki-test.key" --uki-cert "$RUNNER_TEMP/uki-test.crt"
+          sudo env CK_UKI_CERT="$RUNNER_TEMP/uki-test.crt" tools/qemu-smoke \
+            "$RUNNER_TEMP/protected-test/keeper-os-$KEEPER_IMAGE_VERSION.img" report 360
+      - name: Remove the signing keys
+        if: always()
+        run: shred -u "$RUNNER_TEMP"/uki.key "$RUNNER_TEMP"/uki-test.key 2>/dev/null || true

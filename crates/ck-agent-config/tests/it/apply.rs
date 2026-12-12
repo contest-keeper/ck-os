@@ -29,6 +29,43 @@ fn read(dir: &TempDir, path: &str) -> String {
 }
 
 #[test]
+fn publishes_only_the_notice_text_and_removes_it_if_the_settings_drop_it() {
+    let mut settings: serde_json::Value = serde_json::from_str(SETTINGS).expect("settings");
+    let notice = "Organiser privacy notice\nA <tag> & a second line.\n";
+    settings["privacy_notice"] = notice.into();
+    let (dir, root) = stick(&settings.to_string());
+    apply_basics(&root, &load(&root).expect("settings with notice")).expect("apply notice");
+    let path = "etc/ck/privacy-notice.txt";
+    assert_eq!(read(&dir, path), notice);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(dir.path().join(path))
+            .expect("notice mode")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o644);
+    }
+
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("old settings");
+    apply_basics(&root, &load(&root).expect("settings without notice")).expect("apply settings");
+    assert!(!dir.path().join(path).exists());
+}
+
+#[test]
+fn publishes_the_notice_language_and_removes_it_if_the_settings_drop_it() {
+    let mut settings: serde_json::Value = serde_json::from_str(SETTINGS).expect("settings");
+    settings["notice_language"] = "ro".into();
+    let (dir, root) = stick(&settings.to_string());
+    apply_basics(&root, &load(&root).expect("settings with language")).expect("apply language");
+    assert_eq!(read(&dir, "etc/ck/notice-language"), "ro\n");
+
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("old settings");
+    apply_basics(&root, &load(&root).expect("settings without language")).expect("apply settings");
+    assert!(!dir.path().join("etc/ck/notice-language").exists());
+}
+
+#[test]
 fn first_boot_keeps_the_same_private_key_without_putting_it_in_config() {
     let (dir, root) = stick(SETTINGS);
     let config_path = dir.path().join("ck-config");
@@ -73,6 +110,9 @@ fn applies_the_settings_to_the_system_files() {
     apply_basics(&root, &loaded).expect("apply");
 
     assert_eq!(read(&dir, "etc/ck/config.json"), SETTINGS);
+    let persisted: serde_json::Value =
+        serde_json::from_str(&read(&dir, "var/lib/ck/config/applied.json")).expect("applied json");
+    assert_eq!(persisted["raw"], SETTINGS);
     assert_eq!(read(&dir, "etc/ck/config.sha256").trim(), loaded.sha256);
     assert_eq!(read(&dir, "etc/ck/team"), "Team A\n");
     assert_eq!(read(&dir, "etc/ck/site"), "Lab 1\n");
@@ -95,11 +135,13 @@ fn applies_the_settings_to_the_system_files() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(dir.path().join("etc/ck/config.json"))
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        for copy in ["etc/ck/config.json", "var/lib/ck/config/applied.json"] {
+            let mode = fs::metadata(dir.path().join(copy))
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "{copy}");
+        }
     }
 }
 
@@ -264,6 +306,7 @@ fn writes_the_wifi_connection_for_networkmanager_and_keeps_the_secret_to_two_pri
     let allowed = [
         "etc/NetworkManager/system-connections/ck-wifi.nmconnection",
         "etc/ck/config.json",
+        "var/lib/ck/config/applied.json",
         "ck-config/config.json",
     ];
     let mut found = Vec::new();
@@ -318,7 +361,9 @@ fn the_contestant_may_add_networks_only_while_the_settings_say_so() {
     let (dir, root) = stick(&allowed);
     apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
     let path = "etc/polkit-1/rules.d/50-ck-wifi-allow.rules";
-    assert!(read(&dir, path).contains("settings.modify.system"));
+    let rule = read(&dir, path);
+    assert!(rule.contains("settings.modify.own"));
+    assert!(!rule.contains("settings.modify.system"));
 
     fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("settings");
     apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
@@ -497,4 +542,103 @@ fn recording_never_starts_before_the_privacy_notice_can_be_on_screen() {
         recording.lines().any(|l| l == "START_DELAY=30"),
         "{recording}"
     );
+}
+
+fn wifi_file(wifi_json: &str) -> String {
+    let settings = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        &format!(r#""wifi": {wifi_json}, "team": " Team A ","#),
+    );
+    let (dir, root) = stick(&settings);
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    read(
+        &dir,
+        "etc/NetworkManager/system-connections/ck-wifi.nmconnection",
+    )
+}
+
+#[test]
+fn wifi_security_and_hidden_choose_the_keyfile_lines() {
+    let sae = wifi_file(
+        r#"{"ssid": "A", "password": "password1", "security": "wpa3_sae", "hidden": true}"#,
+    );
+    assert!(
+        sae.contains(
+            "key-mgmt=sae
+"
+        ) && sae.contains(
+            "
+hidden=true
+"
+        )
+    );
+    let open = wifi_file(r#"{"ssid": "B", "security": "open"}"#);
+    assert!(!open.contains("wifi-security") && !open.contains("hidden"));
+    // An old file without the new fields keeps the old profile.
+    let old = wifi_file(r#"{"ssid": "C", "password": "password1"}"#);
+    assert!(
+        old.contains(
+            "key-mgmt=wpa-psk
+"
+        ) && !old.contains("hidden")
+    );
+}
+
+#[test]
+fn a_secured_wifi_without_a_password_is_refused() {
+    let settings = SETTINGS.replace(
+        r#""team": " Team A ","#,
+        r#""wifi": {"ssid": "A", "security": "wpa_psk"}, "team": " Team A ","#,
+    );
+    let (_dir, root) = stick(&settings);
+    assert!(matches!(
+        load(&root),
+        Err(Error::SettingsInvalid(p)) if p.contains(&Problem::WifiPasswordMissing)
+    ));
+}
+
+fn override_file(dir: &TempDir, name: &str, content: &str) {
+    let folder = dir.path().join("var/lib/ck/overrides");
+    fs::create_dir_all(&folder).expect("overrides folder");
+    fs::write(folder.join(name), content).expect("override");
+}
+
+#[test]
+fn the_admins_bluetooth_choice_beats_the_signed_settings_and_a_bad_file_changes_nothing() {
+    use ck_agent_config::block_bluetooth_wanted;
+
+    let (dir, root) = stick(SETTINGS);
+    assert!(!block_bluetooth_wanted(&root, false));
+    assert!(block_bluetooth_wanted(&root, true));
+
+    override_file(&dir, "block_bluetooth", "true\n");
+    assert!(block_bluetooth_wanted(&root, false));
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    assert!(dir.path().join("etc/ck/block-bluetooth").exists());
+
+    override_file(&dir, "block_bluetooth", "false\n");
+    assert!(!block_bluetooth_wanted(&root, true));
+
+    // Anything else is no choice: a hostile or half-written file must not decide.
+    for junk in ["", "1", "TRUE", "true false", "\0"] {
+        override_file(&dir, "block_bluetooth", junk);
+        assert!(block_bluetooth_wanted(&root, true), "{junk:?}");
+        assert!(!block_bluetooth_wanted(&root, false), "{junk:?}");
+    }
+}
+
+#[test]
+fn the_admins_wifi_connection_and_markers_survive_apply_with_and_without_signed_wifi() {
+    let (dir, root) = stick(&with_wifi(SETTINGS));
+    let local = "etc/NetworkManager/system-connections/ck-wifi-local.nmconnection";
+    fs::create_dir_all(dir.path().join("etc/NetworkManager/system-connections")).expect("folder");
+    fs::write(dir.path().join(local), "keep me").expect("local connection");
+    override_file(&dir, "wifi", "true\n");
+
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply");
+    fs::write(dir.path().join("ck-config/config.json"), SETTINGS).expect("settings");
+    apply_basics(&root, &load(&root).expect("valid settings")).expect("apply again");
+
+    assert_eq!(read(&dir, local), "keep me");
+    assert!(dir.path().join("var/lib/ck/overrides/wifi").exists());
 }

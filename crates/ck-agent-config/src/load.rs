@@ -29,6 +29,8 @@ pub struct Loaded {
     /// Whether the settings were checked against the Hub's signature. An image that carries no key
     /// takes its settings as they are.
     pub verified: bool,
+    /// Detached Hub signature when verified, persisted with the applied copy across reboots.
+    pub(crate) signature: Option<String>,
 }
 
 impl std::fmt::Debug for Loaded {
@@ -47,31 +49,31 @@ pub fn load(root: &Root) -> Result<Loaded, Error> {
     load_from(root, &format!("{CONFIG_MOUNT_POINT}/{CONFIG_FILE}"), &keys)
 }
 
+/// Computes the lowercase SHA-256 hex digest and byte count read from `reader` after `prefix`.
+pub fn sha256_hex_reader(prefix: &[u8], reader: &mut impl Read) -> std::io::Result<(String, u64)> {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(prefix);
+    let mut chunk = [0_u8; 16 * 1024];
+    let mut read_bytes = 0_u64;
+    loop {
+        let count = reader.read(&mut chunk)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&chunk[..count]);
+        read_bytes += count as u64;
+    }
+    Ok((hex::encode(hasher.finalize()), read_bytes))
+}
+
 /// The digest of a whole file whose first bytes are already in `head`, read on in small pieces so a huge
 /// file is never held in memory.
 fn whole_file_sha256(head: &[u8], rest: &mut File) -> Result<String, Error> {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
-
-    let mut hasher = Sha256::new();
-    hasher.update(head);
-    let mut chunk = [0_u8; 8 * 1024];
-    loop {
-        let read = rest
-            .read(&mut chunk)
-            .map_err(|e| Error::io("reading the settings file", e))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&chunk[..read]);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .fold(String::new(), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        }))
+    sha256_hex_reader(head, rest)
+        .map(|(digest, _)| digest)
+        .map_err(|e| Error::io("reading the settings file", e))
 }
 
 fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
@@ -100,10 +102,13 @@ fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
         });
     }
     // Before anything is read out of the file: a refused file reaches nothing.
-    if let Keys::Trusted(list) = keys {
-        trust::verify(root, &raw, list)?;
-        trust::same_stick(root, &raw)?;
-    }
+    let signature = if let Keys::Trusted(list) = keys {
+        let sig = trust::verify(root, &raw, list)?;
+        trust::same_stick(root, &raw, list)?;
+        Some(sig)
+    } else {
+        None
+    };
     let config = crate::enrolment::resolve(root, &raw, true)?.0;
     let problems = blocking_problems(&config);
     if !problems.is_empty() {
@@ -114,6 +119,22 @@ fn load_from(root: &Root, path: &str, keys: &Keys) -> Result<Loaded, Error> {
         config,
         raw,
         sha256,
-        verified: matches!(keys, Keys::Trusted(_)),
+        verified: signature.is_some(),
+        signature,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::sha256_hex_reader;
+
+    #[test]
+    fn sha256_hex_reader_hashes_prefix_and_counts_reader_bytes() {
+        let mut rest = Cursor::new(b"world");
+        let (digest, read_bytes) = sha256_hex_reader(b"hello ", &mut rest).expect("digest");
+        assert_eq!(read_bytes, 5);
+        assert_eq!(digest, ck_crypto::sha256_hex(b"hello world"));
+    }
 }

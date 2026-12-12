@@ -1,0 +1,22 @@
+{
+  "ProxySettings": { "ProxyMode": "fixed_servers", "ProxyServer": "127.0.0.1:3128" },
+  "URLBlocklist": ["file://*", "view-source:*", "ftp://*", "chrome://*"],
+  "URLAllowlist": ["file:///opt/ck-docs/"],
+  "ExtensionInstallBlocklist": ["*"],
+  "DeveloperToolsAvailability": 2,
+  "RemoteDebuggingAllowed": false,
+  "IncognitoModeAvailability": 1,
+  "BrowserGuestModeEnabled": false,
+  "BrowserAddPersonEnabled": false,
+  "DnsOverHttpsMode": "off",
+  "NewTabPageLocation": "about:blank",
+  "BookmarkBarEnabled": true,
+  "PromptForDownloadLocation": false,
+  "PasswordManagerEnabled": false,
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "DefaultBrowserSettingEnabled": false,
+  "PromotionalTabsEnabled": false,
+  "MetricsReportingEnabled": false,
+  "SafeBrowsingProtectionLevel": 0
+}

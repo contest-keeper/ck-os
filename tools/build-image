@@ -2,7 +2,7 @@
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
 # (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -33,6 +33,7 @@ DEBUG_LOGIN=0
 SERIAL_CONSOLE=0
 READ_ONLY_ROOT=0
 VERITY=0
+TORAM=0
 UKI_KEY=
 UKI_CERT=
 COMPRESS=1
@@ -92,6 +93,12 @@ while [[ $# -gt 0 ]]; do
       READ_ONLY_ROOT=1
       shift
       ;; # --read-only-root, and the root is opened through dm-verity with a root hash from the kernel command line (UEFI only)
+    --toram)
+      TORAM=1
+      VERITY=1
+      READ_ONLY_ROOT=1
+      shift
+      ;; # --verity, and the initramfs copies the root into memory at boot when the machine has enough (ck.toram=1)
     --uki-key)
       UKI_KEY=${2:?--uki-key requires the private key file}
       shift 2
@@ -126,8 +133,18 @@ done
 SUITE=noble
 SNAPSHOT=${CK_SNAPSHOT:-20261117T000000Z}
 MIRROR=${CK_MIRROR:-https://snapshot.ubuntu.com/ubuntu/$SNAPSHOT}
-KERNEL_PACKAGES=linux-image-generic
+# linux-image-generic does not pull in linux-firmware, and the build installs no Recommends: without it most Wi-Fi
+# chips (Intel, Realtek, Broadcom, Mediatek) have no driver blob and no network card shows up.
+KERNEL_PACKAGES=linux-image-generic,linux-firmware
 DESKTOP_PACKAGES=xubuntu-core
+# What the desktop needs besides its own metapackage, and the process that must be installed for the image to have one.
+PANEL_PACKAGES=xfce4-genmon-plugin
+SESSION_PACKAGE=xfce4-session
+# The JDK and the Kotlin compiler.
+WITH_JVM=1
+# firefox: Mozilla's deb, pinned below. chromium: Debian's package (main), installed by apt.
+BROWSER=firefox
+BROWSER_PACKAGES=
 APT_PROFILE_OPTIONS=()
 APT_KEYRING= # empty: the build machine's own apt keys
 APT_SOURCES=(
@@ -196,8 +213,8 @@ KOTLIN_URL="https://github.com/JetBrains/kotlin/releases/download/v$KOTLIN_VERSI
 KOTLIN_SHA256=7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
 CACHE=${CK_CACHE:-${HOME:-/root}/.cache/ck-os-build}
 
-# curl and certutil only on the test image (--debug-login): the smoke test uses them to prove the allowlist
-# and that Firefox trusts the CA. Contestants get none.
+# curl on the test image (--debug-login): the smoke test uses it to prove the allowlist. certutil (libnss3-tools) is
+# only for the Firefox profiles' CA check; Chromium is checked by loading an HTTPS page. Contestants get none.
 EXTRA_PACKAGES=
 [[ $DEBUG_LOGIN -eq 1 ]] && EXTRA_PACKAGES=curl,libnss3-tools
 # veritysetup, for the initramfs hook and for the root hash checks of the verity image.
@@ -304,9 +321,17 @@ echo "== partition $IMG ($SIZE)"
 # Everything an earlier build of this version left behind goes first: the build record is written before the archive, so
 # an interrupted rebuild must not leave a new record next to an old archive that tools/publish-image would then accept.
 rm -f "$IMG" "$IMG.zst" "$IMG.zst.sha256" "$OUT/keeper-os-$VERSION.build.txt" "$OUT/keeper-os-$VERSION.packages.txt" \
-  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt"
+  "$OUT/keeper-os-$VERSION.rootfs.sha256" "$OUT/keeper-os-$VERSION.THIRD-PARTY-LICENSES.txt" "$OUT/SOURCE-OFFER.txt" "$OUT/keeper-os-$VERSION.uki-cert.der"
 truncate -s "$SIZE" "$IMG"
-# Keep the 128 MiB ESP directly before the 16 MiB CKCONFIG partition for Forge's thin image.
+# Keep the 128 MiB ESP directly before CKCONFIG for Forge's thin image. An older or unsigned agent image
+# cannot use a signed docs archive, so it retains the legacy layout without the capability marker.
+# The marker is the agent's --help text; crates/ck-agent/tests/it/capabilities.rs fails if it and this line drift.
+config_size=16MiB
+config_fat=16
+if [[ -n $CONFIG_PUBLIC_KEYS ]] && grep -aFq 'Unpacks signed archives (offline docs 1).' "$AGENT"; then
+  config_size=576MiB
+  config_fat=32
+fi
 # A --read-only-root image has a fixed-size root (never written after the build, so it can be checked and mounted
 # read-only) and a last partition CKSTATE that holds what must survive a reboot and grows to fill the stick.
 root_line="type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ROOT_GUID"
@@ -330,28 +355,54 @@ label: gpt
 label-id: $DISK_GUID
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, uuid=6b8a1c10-0000-4c4b-8000-000000000000
 size=128MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$ESP_GUID
-size=16MiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=$CFG_GUID, name=CKCONFIG
+size=$config_size, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=$CFG_GUID, name=CKCONFIG
 $root_line
 EOF
   [[ -z $state_line ]] || echo "$state_line"
 } | sfdisk "$IMG"
 LOOP=$(losetup --find --show --partscan "$IMG")
 mkfs.vfat -F 32 -n EFI -i "$ESP_SERIAL" "${LOOP}p2" >/dev/null
-mkfs.vfat -F 16 -n CKCONFIG -i "$CFG_SERIAL" "${LOOP}p3" >/dev/null
+mkfs.vfat -F "$config_fat" -n CKCONFIG -i "$CFG_SERIAL" "${LOOP}p3" >/dev/null
+if [[ $config_fat -eq 32 ]]; then
+  mount "${LOOP}p3" "$MNT"
+  printf '1\n' > "$MNT/ck-docs-v1"
+  umount "$MNT"
+fi
 # E2FSPROGS_FAKE_TIME fixes the creation time; hash_seed and the UUID are otherwise random.
-E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" -E hash_seed="$HASH_SEED" "${LOOP}p4"
+# The filesystem that holds /home gets the ext4 quota feature (user quota, kept in hidden inodes, so there is
+# nothing to scan at boot): ck-quota caps the contestant's disk use. That is CKSTATE on a --read-only-root image,
+# and CKROOT otherwise.
+ROOT_QUOTA=(-E "hash_seed=$HASH_SEED,quotatype=usrquota" -O quota)
+STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota" -O quota)
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
-  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" -E hash_seed="$STATE_HASH_SEED" "${LOOP}p$STATE_PART"
+  ROOT_QUOTA=(-E hash_seed="$HASH_SEED")
+fi
+E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" "${ROOT_QUOTA[@]}" "${LOOP}p4"
+if [[ $READ_ONLY_ROOT -eq 1 ]]; then
+  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" "${STATE_QUOTA[@]}" "${LOOP}p$STATE_PART"
 fi
 
 echo "== mount and install base system"
 mount "${LOOP}p4" "$MNT"
 mkdir -p "$MNT/boot/efi"
-fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
+BROWSER_DEB=
+if [[ $BROWSER == firefox ]]; then
+  fetch_pinned "$FIREFOX_URL" "$FIREFOX_SHA256" firefox.deb
+  BROWSER_DEB=firefox.deb
+fi
 fetch_pinned "$CODIUM_URL" "$CODIUM_SHA256" codium.deb
 fetch_pinned "$CLANGD_VSIX_URL" "$CLANGD_VSIX_SHA256" clangd.vsix
 fetch_pinned "$GDB_EXT_URL" "$GDB_EXT_SHA256" gdb-debug.vsix
-fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
+JVM_PACKAGES=
+JVM_HOOKS=()
+# shellcheck disable=SC2016 # the hook scripts are expanded by mmdebstrap, not here
+if [[ $WITH_JVM -eq 1 ]]; then
+  fetch_pinned "$KOTLIN_URL" "$KOTLIN_SHA256" kotlin.zip
+  JVM_PACKAGES=,openjdk-21-jdk
+  JVM_HOOKS=(--customize-hook="copy-in $WORK/kotlin.zip /tmp"
+    --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt && rm -f "$1"/tmp/kotlin.zip'
+    --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done')
+fi
 PROFILE_HOOKS=()
 if [[ $PROFILE == mint ]]; then
   # The Mint repository is checked, used and taken out again inside the build (see image/profiles/mint/profile.sh).
@@ -381,6 +432,9 @@ if [[ ${#LOCAL_DEBS[@]} -gt 0 ]]; then
   LOCAL_HOOKS=(--customize-hook="copy-in $WORK/local-debs /tmp"
     --customize-hook='chroot "$1" sh -c "apt-get -y install /tmp/local-debs/*.deb && rm -rf /tmp/local-debs"')
 fi
+# NetworkManager only recommends wpasupplicant (it joins the Wi-Fi) and wireless-regdb (the 5 GHz channels),
+# and on Debian polkitd (it reads our rules in /etc/polkit-1) and pkexec (Stick settings runs its helper through it), and no recommended package is installed, so all are
+# named below.
 # The fresh ext4 holds lost+found, so mmdebstrap's empty-target check is skipped.
 # Three suites: release, updates and security, all from the same snapshot time. The snapshot server sometimes
 # answers 503 for a while, so apt retries each download. The 60 second timeouts matter as much: a download that
@@ -389,15 +443,14 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,dosfstools,network-manager,network-manager-gnome,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential,openjdk-21-jdk,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0,xfce4-genmon-plugin,webp-pixbuf-loader,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
-  --customize-hook="copy-in $WORK/firefox.deb $WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix $WORK/kotlin.zip /tmp" \
-  --customize-hook='chroot "$1" apt-get -y install /tmp/firefox.deb /tmp/codium.deb' \
-  --customize-hook='chroot "$1" unzip -q /tmp/kotlin.zip -d /opt' \
-  --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done' \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${BROWSER_PACKAGES:+,$BROWSER_PACKAGES}${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --customize-hook="copy-in ${BROWSER_DEB:+$WORK/$BROWSER_DEB }$WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
+  --customize-hook="chroot \"\$1\" apt-get -y install ${BROWSER_DEB:+/tmp/$BROWSER_DEB }/tmp/codium.deb" \
+  "${JVM_HOOKS[@]}" \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd; mkdir "$ext" && chroot "$1" unzip -q /tmp/clangd.vsix "extension/*" -d /tmp/clangd-x && cp -r "$1"/tmp/clangd-x/extension/. "$ext" && rm -rf "$1"/tmp/clangd-x' \
   --customize-hook='ext="$1"/usr/share/codium/resources/app/extensions/webfreak.debug; mkdir "$ext" && chroot "$1" unzip -q /tmp/gdb-debug.vsix "extension/*" -d /tmp/gdb-x && cp -r "$1"/tmp/gdb-x/extension/. "$ext" && rm -rf "$1"/tmp/gdb-x' \
   "${LOCAL_HOOKS[@]}" \
-  --customize-hook='rm -f "$1"/tmp/firefox.deb "$1"/tmp/codium.deb "$1"/tmp/clangd.vsix "$1"/tmp/gdb-debug.vsix "$1"/tmp/kotlin.zip' \
+  --customize-hook="rm -f ${BROWSER_DEB:+\"\$1\"/tmp/$BROWSER_DEB }\"\$1\"/tmp/codium.deb \"\$1\"/tmp/clangd.vsix \"\$1\"/tmp/gdb-debug.vsix" \
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
@@ -417,7 +470,8 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-codeblocks; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-admin-settings ck-codeblocks ck-warm-up; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  if [[ -d $payload/etc/NetworkManager/dispatcher.d ]]; then chmod 0755 "$payload"/etc/NetworkManager/dispatcher.d/*; fi
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
   cp -R --no-preserve=ownership "$payload/." "$MNT/"
@@ -425,6 +479,36 @@ install_payload() {
 install_payload "$REPO/image/patch/rootfs" patch
 # Files that exist only on Keeper OS: the Squid settings and the per-stick CA service.
 install_payload "$REPO/image/keeper/rootfs" keeper
+# Always present, like the menu entries: without docs the page says none are installed.
+install -m 0755 "$MNT/usr/share/applications/ck-documentation.desktop" "$MNT/etc/skel/Desktop/ck-documentation.desktop"
+if [[ $PROFILE == debian ]]; then
+  install_payload "$REPO/image/profiles/debian/rootfs" debian
+  finish_debian_chromium "$MNT"
+fi
+# A program update that moves one of the folders ck-warm-up reads would leave it silently reading less.
+while read -r dir; do
+  [[ -d $MNT$dir ]] || {
+    echo "ERROR: ck-warm-up reads $dir, which the image does not have" >&2
+    exit 1
+  }
+done < <(grep '^required=' "$MNT/usr/local/bin/ck-warm-up" | grep -o '/usr/[^ "]*')
+# The polkit rules just copied do nothing without polkitd: the contestant could then not switch Wi-Fi, and the
+# deny rules would not be there to deny.
+# dpkg -s also succeeds for a removed package that left its settings, so the state itself is compared.
+# shellcheck disable=SC2016 # ${db:Status-Status} is for dpkg-query to expand
+[[ $(chroot "$MNT" dpkg-query -W -f='${db:Status-Status}' polkitd) == installed ]] || {
+  echo "ERROR: polkitd is not installed, so the rules in /etc/polkit-1 do nothing" >&2
+  exit 1
+}
+# The icon cache was written by the package install, before our icons were copied, and GTK does not look past it.
+chroot "$MNT" gtk-update-icon-cache -f /usr/share/icons/hicolor
+# Without the cache entry or the SVG loader (librsvg2-common, only recommended) the Messages launcher is blank.
+chroot "$MNT" python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk
+theme = Gtk.IconTheme(); theme.set_search_path(["/usr/share/icons"]); theme.set_custom_theme("hicolor")
+theme.lookup_icon("ck-messages", 48, 0).load_icon()' || {
+  echo "ERROR: GTK cannot load the ck-messages icon in the image" >&2
+  exit 1
+}
 # Our refused-site page goes where Squid reads its templates. That folder is a link in the base image, so it
 # cannot come from the payload.
 squid_templates=$(chroot "$MNT" readlink -f /usr/share/squid/errors)/templates
@@ -443,7 +527,7 @@ done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
 # directory that the xubuntu session adds in front. The restricted menu and shortcut files must therefore sit in
 # /etc/xdg itself, on every profile (CK60 compares them).
-cp -a "$MNT/etc/xdg/xdg-xubuntu/." "$MNT/etc/xdg/"
+if [[ $SESSION_PACKAGE == xfce4-session ]]; then cp -a "$MNT/etc/xdg/xdg-xubuntu/." "$MNT/etc/xdg/"; fi
 printf 'keeper-os %s\n' "$VERSION" >"$MNT/etc/ck/image-version"
 # Forge reads this from the raw image before offering first-boot enrolment.
 if [[ -r $AGENT ]] && grep -aFq 'Supports Keeper OS enrolment schema 3.' "$AGENT"; then
@@ -460,13 +544,15 @@ if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   fi
   install -m 0644 "$CONFIG_PUBLIC_KEYS" "$MNT/etc/ck/config-public-keys"
 fi
-# xfconf merges a settings channel from every config directory, so the stock shortcut file that xfce4-settings
-# keeps in /etc/xdg/xfce4 (it has a Ctrl+Alt+T terminal shortcut) must be replaced by the locked one as well.
-install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" \
-  "$MNT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
-# The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
-python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
-python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+if [[ $SESSION_PACKAGE == xfce4-session ]]; then
+  # xfconf merges a settings channel from every config directory, so the stock shortcut file that xfce4-settings
+  # keeps in /etc/xdg/xfce4 (it has a Ctrl+Alt+T terminal shortcut) must be replaced by the locked one as well.
+  install -m 0644 "$MNT/etc/xdg/xdg-xubuntu/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml" \
+    "$MNT/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"
+  # The generic XFCE panel has terminal and application-finder launchers even with a restricted menu.
+  python3 "$REPO/image/keeper/lock-panel.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+  python3 "$REPO/image/keeper/add-recording-item.py" "$MNT/etc/xdg/xfce4/panel/default.xml"
+fi
 python3 "$REPO/image/keeper/fix-debug-terminal.py" "$MNT"
 chroot "$MNT" chown proxy:proxy /etc/squid/acl_allowed_domains.txt
 # Masked services are linked to /dev/null; removed files are deleted.
@@ -480,7 +566,7 @@ done < <(read_manifest "$REPO/image/patch/remove-files.txt")
 
 echo "== configure"
 cat >"$MNT/etc/fstab" <<'EOF'
-LABEL=CKROOT / ext4 noatime,errors=remount-ro 0 1
+LABEL=CKROOT / ext4 noatime,usrquota,errors=remount-ro 0 1
 LABEL=EFI /boot/efi vfat umask=0077 0 1
 /tmp /tmp none bind,nosuid,nodev 0 0
 /home /home none bind,nosuid,nodev 0 0
@@ -494,7 +580,7 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   # only things that last, and they come from the state partition.
   cat >"$MNT/etc/fstab" <<'EOF'
 LABEL=EFI /boot/efi vfat umask=0077 0 1
-LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,errors=remount-ro 0 2
+LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,usrquota,errors=remount-ro 0 2
 /state/var /var none bind 0 0
 /state/home /home none bind,nosuid,nodev 0 0
 /tmp /tmp none bind,nosuid,nodev 0 0
@@ -546,6 +632,7 @@ ck_cmdline_extra=
 # partition's stub sets (see the verity step below). root= comes last on the line, so it wins over GRUB's own.
 # panic=0 on every verity command line: when the root fails its check, initramfs-tools' panic() halts the machine. Without
 # panic= it opens a root shell on the console that needs no password, from which the raw partitions can be rewritten.
+[[ $TORAM -eq 1 ]] && ck_cmdline_extra="$ck_cmdline_extra ck.toram=1"
 [[ $VERITY -eq 1 ]] && ck_cmdline_extra="$ck_cmdline_extra ck.verity=1 ck.roothash=@ROOTHASH@ root=/dev/mapper/ckroot panic=0"
 if [[ $SERIAL_CONSOLE -eq 1 ]]; then
   cat >"$MNT/etc/default/grub.d/ck.cfg" <<EOF
@@ -579,6 +666,8 @@ if [[ -f $MNT/etc/grub.d/30_uefi-firmware ]]; then chmod -x "$MNT/etc/grub.d/30_
 # The password change date is fixed, or /etc/shadow would differ between two builds.
 last_change=$(date -u -d "@$SOURCE_DATE_EPOCH" +%F)
 chroot "$MNT" useradd --create-home --shell /bin/bash contestant
+# The self-test compiles its hello-worlds as this user: no home, no login, no password (ck-selftest-lang).
+chroot "$MNT" useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ck-selftest
 # Ubuntu's sudoers gives a group named admin sudo, so the group must be new: groupadd stops the build when a package
 # already made one, whoever is in it.
 chroot "$MNT" groupadd admin
@@ -612,8 +701,19 @@ for pam_service in lightdm lightdm-autologin; do
   }
   sed -i '/^#%PAM-1\.0/a auth requisite pam_exec.so quiet /usr/local/sbin/ck-screen pam' "$pam_file"
 done
+# The contestant has no use for su, and su is where an unlimited, parallel guessing of the admin password would
+# happen. Only members of sudo (the admin account) and root may use it; everyone else is refused before a prompt.
+# A stack without the stock commented line is a different base image: stop and look, do not guess.
+grep -Eq '^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so' "$MNT/etc/pam.d/su" || {
+  echo "ERROR: /etc/pam.d/su has no commented pam_wheel line to enable" >&2
+  exit 1
+}
+sed -i -E 's/^#[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_wheel\.so.*/auth requisite pam_wheel.so use_uid group=sudo/' "$MNT/etc/pam.d/su"
 chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-unlock-screen.desktop \
   /home/admin/Desktop/ck-unlock-screen.desktop
+# Only the admin's desktop gets this launcher (not /etc/skel, which the contestant is made from).
+chroot "$MNT" install -m 0755 -o admin -g admin /usr/local/share/keeper/ck-admin-settings.desktop \
+  /home/admin/Desktop/ck-admin-settings.desktop
 
 if [[ $DEBUG_LOGIN -eq 1 ]]; then
   chroot "$MNT" passwd -d root
@@ -638,7 +738,9 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
     exit 1
   }
   if [[ $VERITY -eq 1 ]]; then
-    for needed in scripts/local-top/ck-verity sbin/veritysetup; do
+    needed_files=(scripts/local-top/ck-verity sbin/veritysetup)
+    [[ $TORAM -eq 1 ]] && needed_files+=(sbin/ck-dd sbin/ck-timeout drivers/block/brd.ko)
+    for needed in "${needed_files[@]}"; do
       grep -q "$needed" <<<"$initrd_list" || {
         echo "ERROR: the initramfs does not contain $needed" >&2
         exit 1
@@ -693,17 +795,22 @@ fi
 # The two pinned downloads ship no copyright file in the Debian places, so give them one. VSCodium's own licence
 # (MIT) and its third-party notices are inside the program; Firefox is under the MPL 2.0 (its notices are in
 # about:license, and base-files has the MPL text).
-mkdir -p "$MNT/usr/share/doc/codium" "$MNT/usr/share/doc/firefox"
+mkdir -p "$MNT/usr/share/doc/codium"
 cp "$MNT/usr/share/codium/resources/app/LICENSE.txt" "$MNT/usr/share/doc/codium/copyright"
+chmod 0644 "$MNT/usr/share/doc/codium/copyright"
+if [[ $BROWSER == firefox ]]; then
+mkdir -p "$MNT/usr/share/doc/firefox"
 cat >"$MNT/usr/share/doc/firefox/copyright" <<'EOF'
 Firefox is made by the Mozilla Foundation and its contributors and is licensed under the Mozilla Public
 License 2.0 (text: /usr/share/common-licenses/MPL-2.0), with some parts under other licences. The notices of
 all parts are shown in Firefox at about:license. Source code: https://hg.mozilla.org/mozilla-central/
 EOF
-chmod 0644 "$MNT/usr/share/doc/codium/copyright" "$MNT/usr/share/doc/firefox/copyright"
+chmod 0644 "$MNT/usr/share/doc/firefox/copyright"
+fi
 # One network manager (NetworkManager): systemd-networkd would also configure the links, so it is masked.
 chroot "$MNT" systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
-chroot "$MNT" systemctl enable ck-grow-root.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer
+chroot "$MNT" systemctl enable ck-grow-root.service ck-quota.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service
+chroot "$MNT" systemctl enable ck-docs-mount.service
 chroot "$MNT" systemctl enable ck-recording-upload.timer
 # UEFI with Secure Boot: Canonical's signed shim and signed GRUB, which trust the Canonical-signed kernel.
 # --removable also writes EFI/BOOT/BOOTX64.EFI so any UEFI machine and OVMF find it without NVRAM entries.
@@ -749,8 +856,8 @@ if [[ -n $CONFIG_PUBLIC_KEYS ]]; then
   if holds_a_key_of "$REPO/tools/develop-config-keys"; then config_keys="develop"; fi
   if holds_a_key_of "$REPO/tools/ci-test-config-keys"; then config_keys="test"; fi
 fi
-printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\nsigned_uki=%s\n' \
-  "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
+printf 'profile=%s\ndebug_login=%s\nserial_console=%s\nconfig_public_keys=%s\nread_only_root=%s\nverity=%s\ntoram=%s\nsigned_uki=%s\n' \
+  "$PROFILE" "$DEBUG_LOGIN" "$SERIAL_CONSOLE" "$config_keys" "$READ_ONLY_ROOT" "$VERITY" "$TORAM" "$([[ -n $UKI_KEY ]] && echo 1 || echo 0)" >"$OUT/keeper-os-$VERSION.build.txt"
 
 # The name resolver stub at 127.0.0.53 answers anyone, so the network lock does not let it out; resolv.conf
 # names the router's servers directly and Squid asks them itself (see netlock.nft).
@@ -769,8 +876,18 @@ if grep -qE '^(xubuntu-core|xubuntu-desktop-minimal|xubuntu-artwork|xubuntu-wall
 fi
 if grep -qE '^(gnome-terminal|xfce4-terminal) ' "$OUT/keeper-os-$VERSION.packages.txt" ||
   ! grep -q '^xterm ' "$OUT/keeper-os-$VERSION.packages.txt" ||
-  ! grep -q '^xfce4-session ' "$OUT/keeper-os-$VERSION.packages.txt" || ! grep -q '^lightdm ' "$OUT/keeper-os-$VERSION.packages.txt"; then
+  ! grep -q "^$SESSION_PACKAGE " "$OUT/keeper-os-$VERSION.packages.txt" || ! grep -q '^lightdm ' "$OUT/keeper-os-$VERSION.packages.txt"; then
   echo "ERROR: desktop lockdown: a terminal program is installed besides xterm, or the desktop itself is gone" >&2
+  exit 1
+fi
+# Without xdpyinfo the recorder waits for a desktop it cannot see, and nothing is ever recorded.
+if [[ ! -x $MNT/usr/bin/xdpyinfo ]]; then
+  echo "ERROR: xdpyinfo (package x11-utils) is missing, so the screen would not be recorded" >&2
+  exit 1
+fi
+# notify-send and the Messages pop-up need a notification service in the session.
+if ! grep -qx 'Name=org.freedesktop.Notifications' "$MNT"/usr/share/dbus-1/services/*.service; then
+  echo "ERROR: no notification service is installed, so no pop-up would be shown" >&2
   exit 1
 fi
 if [[ $READ_ONLY_ROOT -eq 1 ]] && ! grep -q 'ck.overlay=1' "$MNT/boot/grub/grub.cfg"; then
@@ -878,6 +995,7 @@ if [[ $VERITY -eq 1 ]]; then
     # grubx64.efi after BOOTX64.EFI, so the signed image takes the place of GRUB and the firmware's db or the
     # laptop's MOK list (the organizer enrols the certificate once) decides whether it may run.
     uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash lockdown=integrity panic=0"
+    [[ $TORAM -eq 1 ]] && uki_cmdline="$uki_cmdline ck.toram=1"
     [[ $SERIAL_CONSOLE -eq 1 ]] && uki_cmdline="$uki_cmdline console=tty0 console=ttyS0,115200"
     ukify build --linux="$WORK/uki/vmlinuz" --initrd="$WORK/uki/initrd.img" --cmdline="$uki_cmdline" \
       --os-release="@$WORK/uki/os-release" --uname="$uki_uname" \

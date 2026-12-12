@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::thread;
 
-use ck_agent_uplink::{Executor, Queue, Uplink};
+use ck_agent_uplink::{AlertKind, Executor, Queue, RecordingError, Uplink, alert_screenshot_id};
 use ck_protocol::{
-    AckResult, Action, Command, CommandAck, EventKind, HeartbeatReply, RecorderState, Refusal,
-    SignedCommand, StickId, Timestamp, Token,
+    AckResult, Action, Command, CommandAck, EventKind, HeartbeatReply, IdentityRequired,
+    RecorderState, Refusal, SignedCommand, StickId, Timestamp, Token,
 };
 use tempfile::TempDir;
 
@@ -128,6 +128,91 @@ fn a_valid_command_runs_once_and_is_acknowledged() {
             refusal: None
         }]
     );
+}
+
+#[test]
+fn only_a_newer_signed_contest_window_survives_reload_until_settings_change() {
+    let stick = stick();
+    let window = ck_protocol::ContestWindow {
+        start: at("2026-11-18T10:00:00Z"),
+        end: at("2026-11-18T15:00:00Z"),
+    };
+    let action = |end| Action::SetContestWindow {
+        start: window.start,
+        end,
+    };
+    let forged = ck_crypto::sign_command(
+        &Token::new("not-the-secret"),
+        command("window-forged", action(window.end)),
+    );
+    let reversed = signed(command("window-reversed", action(window.start)));
+    let mut newest = command("window-current", action(window.end));
+    newest.issued_at = now();
+    let older = signed(command("window-older", action(at("2026-11-18T12:00:00Z"))));
+    let uplink = stick.uplink();
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[forged, reversed], now(), &executor),
+        0
+    );
+    assert_eq!(stick.uplink().contest_window(), None);
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[signed(newest)], now(), &executor),
+        1
+    );
+    uplink.process_commands(&stick.queue, &[older], now(), &executor);
+    assert_eq!(stick.uplink().contest_window(), Some(window));
+    assert_eq!(
+        stick
+            .uplink()
+            .next_heartbeat(now(), RecorderState::Off)
+            .contest_window_sha256,
+        Some(window.sha256())
+    );
+    machine(stick.dir.path(), "http://127.0.0.1:10");
+    assert_eq!(stick.uplink().contest_window(), None);
+}
+
+#[test]
+fn a_forged_or_malformed_resend_leaves_the_archive_alone() {
+    let stick = stick();
+    let uplink = stick.uplink();
+    let (stick_id, boot_id) = uplink.identity();
+    stick
+        .queue
+        .push(
+            stick_id,
+            boot_id,
+            EventKind::Login,
+            serde_json::json!({}),
+            now(),
+        )
+        .expect("event");
+    stick.queue.archive(1).expect("archive");
+    let action = |from_seq| Action::Resend {
+        boot_id: boot_id.to_owned(),
+        from_seq,
+        to_seq: 1,
+    };
+    let forged = ck_crypto::sign_command(
+        &Token::new("other-key"),
+        command("resend-forged", action(1)),
+    );
+    let malformed = signed(command("resend-bad-range", action(0)));
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[forged, malformed], now(), &executor),
+        0
+    );
+    let waiting = stick.queue.pending().expect("pending");
+    assert_eq!(waiting.len(), 2);
+    assert!(
+        waiting
+            .iter()
+            .all(|(_, event)| event.kind == EventKind::CommandAck)
+    );
+    assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Malformed));
+    assert_eq!(executor.actions(), []);
 }
 
 #[test]
@@ -284,11 +369,16 @@ fn the_heartbeat_reply_carries_the_commands() {
     let sent = signed(command("c-9", Action::Shutdown));
     let body = serde_json::to_string(&HeartbeatReply {
         commands: vec![sent.clone()],
+        hub_time: Some("2026-12-08T10:00:00Z".parse().expect("time")),
     })
     .expect("json");
     let dir = TempDir::new().expect("temp dir");
     let reply = heartbeat_to(&hub_answering(&body), &dir);
     assert_eq!(reply.commands, [sent]);
+    assert_eq!(
+        reply.hub_time,
+        Some("2026-12-08T10:00:00Z".parse().expect("time"))
+    );
 }
 
 #[test]
@@ -386,6 +476,32 @@ fn a_command_that_expires_while_the_one_before_runs_is_not_run() {
     assert_eq!(acks(&stick.queue)[1].refusal, Some(Refusal::Expired));
 }
 
+/// Handled by the agent itself, not by the machine executor, and kept for the next boot.
+#[test]
+fn the_identity_mode_is_kept_and_reported_in_the_heartbeat() {
+    let stick = stick();
+    let mut uplink = stick.uplink();
+    let mode = |uplink: &mut Uplink| {
+        uplink
+            .next_heartbeat(now(), RecorderState::Off)
+            .identity_required
+    };
+    assert_eq!(mode(&mut uplink), Some(IdentityRequired::None));
+    let set = signed(command(
+        "c-identity",
+        Action::SetIdentityRequired {
+            mode: IdentityRequired::Name,
+        },
+    ));
+    let executor = FakeExecutor::default();
+    assert_eq!(
+        uplink.process_commands(&stick.queue, &[set], now(), &executor),
+        1
+    );
+    assert_eq!(executor.actions(), []);
+    assert_eq!(mode(&mut uplink), Some(IdentityRequired::Name));
+}
+
 #[test]
 fn a_site_list_is_applied_and_the_heartbeat_reports_its_hash() {
     struct Proxy;
@@ -438,6 +554,28 @@ fn a_site_list_is_applied_and_the_heartbeat_reports_its_hash() {
         hash(&mut uplink),
         Some(ck_protocol::allowed_sites_sha256(&sites))
     );
+
+    let replaced = |uplink: &mut Uplink| {
+        let beat = uplink.next_heartbeat(now(), RecorderState::Off);
+        beat.firewall.expect("a stick with a proxy")
+    };
+    let only = vec!["only.example.org".to_owned()];
+    let replace = signed(command(
+        "c-replace",
+        Action::ReplaceAllowedSites {
+            sites: only.clone(),
+        },
+    ));
+    uplink.process_commands(&stick.queue, &[replace], now(), &Proxy);
+    assert_eq!(replaced(&mut uplink).allowed, Some(only.clone()));
+    assert_eq!(
+        replaced(&mut uplink).replaced_sha256,
+        Some(ck_protocol::allowed_sites_sha256(&only))
+    );
+    let reset = signed(command("c-reset", Action::ResetAllowedSites));
+    uplink.process_commands(&stick.queue, &[reset], now(), &Proxy);
+    assert_eq!(replaced(&mut uplink).replaced_sha256, None);
+    assert_eq!(replaced(&mut uplink).allowed, Some(sites));
 }
 
 #[test]
@@ -455,6 +593,7 @@ fn a_reply_with_two_full_site_lists_is_read() {
     };
     let reply = HeartbeatReply {
         commands: vec![list("c-old"), list("c-new")],
+        hub_time: None,
     };
     let body = serde_json::to_string(&reply).expect("json");
     assert!(body.len() > 90_000, "{}", body.len());
@@ -490,4 +629,214 @@ fn a_reply_with_two_full_site_lists_is_read() {
         .expect("read");
     server.join().expect("server");
     assert_eq!(got, reply);
+}
+
+/// The alert is queued with or without a picture: a stick with no screen or no Hub still reports the block.
+#[test]
+fn a_network_alert_is_queued_even_without_a_picture() {
+    let stick = stick();
+    let uplink = stick.uplink();
+    // The fake executor cannot take a picture, so there is nothing to upload.
+    uplink
+        .network_alert(
+            &stick.queue,
+            &FakeExecutor::default(),
+            AlertKind::Blocked,
+            "chat.example.org:443",
+            now(),
+        )
+        .expect("queued");
+    let events = stick.queue.pending().expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.kind, EventKind::NetworkAlert);
+    assert_eq!(
+        events[0].1.payload,
+        serde_json::json!({"what": "chat.example.org:443"})
+    );
+}
+
+#[test]
+fn alert_screenshot_ids_distinguish_kind_and_never_collide_in_same_second() {
+    let blocked_a = alert_screenshot_id(AlertKind::Blocked, now());
+    let blocked_b = alert_screenshot_id(AlertKind::Blocked, now());
+    let outside = alert_screenshot_id(AlertKind::Outside, now());
+    assert!(blocked_a.starts_with("alert-blocked-"));
+    assert!(outside.starts_with("alert-outside-"));
+    assert_ne!(blocked_a, blocked_b);
+    assert_ne!(blocked_a, outside);
+}
+
+#[test]
+fn enrolment_pending_skips_screenshot_upload_and_alert_picture() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    let key = ck_crypto::ConfigSigningKey::generate();
+    fs::create_dir_all(root.join("etc/ck")).expect("etc/ck");
+    fs::write(
+        root.join("etc/ck/config-public-keys"),
+        format!("{}\n", key.verifying_key().to_base64()),
+    )
+    .expect("keys");
+    let config_raw = r#"{"schema":3,"stick_id":"03c9f556","created_at":"2026-11-10T15:22","enrolment_code":"ABCD-EFGH-JKLM-NPQR-STUV","team":"Team A","site":"Lab 1","recording":{"mode":"low"},"api":{"url":"http://127.0.0.1:9","heartbeat_s":15}}"#;
+    fs::create_dir_all(root.join("ck-config")).expect("ckconfig");
+    fs::write(root.join("ck-config/config.json"), config_raw).expect("enrolment config");
+    fs::write(
+        root.join("ck-config/config.json.sig"),
+        key.sign(config_raw.as_bytes()).to_file_text(),
+    )
+    .expect("enrolment sig");
+    let cfg_root = ck_agent_config::Root::new(root);
+    let loaded = ck_agent_config::load(&cfg_root).expect("load enrolment config");
+    ck_agent_config::apply_basics(&cfg_root, &loaded).expect("apply enrolment config");
+
+    let queue = Queue::open(root.join("var/lib/ck/queue")).expect("queue");
+    let uplink = Uplink::load(root).expect("load");
+    assert!(uplink.enrolment_pending().expect("pending"));
+    assert!(matches!(
+        uplink.upload_screenshot("shot-1", b"jpeg"),
+        Err(RecordingError::EnrolmentPending)
+    ));
+
+    let camera = Camera::default();
+    uplink
+        .network_alert(&queue, &camera, AlertKind::Outside, "outside", now())
+        .expect("queued");
+    assert_eq!(
+        *camera.0.lock().expect("lock"),
+        0,
+        "must not capture picture while enrolment is pending"
+    );
+    let events = queue.pending().expect("pending");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1.payload, serde_json::json!({"what": "outside"}));
+}
+
+fn events(queue: &Queue, kind: EventKind) -> Vec<serde_json::Value> {
+    queue
+        .pending()
+        .expect("pending")
+        .into_iter()
+        .filter(|(_, event)| event.kind == kind)
+        .map(|(_, event)| event.payload)
+        .collect()
+}
+
+fn pause(id: &str, minutes: u16) -> SignedCommand {
+    signed(command(
+        id,
+        Action::Pause {
+            minutes,
+            reason: Some("Power cut in the hall".to_owned()),
+        },
+    ))
+}
+
+#[test]
+fn a_pause_locks_with_the_reason_and_resume_unlocks() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    uplink.process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    let text = fs::read_to_string(stick.dir.path().join("run/ck/pause.txt")).expect("text");
+    assert_eq!(text, "Paused by the organiser\n\nPower cut in the hall");
+    assert_eq!(
+        events(&stick.queue, EventKind::Pause),
+        [serde_json::json!({"state": "started", "command_id": "c-p"})]
+    );
+
+    let resume = signed(command("c-r", Action::Resume));
+    uplink.process_commands(&stick.queue, &[resume], now(), &executor);
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert!(!stick.dir.path().join("run/ck/pause.txt").exists());
+    assert_eq!(
+        events(&stick.queue, EventKind::Pause)[1],
+        serde_json::json!({"state": "ended"})
+    );
+}
+
+#[test]
+fn a_second_pause_and_a_resume_without_a_pause_fail() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    let resume = signed(command("c-r", Action::Resume));
+    let first = [resume, pause("c-1", 10), pause("c-2", 5)];
+    let ran = uplink.process_commands(&stick.queue, &first, now(), &executor);
+    assert_eq!(ran, 1);
+    assert_eq!(executor.actions(), [Action::LockScreen]);
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 1);
+}
+
+#[test]
+fn a_pause_ends_by_itself_even_after_a_restart() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    stick
+        .uplink()
+        .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    // A new Uplink stands for the restarted agent: the state comes from the file.
+    let restarted = stick.uplink();
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:10:59Z"));
+    assert_eq!(executor.actions(), [Action::LockScreen]);
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:11:00Z"));
+    restarted.end_pause_if_due(&stick.queue, &executor, at("2026-11-18T10:12:00Z"));
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 2);
+}
+
+#[test]
+fn a_pause_that_cannot_lock_leaves_nothing_behind() {
+    let stick = stick();
+    let executor = FakeExecutor {
+        fail: true,
+        ..FakeExecutor::default()
+    };
+    stick
+        .uplink()
+        .process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    assert!(!stick.dir.path().join("run/ck/pause.json").exists());
+    assert_eq!(events(&stick.queue, EventKind::Pause).len(), 0);
+}
+
+#[test]
+fn a_damaged_pause_file_is_ended_by_the_next_round() {
+    let stick = stick();
+    let executor = FakeExecutor::default();
+    let uplink = stick.uplink();
+    uplink.process_commands(&stick.queue, &[pause("c-p", 10)], now(), &executor);
+    fs::write(stick.dir.path().join("run/ck/pause.json"), "{garbled").expect("damage");
+    uplink.end_pause_if_due(&stick.queue, &executor, now());
+    assert_eq!(
+        executor.actions(),
+        [Action::LockScreen, Action::UnlockScreen]
+    );
+    assert!(!stick.dir.path().join("run/ck/pause.json").exists());
+}
+
+#[test]
+fn a_failed_resume_is_retried_by_the_next_round() {
+    let stick = stick();
+    let uplink = stick.uplink();
+    uplink.process_commands(
+        &stick.queue,
+        &[pause("c-p", 120)],
+        now(),
+        &FakeExecutor::default(),
+    );
+    let broken = FakeExecutor {
+        fail: true,
+        ..FakeExecutor::default()
+    };
+    let resume = signed(command("c-r", Action::Resume));
+    uplink.process_commands(&stick.queue, &[resume], now(), &broken);
+    let working = FakeExecutor::default();
+    uplink.end_pause_if_due(&stick.queue, &working, at("2026-11-18T10:02:00Z"));
+    assert_eq!(working.actions(), [Action::UnlockScreen]);
+    assert!(!stick.dir.path().join("run/ck/pause.json").exists());
 }

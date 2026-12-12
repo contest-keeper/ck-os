@@ -1,4 +1,4 @@
-"""Add the "Recording" item (xfce4-genmon-plugin) to the XFCE panel."""
+"""Add the recording and countdown items (xfce4-genmon-plugin) to the XFCE panel."""
 
 import sys
 from pathlib import Path
@@ -11,16 +11,18 @@ ids = panel.find(".//property[@name='plugin-ids']")
 if plugins is None or ids is None:
     sys.exit("add-recording-item: the panel file has no plugins or plugin-ids")
 
-new_id = max(int(p.get("name").removeprefix("plugin-")) for p in plugins) + 1
-plugin = ET.SubElement(plugins, "property", name=f"plugin-{new_id}", type="string", value="genmon")
-ET.SubElement(plugin, "property", name="command", type="string", value="/usr/local/bin/ck-recording-indicator")
-ET.SubElement(plugin, "property", name="use-label", type="bool", value="false")
-ET.SubElement(plugin, "property", name="update-period", type="int", value="5000")
-ET.SubElement(ids, "value", type="int", value=str(new_id))
+last_id = max(int(p.get("name").removeprefix("plugin-")) for p in plugins)
+items = (("/usr/local/bin/ck-recording-indicator", 5000), ("/usr/local/bin/ck-countdown --line", 1000))
+for new_id, (command, period) in enumerate(items, last_id + 1):
+    plugin = ET.SubElement(plugins, "property", name=f"plugin-{new_id}", type="string", value="genmon")
+    ET.SubElement(plugin, "property", name="command", type="string", value=command)
+    ET.SubElement(plugin, "property", name="use-label", type="bool", value="false")
+    ET.SubElement(plugin, "property", name="update-period", type="int", value=str(period))
+    ET.SubElement(ids, "value", type="int", value=str(new_id))
 
-# xfce4-genmon-plugin 4.1 (Ubuntu Noble) reads its settings from genmon-<id>.rc, not from xfconf.
-rc = Path(config).with_name(f"genmon-{new_id}.rc")
-rc.write_text("Command=/usr/local/bin/ck-recording-indicator\nUseLabel=0\nUpdatePeriod=5000\n", encoding="utf-8")
+    # xfce4-genmon-plugin 4.1 (Ubuntu Noble) reads its settings from genmon-<id>.rc, not from xfconf.
+    rc = Path(config).with_name(f"genmon-{new_id}.rc")
+    rc.write_text(f"Command={command}\nUseLabel=0\nUpdatePeriod={period}\n", encoding="utf-8")
 
 ET.indent(panel)
 panel.write(config, encoding="utf-8", xml_declaration=True)

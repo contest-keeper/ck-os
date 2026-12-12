@@ -1,0 +1,10 @@
+[Unit]
+Description=Keeper OS: Squid's logs live in RAM and are gone at power off
+# Pulled in by RequiresMountsFor= of squid.service and ck-capture.service.
+
+[Mount]
+What=tmpfs
+Where=/var/log/squid
+Type=tmpfs
+# proxy (13) owns the logs, as on Debian. The size cap keeps a busy contest from filling the memory.
+Options=mode=0750,uid=13,gid=13,size=64M

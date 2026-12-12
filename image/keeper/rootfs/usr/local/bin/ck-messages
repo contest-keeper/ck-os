@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Keeper OS: the messages between the team and the organisers, and the question for the team's name.
+"""Keeper OS: the messages between the team and the organisers.
 
 One copy runs per desktop. The autostart entry keeps it in the background, where it asks ck-agent for the messages
 every few seconds and shows a notification when the organisers wrote; only the contestant opens the window,
@@ -25,7 +25,6 @@ SOCKET = "/run/ck-messages/socket"
 EVERY_S = 5
 LIMIT = 500
 UNAVAILABLE = "Messages are not available on this computer right now."
-NAME_LIMIT = 64
 
 # One look for the windows of this program: dark text on light grey and white (contrast above 12:1), one blue
 # for the main button and the organisers' name (above 6:1 on white), 14 pt text, 12 px between things.
@@ -69,8 +68,6 @@ class Messages(Gtk.Application):
         self.shown = None
         self.acknowledged = 0
         self.busy = False
-        self.question = None
-        self.put_off = False
         self.seen_file = os.path.join(GLib.get_user_config_dir(), "ck-messages-seen")
 
     def do_startup(self):
@@ -131,7 +128,6 @@ class Messages(Gtk.Application):
     def do_command_line(self, command_line):
         if "--background" not in command_line.get_arguments():
             self.open()
-            self.put_off = False
             self.refresh()
         return 0
 
@@ -206,76 +202,9 @@ class Messages(Gtk.Application):
         self.show_history(answer["messages"])
         if self.status.get_text() == UNAVAILABLE:
             self.status.set_text("")
-        if answer.get("ask_team") and "team" not in request:
-            self.ask_team()
         if done:
             done(answer)
         return False
-
-    def ask_team(self):
-        # Closed without names, the question comes back at the next start or when Messages is opened.
-        if self.question or self.put_off:
-            return
-        self.question = Gtk.Dialog(title="Welcome", application=self)
-        self.question.set_modal(True)
-        self.question.set_keep_above(True)
-        self.question.set_position(Gtk.WindowPosition.CENTER)
-        self.question.set_default_size(560, -1)
-        box = self.question.get_content_area()
-        box.set_spacing(12)
-        box.set_property("margin", 20)
-        heading = Gtk.Label(label="Who is at this computer?", xalign=0)
-        heading.get_style_context().add_class("title")
-        note = Gtk.Label(label="The organisers see both names. You are asked only once.", xalign=0, wrap=True)
-        note.get_style_context().add_class("hint")
-        team_label = Gtk.Label(label="_Team name", use_underline=True, xalign=0)
-        team = Gtk.Entry(max_length=NAME_LIMIT, activates_default=False)
-        team_label.set_mnemonic_widget(team)
-        person_label = Gtk.Label(label="_Your name", use_underline=True, xalign=0)
-        person = Gtk.Entry(max_length=NAME_LIMIT, activates_default=True)
-        person_label.set_mnemonic_widget(person)
-        # Enter in the first field goes on to the second; Enter in the second saves.
-        team.connect("activate", lambda _: person.grab_focus())
-        problem = Gtk.Label(xalign=0, wrap=True)
-        problem.get_style_context().add_class("problem")
-        for widget in (heading, note, team_label, team, person_label, person, problem):
-            box.add(widget)
-        save = self.question.add_button("_Save", Gtk.ResponseType.OK)
-        save.get_style_context().add_class("suggested-action")
-        self.question.set_default_response(Gtk.ResponseType.OK)
-        self.question.connect("response", self.team_response, team, person, problem)
-        self.question.show_all()
-        team.grab_focus()
-
-    def team_response(self, dialog, response, team, person, problem):
-        if response != Gtk.ResponseType.OK:
-            self.put_off = True
-            self.close_question(dialog)
-            return
-        team_name, person_name = team.get_text().strip(), person.get_text().strip()
-        if not team_name:
-            problem.set_text("Write the team name.")
-            team.grab_focus()
-        elif not person_name:
-            problem.set_text("Write your name.")
-            person.grab_focus()
-        elif self.busy:
-            problem.set_text("One moment, then save it again.")
-        else:
-            request = {"team": team_name, "person": person_name}
-            self.exchange(request, lambda answer: self.team_saved(answer, dialog, problem))
-
-    def team_saved(self, answer, dialog, problem):
-        if answer is None:
-            problem.set_text("The names could not be saved. Try again.")
-        elif answer["error"]:
-            problem.set_text(answer["error"])
-        else:
-            self.close_question(dialog)
-
-    def close_question(self, dialog):
-        self.question = None
-        dialog.destroy()
 
     def show_history(self, messages):
         text = json.dumps(messages, sort_keys=True)
@@ -301,9 +230,7 @@ class Messages(Gtk.Application):
             self.notify(newest)
 
     def show(self, *_):
-        # Opened by the contestant: a dismissed naming question is asked again, as with the desktop icon.
         self.open()
-        self.put_off = False
         self.refresh()
 
     def notify(self, newest):

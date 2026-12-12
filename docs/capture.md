@@ -100,3 +100,18 @@ Recorded in a normal Chrome on a throwaway account, one contest submit. Everythi
 
 Not checked: whether Squid's re-made TLS connection is treated like the browser's, and how a body above the
 64 KiB preview behaves (the `source` field is in it).
+
+## Sandbox of ck-capture.service (2026-12-06)
+
+ck-capture parses what the contestant's browser sends, so it is the most exposed process on the stick. It already runs
+with a one-capability bounding set, `NoNewPrivileges`, `ProtectSystem=strict`, a private `/tmp` and no address family
+beyond IPv4 and Unix sockets. It now also carries the common hardening block of the other Keeper units (syscall
+filter `@system-service`, native architecture only, no namespaces, no kernel tunables, modules, logs or clock) and may
+reach only `localhost` (`IPAddressDeny=any`, `IPAddressAllow=localhost`): it listens for Squid and writes to the queue
+and the serial port.
+
+Not done: a dedicated `ck-capture` user. The queue (`/var/lib/ck/queue`) is a root-only folder shared with
+`ck-uplink`, which runs as root and signs the events, and the Squid access log is read through `CAP_DAC_READ_SEARCH`. A
+dedicated user needs a shared group for the queue, a group-readable log and a changed `StateDirectoryMode`, and a
+migration of the files already on a stick. That is a design change that needs a VM to try, so it waits for a decision
+and a test run. Until then the sandbox above is what confines a taken-over ck-capture.

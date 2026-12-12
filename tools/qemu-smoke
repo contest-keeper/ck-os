@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot a built image in QEMU and wait for the login prompt on the serial console.
 # Usage: tools/qemu-smoke IMAGE [MODE] [timeout-seconds]
-#   MODE: uefi | secureboot | bios | all (default all) | checks. "all" runs the three boot modes at once (one after
+#   MODE: uefi | secureboot | bios | all (default all) | checks | recording | perf. "all" runs the three boot modes at once (one after
 #   another when CK_SMOKE_LOG is set) and exits non-zero if any of them fails.
 #   MODE layout | verity: for an image built with --read-only-root (layout) or --verity (verity, UEFI only). Boots UEFI, logs in as root and checks the memory layer over the
 #   read-only root and the state partition. Needs --debug-login.
@@ -13,18 +13,47 @@
 #     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
+#   MODE report: for the image that is published, built protected (--verity --uki-key) and without --debug-login or
+#     --serial-console; CK_UKI_CERT is its certificate. Secure Boot with the certificate in the firmware's db and the
+#     OEM string ck-selftest=1, so the agent writes its self-test report to the serial port; must boot and print a
+#     report that parses. Reads the image's .build.txt to be sure the flags are those of the published build.
+#   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 10 GiB of memory (CK_SMOKE_MEM), so the
+#     initramfs copies the root into RAM disks. toram also checks that verity runs on /dev/ram0 and /dev/ram1; tamper-toram
+#     that the tampered copy in memory is refused. verity mode on such an image (3 GiB) checks that it boots from the stick.
 #   MODE checks: boots UEFI, logs in as root on the serial console and checks the Keeper parts from inside
 #   (network lock, Squid, capture, allowlist, CA trust). Needs an image built with --debug-login, QEMU's
 #   user network and internet access (it fetches https://example.com through Squid). Linux only.
+#   MODE recording: checks encrypted ffmpeg video and snapshots on CKSTATE, including an interrupted capture.
+#     Needs an image built with --read-only-root, --debug-login and --serial-console. Linux only.
+#   MODE perf: boots UEFI with the disk slowed to about a USB 3 stick (CK_PERF_DRIVE overrides the QEMU limits), logs in
+#   as root and prints boot times, memory, processes and program start times (tools/perf-guest.sh). Fails only when
+#   the numbers cannot be taken. Needs --debug-login. Linux only.
+#   CK_SMOKE_MEM sets the guest memory in MiB (default 3072, toram modes 10240), to compare perf with and without --toram.
 # Needs qemu-system-x86_64 and OVMF (package ovmf). Acceleration: KVM when /dev/kvm is writable (Linux, CI),
 # WHPX on Windows (Git Bash with a Windows QEMU), else slow software emulation. Override with QEMU_ACCEL.
 # Secure Boot mode also checks that the kernel reports "Secure boot enabled", so a boot that quietly
 # skipped Secure Boot cannot pass.
 set -euo pipefail
 
-image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks] [timeout]}
+image=${1:?usage: qemu-smoke IMAGE [uefi|secureboot|bios|all|checks|recording|perf|report] [timeout]}
 mode=${2:-all}
 timeout_s=${3:-240}
+# The measuring alone waits for more than four minutes in the guest.
+[[ $mode != perf ]] || timeout_s=${3:-1200}
+mem=${CK_SMOKE_MEM:-3072}
+toram=0
+case $mode in
+  toram)
+    mode=verity
+    toram=1
+    mem=${CK_SMOKE_MEM:-10240}
+    ;;
+  tamper-toram)
+    mode=tamper
+    toram=1
+    mem=${CK_SMOKE_MEM:-10240}
+    ;;
+esac
 
 if [[ $mode == all ]]; then
   failed=0
@@ -93,10 +122,14 @@ if [[ $mode == tamper ]]; then
   image=$tampered
 fi
 # snapshot=on keeps the image unchanged, so the same file can be booted again or flashed.
-args=(-m 3072 -smp 2 -display none -drive "file=$image,format=raw,snapshot=on" -no-reboot)
+drive="file=$image,format=raw,snapshot=on"
+# A virtual disk answers from the build machine's memory. These limits make it about as slow as a good USB 3 stick:
+# a stand-in, not a measurement of real hardware.
+[[ $mode == perf ]] && drive+=",${CK_PERF_DRIVE:-throttling.bps-read=90000000,throttling.bps-write=20000000,throttling.iops-read=1500,throttling.iops-write=300}"
+args=(-m "$mem" -smp 2 -display none -drive "$drive" -no-reboot)
 serial=(-serial "file:$log")
 fifo=
-if [[ $mode == checks || $mode == layout || $mode == verity || $mode == signed ]]; then
+if [[ $mode == checks || $mode == recording || $mode == perf || $mode == layout || $mode == verity || $mode == signed ]]; then
   # A pipe lets this script type into the guest's serial console as well as read it.
   fifo=$(mktemp -u)
   mkfifo "$fifo.in" "$fifo.out"
@@ -108,16 +141,16 @@ if [[ $mode == checks || $mode == layout || $mode == verity || $mode == signed ]
 fi
 
 case $mode in
-  uefi | checks | layout | verity | tamper)
+  uefi | checks | recording | perf | layout | verity | tamper)
     cp "$ovmf_dir/OVMF_VARS_4M.fd" "$vars"
     args+=(-machine "q35,accel=$accel"
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.fd"
       -drive "if=pflash,format=raw,file=$vars")
     ;;
-  signed | refused)
+  signed | refused | report)
     # The same Secure Boot firmware as secureboot mode. For signed, the image's certificate joins the firmware's db
     # (shim also accepts what db accepts), which is what an enrolled MOK entry gives a laptop.
-    if [[ $mode == signed ]]; then
+    if [[ $mode == signed || $mode == report ]]; then
       command -v virt-fw-vars >/dev/null || {
         echo "FAIL [signed]: virt-fw-vars (package virt-firmware) is needed to enrol the certificate" >&2
         exit 1
@@ -135,6 +168,7 @@ case $mode in
       -global driver=cfi.pflash01,property=secure,value=on
       -drive "if=pflash,format=raw,readonly=on,file=$ovmf_dir/OVMF_CODE_4M.secboot.fd"
       -drive "if=pflash,format=raw,file=$vars")
+    [[ $mode != report ]] || args+=(-smbios "type=11,value=ck-selftest=1")
     ;;
   secureboot)
     # OVMF_VARS_4M.ms.fd already holds the Microsoft keys with Secure Boot enabled; Canonical's shim is
@@ -183,8 +217,9 @@ run_checks() {
   # Compute marker suffixes so the echoed commands cannot match the markers they are meant to print.
   # shellcheck disable=SC2016
   local -a cmds=(
+    'S=xfce4-session'
     'echo CK1_$(systemctl is-active ck-netlock squid ck-capture ck-squid-ca | tr -s "\n" "_")'
-    'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_table'
+    'nft list table inet ck_netlock >/dev/null && echo CK2_netlock_$((1+1))'
     'findmnt -nr -M /ck-config -o FSTYPE,VFS-OPTIONS | grep -qE "^vfat (.*,)?ro(,|$)" && echo CK39_ckconfig_$((2+3))'
     'test "$(stat -c %u:%g:%a /ck-config)" = 0:0:700 && ! runuser -u contestant -- ls /ck-config >/dev/null 2>&1 && echo CK40_ckconfig_$((1+1))'
     # systemctl on Noble quotes unit names containing backslashes and doubles the backslashes.
@@ -202,29 +237,44 @@ run_checks() {
     'systemctl start ck-capture; sleep 2'
     "echo CK7_\$(seq 40 | xargs -P 20 -I{} curl $proxy -w '%{http_code}\n' https://example.com/ | sort | uniq -c | tr -s ' \n' '_')"
     "curl $proxy -w 'CK6_%{http_code}\n' https://example.com/"
-    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x xfce4-session | wc -l)_session'
-    'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
-    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
+    # A numeric address and a port other than 80/443 are refused even for an allowed name (Squid answers 403).
+    "curl $proxy -w 'CK110_ip_%{http_code}\n' http://93.184.216.34/"
+    "curl $proxy -w 'CK111_port_%{http_code}\n' http://example.com:8080/"
+    # The contestant may fill a quarter of its quota but not past the disk quota; afterwards a root-owned service (the
+    # agent) can still write its queue, and the first-boot unit has set the limit.
+    'f=$(repquota -u $(df --output=source /home | tail -1) | awk "/^contestant/{print \$5*1024}"); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/4)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/4)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_part_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0) | tee /tmp/ck112'
+    'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
+    'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
     'dpkg -s udisks2 >/dev/null 2>&1 && u=installed || u=absent; test -f /etc/polkit-1/rules.d/55-ck-udisks.rules && r=rule || r=norule; echo CK47_udisks_${u}_$r'
     'echo CK48_thunderbolt_$(modprobe -n -v thunderbolt 2>&1 | grep -c "/bin/false")'
     'echo CK49_homes_$(stat -c %a /home/contestant /home/admin | tr -s "
 " "_")$(runuser -u contestant -- ls /home/admin >/dev/null 2>&1 && echo readable || echo denied)'
     'rm -f /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; a=$?; ck-reset-allow >/dev/null; PAM_USER=ckreset ck-screen pam; b=$?; touch -d "90 seconds ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; d=$?; touch -d "5 minutes ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; c=$?; rm -f /run/ck-reset-allowed; echo CK50_resetlogin_${a}_${b}_${d}_$c'
     'echo CK51_lockdown_$(grep -c lockdown=integrity /proc/cmdline)_$(grep -o "\[[a-z]*\]" /sys/kernel/security/lockdown | tr -d "[]")'
-    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; echo CK52_rootnet_${r}_slices_$(for u in squid NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -cx cknet.slice)'
-    'echo CK53_hardened_$(for u in ck-uplink ck-config ck-recording-upload; do systemctl show -p LockPersonality -p RestrictNamespaces -p SystemCallArchitectures --value $u.service | grep -cE "yes|native"; done | tr "
-" "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service | grep -c failed)'
+    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; squid=$(systemctl show -p ControlGroup --value squid.service); test "$squid" = /cknet.slice/cknet-squid.slice/squid.service; s=$?; echo CK52_rootnet_${r}_slices_$(for u in NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -Fxc cknet.slice)_squid_$s'
+    'echo CK53_hardened_$(for u in ck-uplink ck-config ck-recording-upload ck-capture; do systemctl show -p LockPersonality -p RestrictNamespaces -p SystemCallArchitectures --value $u.service | grep -cE "yes|native"; done | tr "
+" "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service ck-capture.service | grep -c failed)'
     'echo CK54_mounts_$(findmnt -no OPTIONS /tmp | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /home | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /tmp | grep -c noexec)_$(findmnt -no OPTIONS /var/tmp | grep nosuid | grep -c nodev)'
     'echo "ACTION==\"add\", SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_interface\", ATTR{bInterfaceClass}==\"06|08\", ATTR{authorized}=\"0\"" >/etc/udev/rules.d/60-ck-smoke-usb.rules; udevadm control --reload; udevadm trigger --subsystem-match=usb --action=add; udevadm settle; n=0; a=; for i in /sys/bus/usb/devices/*:*; do [ "$(cat $i/bInterfaceClass 2>/dev/null)" = 08 ] && n=$((n+1)) && a="$a$(cat $i/authorized)"; done; rm -f /etc/udev/rules.d/60-ck-smoke-usb.rules; echo CK59_usbstorage_${n}_${a}'
-    'test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -q systray /etc/xdg/xfce4/panel/default.xml && echo CK10_network_menu_ok'
+    'test -x /usr/bin/nm-applet && test -f /etc/xdg/autostart/nm-applet.desktop && grep -q systray /etc/xdg/xfce4/panel/default.xml && echo CK10_network_menu_$((1+1))'
     'id -nG contestant | tr " " "
-" | grep -xqE "sudo|adm|admin|lpadmin|root" && echo CK11_bad_groups || echo CK11_groups_ok'
+" | grep -xqE "sudo|adm|admin|lpadmin|root" && echo CK11_bad_groups || echo CK11_groups_$((1+1))'
     'su -s /bin/sh contestant -c "sudo -n true" >/dev/null 2>&1; echo CK12_sudo_$?'
     'echo CK91_nopassword_$(id -nG contestant | grep -cw nopasswdlogin)'
     'runuser -u contestant -- dbus-send --system --print-reply --dest=org.freedesktop.DisplayManager /org/freedesktop/DisplayManager/Seat0 org.freedesktop.DisplayManager.Seat.SwitchToUser string:admin string: 2>&1 | grep -c AccessDenied | sed s/^/CK92_switchtouser_/'
-    'timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; echo CK13_firefox_$?'
-    'echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_firefox'
-    'dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_mozilla_deb_no_snap'
+    'echo CKBROWSER_$(command -v chromium >/dev/null && echo chromium || echo firefox)_ok'
+    # Chromium (debian profile) goes through the proxy like Firefox does: a page of the allowed site over HTTPS loads
+    # only when the browser trusts this stick'"'"'s own Squid CA (the 05-ck-ca.json policy put it in the browser store).
+    # The image's policy turns the DevTools protocol off (RemoteDebuggingAllowed false and DeveloperToolsAvailability 2), and headless --screenshot and --dump-dom need it; the chrome://* entry of
+    # the URL blocklist also stops --dump-dom from printing anything. The checks below switch both off with a later copy of the installed policy (file:// stays
+    # blocked as installed) and take it away again after the last Chromium check. A blocked page prints nothing, so CK102 checks that the file's text is not in the output.
+    'if command -v chromium >/dev/null; then sed -e "s#, *\"chrome://\*\"##" -e "s#\"RemoteDebuggingAllowed\": false#\"RemoteDebuggingAllowed\": true#" -e "s#\"DeveloperToolsAvailability\": 2#\"DeveloperToolsAvailability\": 1#" /etc/chromium/policies/managed/10-ck-keeper.json >/etc/chromium/policies/managed/99-ck-smoke.json; fi'
+    'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --screenshot=/tmp/ck-browser.png about:blank" >/dev/null 2>&1; else timeout 120 su - contestant -c "firefox --headless --screenshot /tmp/ff.png about:blank" >/dev/null 2>&1; fi; echo CK13_browser_$?'
+    'if command -v chromium >/dev/null; then timeout 120 su - contestant -c "chromium --headless --dump-dom https://example.com/" 2>/dev/null | grep -q "Example Domain"; echo CK14_ca_$((1-$?))_in_browser; else echo CK14_ca_$(certutil -L -d sql:$(dirname $(find /home/contestant -name cert9.db | head -1)) 2>/dev/null | grep -c "Keeper OS contest CA")_in_browser; fi'
+    'if command -v chromium >/dev/null; then dpkg -s chromium >/dev/null && ! command -v firefox >/dev/null && ! command -v snap >/dev/null && echo CK15_browser_chromium_$((1+1))_deb_no_snap; else dpkg -s firefox | grep -q "^Version: 160.0.1" && ! command -v snap >/dev/null && echo CK15_browser_mozilla_$((1+1))_deb_no_snap; fi'
+    # Chromium only: files outside the documentation (and a ../ walk out of it) are refused by policy, a file under the documentation folder opens. A tmpfs stands in for the read-only docs mount when none is mounted.
+    'if command -v chromium >/dev/null; then ok=0; for u in file:///etc/hostname file:///opt/ck-docs/../../etc/hostname; do blocked=$(timeout 60 su - contestant -c "chromium --headless --dump-dom $u" 2>/dev/null); [ $? -ne 124 ] || ok=1; ! echo "$blocked" | grep -q "$(cat /etc/hostname)" || ok=1; done; echo CK102_file_blocked_$ok; mkdir -p /opt/ck-docs; mountpoint -q /opt/ck-docs || { mount -t tmpfs -o mode=755 none /opt/ck-docs; own=1; }; echo "<title>ck-docs-probe</title>" >/opt/ck-docs/ck-smoke.html; chmod 644 /opt/ck-docs/ck-smoke.html; timeout 60 su - contestant -c "chromium --headless --dump-dom file:///opt/ck-docs/ck-smoke.html" 2>/dev/null | grep -q ck-docs-probe; echo CK103_docs_allowed_$?; rm -f /opt/ck-docs/ck-smoke.html /etc/chromium/policies/managed/99-ck-smoke.json; [ -z "$own" ] || umount /opt/ck-docs; else echo CK102_file_blocked_$((0)); echo CK103_docs_allowed_$((0)); fi'
     'su - contestant -c "ck-toolchains --run"; echo CK16_exit_$?'
     'for c in codium codeblocks clangd; do command -v $c >/dev/null || echo missing_$c; done; echo CK17_ms_repo_files_$(ls /etc/apt/sources.list.d/ | grep -ciE "vscode|microsoft"); test -f /usr/share/codium/resources/app/extensions/llvm-vs-code-extensions.vscode-clangd/package.json && echo CK19_clangd_$((3+4)); grep -q chat.disableAIFeatures /home/contestant/.config/VSCodium/User/settings.json && echo CK20_ai_$((1+1)); dpkg -l code 2>/dev/null | grep -c ^ii | sed s/^/CK21_msvscode_/'
     '. /etc/os-release; echo CK22_name_${ID}_$((1+1)); grep -ciE "^(menuentry|submenu).*ubuntu" /boot/grub/grub.cfg | sed s/^/CK23_grub_ubuntu_/; dpkg -l "*xubuntu-artwork*" "ubuntu-mono" "xubuntu-wallpapers" "plymouth-theme-*ubuntu*" 2>/dev/null | grep -c ^ii | sed s/^/CK24_brandpkgs_/; test -s /usr/share/doc/keeper-os/SOURCE-OFFER.txt && echo CK25_offer_$((2+3))'
@@ -233,22 +283,26 @@ run_checks() {
     'u=$(id -u contestant); q() { runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query "$@"; }; echo CK28_shortcuts_terminal_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -ci terminal)_alttab_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -c "default/.Alt.Tab")'
     'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)'
     '/usr/local/bin/ck-screenshot >/tmp/ck-shot.jpg; echo CK94_screenshot_$?_$(od -An -tx1 -N2 /tmp/ck-shot.jpg | tr -d " ")'
+    'mkdir -p /run/ck; printf "{\"start\":\"%s\",\"end\":\"%s\",\"offset_ms\":0,\"approx\":true}\n" "$(date -u -d "5 minutes ago" +%FT%TZ)" "$(date -u -d "12 minutes" +%FT%TZ)" >/run/ck/countdown.json'
+    'sleep 3; runuser -u contestant -- ck-countdown --line | grep -q "Ends in"; text=$?'
+    'u=$(id -u contestant); runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query -c xfce4-panel -lv | grep -q "ck-countdown --line"; panel=$?'
+    'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
-    'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/firefox.desktop)'
+    'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/$(command -v chromium >/dev/null && echo chromium || echo firefox).desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
     'cmp -s /etc/xdg/menus/xfce-applications.menu /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu; echo CK60_menu_in_etc_xdg_$?'
     'runuser -u contestant -- systemctl start ck-refresh-connection.service >/dev/null 2>&1; echo CK32_refreshunit_$?'
     'runuser -u contestant -- systemctl --no-ask-password restart squid.service >/dev/null 2>&1; echo CK33_squidrestart_$?'
     'runuser -u contestant -- ck-refresh-connection --no-gui; echo CK34_refresh_$?'
-    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
+    'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK44_power_$(p org.freedesktop.login1.power-off)_reboot_$(p org.freedesktop.login1.reboot)_firmware_$(p org.freedesktop.login1.set-reboot-to-firmware-setup)_suspend_$(p org.freedesktop.login1.suspend)'
     ${CK_SMOKE_EXTRA:+"$CK_SMOKE_EXTRA"}
     'echo CK18_java_store_$(keytool -list -cacerts -storepass changeit 2>/dev/null | grep -ci ck-squid-ca)'
     'journalctl -u ck-squid-ca -u squid -u ck-capture --no-pager | grep -v "squid\[" | tail -12'
     'ls -l /etc/resolv.conf; cat /run/systemd/resolve/resolv.conf; nmcli -t device; ip -br addr; systemctl is-active NetworkManager systemd-resolved'
     'runuser -u ckreset -- sleep 40 & sleep 1; pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u ckreset -o -x sleep) >/dev/null 2>&1; echo CK35_resetlogin_$?'
-    'pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u contestant -o -x xfce4-session) >/dev/null 2>&1; echo CK36_contestantreset_$?'
+    'pkcheck --action-id org.freedesktop.systemd1.manage-units --detail unit ck-team-reset.service --detail verb start --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK36_contestantreset_$?'
     'uid0=$(id -u contestant); touch /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant; systemctl start ck-team-reset.service; echo CK37_reset_$?'
-    'for i in $(seq 60); do pgrep -u contestant -x xfce4-session >/dev/null && break; sleep 2; done; echo CK38_after_$(ls /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant 2>/dev/null | wc -l)_junk_launchers_$(ls /home/contestant/Desktop | wc -l)_session_$(pgrep -u contestant -c -x xfce4-session)_uid_$([ "$(id -u contestant)" = "$uid0" ] && echo same)'
+    'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK38_after_$(ls /home/contestant/Desktop/junk-by-contestant /home/contestant/.junk-by-contestant 2>/dev/null | wc -l)_junk_launchers_$(ls /home/contestant/Desktop | wc -l)_session_$(pgrep -u contestant -c -x $S)_uid_$([ "$(id -u contestant)" = "$uid0" ] && echo same)'
     'echo CK93_reset_nopassword_$(id -nG contestant | grep -cw nopasswdlogin)'
     'echo CK55_ca_$(openssl x509 -checkend 6048000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)_$(openssl x509 -checkend 4320000 -noout -in /etc/ck/squid-ca/ca.crt >/dev/null; echo $?)'
     'for i in $(seq 90); do [ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && break; sleep 2; done; echo CK58_renew_timer_$(systemctl is-enabled ck-squid-ca-renew.timer)_ran_$([ -n "$(systemctl show ck-squid-ca-renew.service -p ExecMainStartTimestamp --value)" ] && echo 1 || echo 0)'
@@ -256,6 +310,11 @@ run_checks() {
     'f=$(mktemp --suffix=.cpp); chmod 0644 "$f"; printf "int main(){__builtin_puts(\"hello-ck\");}\n" >"$f"; echo CK66_run_$(runuser -u contestant -- ck-run-file "$f" 2>&1 | grep -c hello-ck)_gdb_$(command -v gdb | wc -l)_task_$(grep -c ck-run-file /home/contestant/.config/VSCodium/User/tasks.json)'
     'd=$(runuser -u contestant -- mktemp -d); echo "int main(){int n=0; __builtin_scanf(\"%d\",&n);" >$d/s.cpp; echo "int sum=2*n+1;" >>$d/s.cpp; echo "return sum!=41;}" >>$d/s.cpp; echo 20 >$d/in; runuser -u contestant -- g++ -g -O0 -o $d/s $d/s.cpp; echo CK67_debug_$(runuser -u contestant -- gdb -batch -nx -ex "break s.cpp:3" -ex "run <$d/in" -ex "print sum" $d/s 2>&1 | grep -c "= 41")_ext_$(grep -c "readFileSync(ttyFileOutput).includes" /usr/share/codium/resources/app/extensions/webfreak.debug/out/src/backend/linux/console.js)_codeblocks_$(grep -c /usr/bin/gdb /home/contestant/.config/codeblocks/default.conf)'
     'f=/etc/ck/squid-ca; old=$(openssl x509 -in $f/ca.crt -noout -subject); openssl req -x509 -new -key $f/ca.key -days 1 -subj /CN=expired-ca -out $f/ca.crt; systemctl start ck-squid-ca-renew.service; echo CK57_renew_$([ "$(openssl x509 -in $f/ca.crt -noout -subject)" != "$old" ] && echo changed)_$(systemctl is-active squid.service)_$(systemctl is-enabled ck-squid-ca-renew.timer)'
+    'printf "%s\n" "Example contest privacy notice" "Ask the organisers about access and retention." >/etc/ck/privacy-notice.txt; systemctl start ck-screen@lock.service; locked=$?'
+    'visible=0; for i in $(seq 30); do s=$(loginctl show-seat seat0 -p ActiveSession --value); d=$(loginctl show-session "$s" -p Display --value); if LC_ALL=C.UTF-8 XAUTHORITY="/run/lightdm/root/$d" DISPLAY="$d" xwininfo -root -tree 2>/dev/null | grep -q "Privacy notice"; then visible=1; break; fi; sleep 1; done'
+    # The window is listed by X11 before GTK paints its content.
+    'sleep 1; notice=$(pgrep -u lightdm -fc "zenity --text-info --title=Privacy notice"); XAUTHORITY="/run/lightdm/root/$d" ffmpeg -y -hide_banner -loglevel error -nostdin -f x11grab -i "$d" -frames:v 1 /tmp/ck-greeter.jpg; snap=$(od -An -tx1 -N2 /tmp/ck-greeter.jpg | tr -d " "); systemctl start ck-screen@unlock.service; echo CK114_greeter_${locked}_notice_${notice}_visible_${visible}_shot_${snap}_unlock_$?'
+    'echo CKSHOT$((2+3))_BEGIN; base64 -w 76 /tmp/ck-greeter.jpg; echo CKSHOT$((2+3))_END'
     'echo CK_$((1+1))_DONE'
   )
   for cmd in "${cmds[@]}"; do printf '%s%s' "$cmd" "$cr" >&3; done
@@ -265,13 +324,18 @@ run_checks() {
   }
   local failed=0
   expect() { # expect MARKER DESCRIPTION
+    # A marker that is also in a command text is satisfied by the serial echo of that command, so it proves nothing.
+    local c
+    for c in "${cmds[@]}"; do
+      [[ $c != *"$1"* ]] || { echo "FAIL $2 (marker $1 is part of a command sent, its echo would satisfy it)" >&2; failed=1; return; }
+    done
     if grep -q "$1" "$log"; then echo "ok   $2"; else
       echo "FAIL $2 (wanted $1)" >&2
       failed=1
     fi
   }
   expect 'CK1_active_active_active_active_' 'ck-netlock, squid, ck-capture and ck-squid-ca are active'
-  expect 'CK2_netlock_table' 'the network lock table is loaded'
+  expect 'CK2_netlock_2' 'the network lock table is loaded'
   expect 'CK39_ckconfig_5' 'CKCONFIG is mounted read-only at /ck-config'
   expect 'CK40_ckconfig_2' 'only root can read the CKCONFIG partition'
   expect 'CK41_ckconfig_7' 'ck-config is ordered after the CKCONFIG mount'
@@ -290,6 +354,9 @@ run_checks() {
     failed=1
   else echo "ok   the allowed site is refused while ck-capture is stopped"; fi
   expect 'CK6_200' 'the allowed site works again once ck-capture is back'
+  expect 'CK110_ip_403' 'a request to a bare IP address is refused, whatever the reverse DNS name of that address is'
+  expect 'CK111_port_403' 'an allowed site on a port other than 80 or 443 is refused'
+  expect 'CK112_quota_part_0_past_refused_queue_0_unit_enabled_marker_1' 'the contestant can use a quarter of its quota but not past the disk quota, and the agent can still write its queue afterwards'
   expect 'CK7__40_200_' '40 parallel requests (20 at a time) to the allowed site all succeed'
   expect 'CK8_1_session' 'the contestant is logged in on the desktop by itself (autologin)'
   # Contestants need Wi-Fi (decision of 2026-11-20): the standard network menu is in the panel and
@@ -301,20 +368,27 @@ run_checks() {
   expect 'CK49_homes_750_750_denied' 'home folders are 0750 and the contestant cannot read the admin home'
   expect 'CK50_resetlogin_1_0_0_1' 'the reset login is refused unless the organizer allowed it with ck-reset-allow, and only for two minutes'
   expect 'CK51_lockdown_1_integrity' 'the kernel runs with lockdown=integrity'
-  expect 'CK52_rootnet_124_slices_4' 'a root shell outside the network slice has no network, and Squid, NetworkManager, the clock and the agent uplink are in that slice'
-  expect 'CK53_hardened_3_3_3_failed_0' 'ck-uplink, ck-config and ck-recording-upload run with the native-only syscall architecture, no personality changes and no namespaces, and none has failed'
+  expect 'CK52_rootnet_124_slices_3_squid_0' 'a root shell outside the network slice has no network, NetworkManager, the clock and uplink are inside it, and Squid uses its dedicated child slice'
+  expect 'CK53_hardened_3_3_3_3_failed_0' 'ck-uplink, ck-config, ck-recording-upload and ck-capture run with the native-only syscall architecture, no personality changes and no namespaces, and none has failed'
   expect 'CK54_mounts_1_1_0_1' '/tmp, /home and /var/tmp are mounted nosuid and nodev, and /tmp is not noexec'
   expect 'CK59_usbstorage_1_0' 'a USB mass-storage interface is switched off by the rule the agent writes for block_usb_storage'
-  expect 'CK10_network_menu_ok' 'the network menu is installed, starts with the desktop and the panel has a notification area'
-  expect 'CK11_groups_ok' 'the contestant is in none of sudo, adm, admin, lpadmin, root'
+  expect 'CK10_network_menu_2' 'the network menu is installed, starts with the desktop and the panel has a notification area'
+  expect 'CK11_groups_2' 'the contestant is in none of sudo, adm, admin, lpadmin, root'
   expect 'CK91_nopassword_1' 'the contestant can sign in again at the login screen without a password'
   expect 'CK92_switchtouser_1' 'the contestant cannot ask LightDM for another account'"'"'s open session'
-  expect 'CK13_firefox_0' 'Firefox starts as the contestant (headless)'
-  expect 'CK14_ca_1_in_firefox' 'Firefox trusts this stick'"'"'s own Squid CA (policy installed it)'
-  expect 'CK15_mozilla_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+  expect 'CK13_browser_0' 'the browser starts as the contestant (headless)'
+  expect 'CK14_ca_1_in_browser' 'the browser trusts this stick'"'"'s own Squid CA (an allowed HTTPS page loads through the proxy)'
+  if grep -q 'CKBROWSER_chromium_ok' "$log"; then
+    expect 'CK15_browser_chromium_2_deb_no_snap' 'Chromium is the Debian package, Firefox is gone and there is no snap'
+    expect 'CK102_file_blocked_0' 'Chromium refuses file:///etc/hostname by policy'
+    expect 'CK103_docs_allowed_0' 'Chromium opens a file under /opt/ck-docs'
+  else
+    expect 'CK15_browser_mozilla_2_deb_no_snap' 'Firefox is the pinned Mozilla package and there is no snap'
+  fi
   expect 'CK16_exit_0' 'every contest language compiles and runs a program as the contestant'
   local language
-  for language in c cpp java python3 kotlin; do
+  local languages='c cpp java python3 kotlin'
+  for language in $languages; do
     if grep -q "ck-toolchain ok $language " "$log"; then echo "ok   $(grep -m1 "ck-toolchain ok $language " "$log" | tr -d '\r')"; else
       echo "FAIL language $language" >&2
       failed=1
@@ -334,13 +408,25 @@ run_checks() {
   expect 'CK25_offer_5' 'SOURCE-OFFER.txt is in /usr/share/doc/keeper-os'
   expect 'CK26_networkd_masked_inactive_nm_active' 'systemd-networkd is masked and NetworkManager is the one network manager'
   expect 'CK27_terms_0_xterm_1' 'no terminal program except xterm (kept for the IDEs'"'"' Run)'
+  expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
+  expect 'CK113_countdown_0_panel_0_ffd8' 'the contestant desktop shows the live countdown'
+  expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
+  expect 'CK30_desktop_6_exec_6_owner_contestant' 'the contestant has six executable launchers on the Desktop (three programs, Messages, Refresh Connection and Documentation)'
   expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
   expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
-  expect 'CK94_screenshot_0_ffd8' 'ck-screenshot takes a JPEG of the desktop'
-  expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
-  expect 'CK30_desktop_5_exec_5_owner_contestant' 'the contestant has five executable launchers on the Desktop (three programs, Messages and Refresh Connection)'
-  expect 'CK31_menu_3_panel_1' 'the application menu lists three programs and the panel is running'
+  expect 'CK31_menu_5_panel_1' 'the application menu lists the contest programs, How to and Documentation, and the panel is running'
   expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
+  if [[ -n ${CK_SCREENSHOT:-} ]]; then
+    local -a screenshots=("4 ${CK_SCREENSHOT%.jpg}-countdown.jpg")
+    local shot
+    for shot in "${screenshots[@]}"; do
+      if ! sed -n "/CKSHOT${shot%% *}_BEGIN/,/CKSHOT${shot%% *}_END/p" "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"${shot#* }" ||
+        [[ ! -s ${shot#* } ]]; then
+        echo "FAIL screenshot ${shot%% *} could not be taken from the serial log" >&2
+        failed=1
+      fi
+    done
+  fi
   expect 'CK32_refreshunit_0' 'the contestant can start the Refresh Connection unit without sudo (polkit rule)'
   expect 'CK33_squidrestart_1' 'the contestant still cannot restart Squid itself'
   expect 'CK34_refresh_0' 'Refresh Connection restarts Squid and every allowed site answers through it'
@@ -352,17 +438,50 @@ run_checks() {
     failed=1
   fi
   expect 'CK37_reset_0' 'the reset unit runs to the end'
-  expect 'CK38_after_0_junk_launchers_5_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the five launchers, the same uid, and the desktop session came back by itself'
+  expect 'CK38_after_0_junk_launchers_6_session_1_uid_same' 'after the reset the contestant'"'"'s files are gone, the Desktop is back to the six launchers, the same uid, and the desktop session came back by itself'
   expect 'CK93_reset_nopassword_1' 'after the reset the contestant still signs in without a password'
   expect 'CK55_ca_1_0' 'this stick'"'"'s CA lasts between 50 and 70 days'
-  expect 'CK56_regen_changed_0_1_trusted' 'a CA that is about to expire is replaced at boot, trusted by the system and in the Java store'
+  expect "CK56_regen_changed_0_1_trusted" 'a CA that is about to expire is replaced at boot, trusted by the system (and in the Java store where there is Java)'
   expect 'CK66_run_1_gdb_1_task_1' 'the VSCodium run helper (Ctrl+F5) compiles and runs a C++ file, and gdb and the run task are there'
   expect 'CK67_debug_1_ext_1_codeblocks_1' 'the contestant can stop a C++ program at a breakpoint and read a variable with gdb; the VSCodium debugger and the Code::Blocks gdb setting are in place'
   expect 'CK58_renew_timer_enabled_ran_1' 'the CA check is run by its timer after boot, without anyone starting it'
   expect 'CK57_renew_changed_active_enabled' 'once the clock is set, a CA that is expired or about to expire is replaced and Squid restarts with it'
-  expect 'CK18_java_store_1' 'the Java certificate store was made at first boot and holds the stick'"'"'s CA'
+  expect 'CK18_java_store_1' 'the Java certificate store holds the stick'"'"'s CA'
   expect 'CK12_sudo_1' 'sudo does not work for the contestant'
+  expect 'CK114_greeter_0_notice_1_visible_1_shot_ffd8_unlock_0' 'the greeter displays the configured privacy notice and the original session resumes'
+  if [[ -n ${CK_SCREENSHOT:-} ]]; then
+    local greeter_shot="${CK_SCREENSHOT%.jpg}-greeter.jpg"
+    if ! sed -n '/CKSHOT5_BEGIN/,/CKSHOT5_END/p' "$log" | tr -d '\r' | grep -xE '[A-Za-z0-9+/=]+' | base64 -d >"$greeter_shot" ||
+      [[ ! -s $greeter_shot ]]; then
+      echo "FAIL greeter screenshot could not be taken from the serial log" >&2
+      failed=1
+    fi
+  fi
   return "$failed"
+}
+
+# Types tools/perf-guest.sh into the guest and prints what it measured.
+run_perf() {
+  exec 3<>"$fifo.in"
+  local cr=$'\r' line
+  printf 'root%s' "$cr" >&3
+  wait_for 'root@' 120 || {
+    echo "FAIL [perf]: no root shell on the serial console (image built without --debug-login?)" >&2
+    return 1
+  }
+  # The script goes into a file first: typed straight in, a long wait would leave the rest unread in the serial buffer.
+  printf 'stty -echo; cat >/tmp/perf.sh <<"CKEOF"%s' "$cr" >&3
+  while IFS= read -r line; do printf '%s%s' "$line" "$cr" >&3; done <"$(dirname "$0")/perf-guest.sh"
+  printf 'CKEOF%sbash /tmp/perf.sh 2>&1%s' "$cr" "$cr" >&3
+  local done=0
+  wait_for 'PERF_2_END' 900 || done=1
+  sed -n '/PERF_2_BEGIN/,/PERF_2_END/p' "$log" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/\r//g'
+  [[ $done -eq 0 ]] || echo "FAIL [perf]: the guest did not finish measuring" >&2
+  if grep -q 'PERF_2_MISSING' "$log"; then
+    echo "FAIL [perf]: some numbers could not be taken (see PERF_2_MISSING)" >&2
+    done=1
+  fi
+  return "$done"
 }
 
 # Layout of a --read-only-root image, seen from inside: the root is an overlay whose lower layer is the read-only
@@ -393,6 +512,8 @@ run_layout() {
     cmds=(
       'echo L6_verity_$(veritysetup status ckroot | awk "\$1==\"type:\" {print \$2}")_$(veritysetup status ckroot | awk "\$1==\"status:\" {print \$2}")_source_$(findmnt -no SOURCE /media/ck-ro)'
       'echo L7_hashdev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/hash device:/ {print \$3}"))_hashlen_$(grep -o "ck.roothash=[0-9a-f]*" /proc/cmdline | cut -d= -f2 | tr -d "[:space:]" | wc -c)'
+      'echo L8_datadev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/data device:/ {print \$3}"))'
+      'echo L9_toram_$(veritysetup status ckroot | awk "/data device:|hash device:/ {printf \"%s_\", \$3}")'
       "${cmds[@]}"
     )
   fi
@@ -403,6 +524,11 @@ run_layout() {
   }
   local failed=0
   expect() { # expect MARKER DESCRIPTION
+    # A marker that is also in a command text is satisfied by the serial echo of that command, so it proves nothing.
+    local c
+    for c in "${cmds[@]}"; do
+      [[ $c != *"$1"* ]] || { echo "FAIL $2 (marker $1 is part of a command sent, its echo would satisfy it)" >&2; failed=1; return; }
+    done
     if grep -q "$1" "$log"; then echo "ok   $2"; else
       echo "FAIL $2 (wanted $1)" >&2
       failed=1
@@ -412,13 +538,112 @@ run_layout() {
   expect 'L2_memory_tmpfs_state_ext4' 'the memory layer is a tmpfs and CKSTATE is ext4'
   expect 'L3_var_CKSTATE:/var_home_CKSTATE:/home' '/var and /home come from the state partition'
   expect 'L4_write_ok_not_on_disk' 'a write to the system works and does not reach the root partition'
-  expect 'L5_state_[0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
+  expect 'L5_state_[1-9][0-9]*_mb_fstab_root_0' 'the state partition has room and fstab has no line for /'
   if [[ $mode == verity || $mode == signed ]]; then
     expect 'L6_verity_VERITY_verified_source_/dev/mapper/ckroot' 'the root is a dm-verity device whose blocks verified'
-    expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
+    if [[ $toram -eq 1 ]]; then
+      expect 'L9_toram_/dev/ram0_/dev/ram1_' 'the root and its hash tree were copied into RAM disks and verity runs on the copies'
+      # Why the copy did not happen (too little memory, brd missing, a failed or slow copy) is only on the console.
+      grep -a 'ck-verity:' "$log" | tail -5 >&2 || true
+    else
+      expect 'L7_hashdev_CKVERITY_hashlen_64' 'the hash tree is on the CKVERITY partition and the kernel command line carries a 64 character root hash'
+      expect 'L8_datadev_CKROOT' 'the root is read from the CKROOT partition (also with ck.toram=1 when the memory is too small)'
+    fi
   fi
   return "$failed"
 }
+
+# Run the installed recorder in an isolated folder on the real state partition.
+run_recording() {
+  exec 3<>"$fifo.in"
+  local cr=$'\r' line
+  printf 'root%s' "$cr" >&3
+  wait_for 'root@' 60 || return 1
+  printf 'stty -echo; cat >/run/ck-recording-probe <<"CKEOF"%s' "$cr" >&3
+  while IFS= read -r line; do printf '%s%s' "$line" "$cr" >&3; done <<'PROBE'
+set -euo pipefail
+trap 'echo "CK115 failed at line $LINENO"; journalctl -u ck-recorder -n 15 --no-pager' ERR
+(umask 077; mkdir -p /var/lib/ck/recordings)
+recordings=$(mktemp -d /var/lib/ck/recordings/ck-vm-test.XXXXXXXX)
+ready=$recordings/upload-ready/ck-vm-test
+partial=$recordings/.capturing.age
+config=/etc/ck/recording.conf
+test "$(findmnt -no LABEL --target "$recordings")" = CKSTATE
+systemctl stop ck-recorder
+# Use the booted settings when configured. The fallback public key was generated for this probe.
+recipient=
+if [ -r "$config" ]; then recipient=$(sed -n 's/^DATA_RECIPIENT=//p' "$config"); fi
+cat >"$config" <<EOF
+MODE=low
+START_DELAY=0
+MIN_FREE_MB=0
+SEGMENT=90
+SNAPSHOT_INTERVAL=1
+OUT=$recordings
+UPLOAD_STICK=ck-vm-test
+DATA_RECIPIENT=${recipient:-age1nqrnypnstedflvjusrx6xkfpz97am8ejjq82ftq4z5yj8rpuzsrqfqzy38}
+EOF
+await() {
+  local attempt
+  for ((attempt=0; attempt<240; attempt++)); do
+    "$@" && return 0
+    sleep .25
+  done
+  return 1
+}
+only_age_files() {
+  local file
+  while IFS= read -r -d '' file; do
+    test "$(head -c 22 "$file")" = age-encryption.org/v1 || return 1
+  done < <(find "$recordings" -type f -print0)
+}
+# The greeter can answer X11 probes before LightDM switches to the contestant's session.
+await pgrep -u contestant -x 'xfce4-session' >/dev/null
+systemctl start ck-recorder
+await test -s "$partial"
+await grep -qx recording /run/ck-recorder/state
+only_age_files
+test -z "$(find "$ready" -type f -print -quit)"
+systemctl stop ck-recorder
+shopt -s nullglob
+videos=("$ready"/*.mkv.age)
+test "${#videos[@]}" -eq 1
+only_age_files
+echo CK115_video
+
+systemctl start ck-recorder
+await test -s "$partial"
+systemctl kill -s KILL --kill-whom=all ck-recorder
+systemctl stop ck-recorder
+test -s "$partial"
+only_age_files
+videos=("$ready"/*.mkv.age)
+test "${#videos[@]}" -eq 1
+echo CK115_interrupted
+
+sed -i 's/^MODE=low$/MODE=snapshots/' "$config"
+systemctl start ck-recorder
+await compgen -G "$ready/*.jpg.age" >/dev/null
+systemctl stop ck-recorder
+only_age_files
+echo CK115_snapshot
+PROBE
+  printf 'CKEOF%sbash /run/ck-recording-probe; echo CK115_done_$?%s' "$cr" "$cr" >&3
+  wait_for '^CK115_done_[0-9]' 150 || return 1
+  grep -aE '^CK115_(video|interrupted|snapshot|done_)' "$log" | tr -d '\r'
+  grep -aq '^CK115_done_0' "$log"
+}
+
+# The published build has no root shell and no console: it must be protected, and the report is its only output.
+if [[ $mode == report ]]; then
+  build_info=${image%.img}.build.txt
+  for want in debug_login=0 serial_console=0 signed_uki=1; do
+    grep -qx "$want" "$build_info" 2>/dev/null || {
+      echo "FAIL [report]: $build_info does not say $want, so this is not the published build" >&2
+      exit 1
+    }
+  done
+fi
 
 started=$SECONDS
 died=0
@@ -434,6 +659,19 @@ for _ in $(seq 1 "$timeout_s"); do
     echo "FAIL [$mode]: the login prompt was reached, but this boot must be refused" >&2
     exit 1
   fi
+  if [[ $mode == report ]] && grep -q 'CK-SELFTEST-END' "$log"; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    # The JSON line between the markers must parse and name the agent and its units.
+    if tr -d '\r' <"$log" | sed -n '/CK-SELFTEST-BEGIN/,/CK-SELFTEST-END/p' | sed -n 2p |
+      python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["agent_version"] and r["units"]'; then
+      echo "PASS [report, $accel]: the protected image booted and printed a self-test report"
+      exit 0
+    fi
+    echo "FAIL [report, $accel]: the self-test report is missing or unreadable; last console lines:" >&2
+    tail -20 "$log" >&2
+    exit 1
+  fi
   if [[ $mode == layout || $mode == verity || $mode == signed ]] && grep -q 'login:' "$log"; then
     rc=0
     run_layout || rc=1
@@ -444,6 +682,19 @@ for _ in $(seq 1 "$timeout_s"); do
         echo "FAIL [signed]: the checks passed but the kernel did not report Secure Boot enabled" >&2
         exit 1
       fi
+      echo "PASS [$mode, $accel]"
+      exit 0
+    fi
+    echo "FAIL [$mode, $accel]; last console lines:" >&2
+    tail -40 "$log" >&2
+    exit 1
+  fi
+  if [[ $mode == perf || $mode == recording ]] && grep -q 'login:' "$log"; then
+    rc=0
+    if [[ $mode == recording ]]; then run_recording || rc=1; else run_perf || rc=1; fi
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    if [[ $rc -eq 0 ]]; then
       echo "PASS [$mode, $accel]"
       exit 0
     fi
@@ -464,7 +715,7 @@ for _ in $(seq 1 "$timeout_s"); do
     tail -70 "$log" >&2
     exit 1
   fi
-  if grep -q 'login:' "$log"; then
+  if [[ $mode != report ]] && grep -q 'login:' "$log"; then
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     if [[ $mode == secureboot ]] && ! grep -qi 'secure boot enabled' "$log"; then
@@ -501,9 +752,16 @@ if [[ $mode == refused || $mode == tamper ]]; then
     tail -30 "$log" >&2
     exit 1
   fi
+  # Without this the tampered stick, not the tampered copy in memory, could be what was refused.
+  if [[ $toram -eq 1 ]] && ! grep -q 'ck-verity: the root is in memory' "$log"; then
+    echo "FAIL [tamper-toram]: refused, but the root was not copied into memory first; last console lines:" >&2
+    tail -30 "$log" >&2
+    exit 1
+  fi
   echo "PASS [$mode, $accel]: no login prompt within ${timeout_s}s, as wanted"
   exit 0
 fi
+[[ $mode != report ]] || { echo "FAIL [report, $accel]: no self-test report within ${timeout_s}s" >&2; tail -20 "$log" >&2; exit 1; }
 echo "FAIL [$mode, $accel]: no login prompt within ${timeout_s}s; last console lines:" >&2
 tail -20 "$log" >&2
 exit 1

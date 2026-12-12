@@ -1,0 +1,6 @@
+{
+  "ManagedBookmarks": [{ "name": "Documentation", "url": "file:///opt/ck-docs/index.html" }],
+  "HomepageLocation": "about:blank",
+  "RestoreOnStartup": 4,
+  "RestoreOnStartupURLs": ["about:blank"]
+}

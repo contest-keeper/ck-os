@@ -1,0 +1,8 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Stick Settings
+Comment=Wi-Fi and Bluetooth of this stick (admin)
+Exec=/usr/local/bin/ck-admin-settings
+Icon=preferences-system-network
+Terminal=false
