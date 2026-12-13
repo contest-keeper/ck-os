@@ -21,8 +21,8 @@ STATE_HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b5
 VERITY_SALT=6b8a1c10000000004c4b8000000000b66b8a1c10000000004c4b8000000000b6 # fixed, so the same root gives the same root hash
 VERITY_UUID=6b8a1c10-0000-4c4b-8000-0000000000b6
 HASH_GUID=6b8a1c10-0000-4c4b-8000-000000000006
-HASH_SIZE=96MiB # a SHA-256 hash tree over 6 GiB of 4 KiB blocks needs about 49 MB
-ROOT_SIZE=6GiB # the fixed root partition of a --read-only-root image; the state partition takes the rest
+HASH_SIZE=96MiB # a SHA-256 hash tree over 7 GiB of 4 KiB blocks needs about 57 MB
+ROOT_SIZE=7GiB # the fixed root partition of a --read-only-root image; the state partition takes the rest. 6 GiB ran out on mint and ubuntu
 HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b4
 ESP_SERIAL=6B8A0002
 CFG_SERIAL=6B8A0003
@@ -454,6 +454,8 @@ mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
+# Shows how full the root partition is, so a profile close to ROOT_SIZE is seen before it fails.
+df -h "$MNT"
 
 echo "== install the Keeper files"
 # The same files the image patch uses.
