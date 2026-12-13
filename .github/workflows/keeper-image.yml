@@ -242,6 +242,8 @@ jobs:
             --agent "$RUNNER_TEMP/agent/ck-agent" \
             --agent-notices "$RUNNER_TEMP/agent/THIRD-PARTY-LICENSES-ck-agent.txt" \
             --config-public-keys tools/ci-test-config-keys --serial-console $SMOKE_COMPRESS --profile "${{ matrix.profile }}"
+      - name: Show the disk after the first build
+        run: df -h / "$RUNNER_TEMP"
       - name: Boot UEFI, Secure Boot and BIOS in QEMU
         run: sudo tools/qemu-smoke "$RUNNER_TEMP/keeper-image/keeper-os-$KEEPER_IMAGE_VERSION.img" all 360
       # The smoke build above carries a CI test key, so it can never be published. A build that is
