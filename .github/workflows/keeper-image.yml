@@ -6,6 +6,7 @@ on:
       - '.github/workflows/keeper-image.yml'
       - 'tools/build-docs'
       - 'tools/build-docs-requirements.txt'
+      - 'tools/guides/**'
       - 'tools/cppreference-licences/**'
       - 'tools/publish-image'
   push:

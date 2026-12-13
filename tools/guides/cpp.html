@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<title>C++ on Keeper OS</title>
+<meta name="description" content="Write, compile, run and debug a C++20 solution in VSCodium or Code::Blocks, and read input and output.">
+<style>body{font:1rem/1.5 system-ui,sans-serif;max-width:46rem;margin:auto;padding:1rem}code,pre{background:#efefef;padding:.1rem .3rem}pre{padding:.6rem;overflow:auto}</style>
+<h1>C++ on Keeper OS</h1>
+<h2>Compiler</h2>
+<p>Programs are built with <code>g++</code> (GCC) as C++20. The image ships these commands:</p>
+<ul>
+<li>VSCodium Run (the Run button, or Ctrl+F5): <code>g++ -std=c++20 -O2 -g -Wall</code>. The program is built in a temporary folder, so nothing is left next to your source.</li>
+<li>VSCodium Debug (the Debug button, or F5): <code>g++ -std=c++20 -g -O0 -Wall</code>. The program is written next to your source file.</li>
+<li>Code::Blocks: <code>-std=c++20 -g -Wall</code> with a Debug target.</li>
+</ul>
+<p>Run works on <code>.cpp</code>, <code>.cc</code> and <code>.cxx</code> files. The buttons are at the top right of an open C++ file; the file is saved first.</p>
+<h2>Input and output</h2>
+<p>Your program opens in its own window. Read with <code>std::cin</code> and write with <code>std::cout</code>. Type the input in that window; press Ctrl+D on an empty line to end it. The window stays open after the program ends and shows its exit code; close it when done.</p>
+<p>Whether you read files or standard input is set by the problem statement and the contest rules, not by this computer.</p>
+<h2>Debugging</h2>
+<p>Press Debug in VSCodium (F5) to run under gdb with your breakpoints. Code::Blocks has its own Debug menu, also using gdb. Both build with <code>-g</code>.</p>
+<h2>Common mistakes</h2>
+<ul>
+<li>Only C++ files run with Run; another file type prints an error.</li>
+<li>A warning (<code>-Wall</code>) is not an error, but read it: it often points at the bug.</li>
+<li>A program that waits for input is not frozen: it waits for you to type in its window.</li>
+<li>With Run, build errors are printed in the program window. Fix the first one first.</li>
+<li>Test with the sample from the statement before you submit on the contest site.</li>
+</ul>
+<p>Lookups: see <i>Where to look things up</i>.</p>
+</html>
