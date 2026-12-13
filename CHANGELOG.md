@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0](https://github.com/contest-keeper/ck-os/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### Features
+
+* add contestant guides to the curated documentation ([#336](https://github.com/contest-keeper/ck-os/issues/336)) ([33f6949](https://github.com/contest-keeper/ck-os/commit/33f6949527e45e809603d68c3c794e5566d7d887))
+
+
+### Bug Fixes
+
+* give the protected image root partition 7 GiB ([#337](https://github.com/contest-keeper/ck-os/issues/337)) ([25af87d](https://github.com/contest-keeper/ck-os/commit/25af87dae05cbdcf24cfa25f17706d487f1741d9))
+* use normal scrolling for mice and touchpads ([#334](https://github.com/contest-keeper/ck-os/issues/334)) ([301dea4](https://github.com/contest-keeper/ck-os/commit/301dea48d7dcea898895d915c8ff227ee6677c3e))
+
 ## [0.4.0](https://github.com/contest-keeper/ck-os/compare/v0.3.1...v0.4.0) (2026-12-11)
 
 
