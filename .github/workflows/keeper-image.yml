@@ -32,7 +32,7 @@ on:
         description: Image profile to build and publish (the index keeps the other families as they are)
         type: choice
         default: all
-        options: [all, ubuntu, debian, mint]
+        options: [all, debian]
 
 permissions:
   contents: read
@@ -179,7 +179,7 @@ jobs:
       fail-fast: false
       matrix:
         # A release publishes only Debian (legal review); publish-image refuses any other profile for a release.
-        profile: ${{ fromJSON(inputs.tag != '' && '["debian"]' || inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["ubuntu", "debian", "mint"]') }}
+        profile: ${{ fromJSON(inputs.tag != '' && '["debian"]' || inputs.profile && inputs.profile != 'all' && format('["{0}"]', inputs.profile) || '["debian"]') }}
     # Configure the existing environment approval and a separate blob-scoped OIDC publisher for
     # each target. Enable CK_IMAGE_PUBLISH_ENABLED in that environment once it is ready.
     environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
@@ -192,7 +192,7 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.sha }}
           persist-credentials: false
-      # The Ubuntu and Mint images run out of the runner's ~14 GB free disk (dpkg: No space left on device);
+      # The images run out of the runner's ~14 GB free disk (dpkg: No space left on device);
       # these preinstalled toolchains are never used here and free about 20 GB.
       - name: Free runner disk
         run: |
@@ -207,8 +207,8 @@ jobs:
             version="$version-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
             printf '%s\n' "$version" > version.txt
           fi
-          # build-image names the files and the image after the profile, except for the default (ubuntu).
-          [[ "${{ matrix.profile }}" == ubuntu ]] || version="$version-${{ matrix.profile }}"
+          # build-image names the files and the image after the profile.
+          version="$version-${{ matrix.profile }}"
           echo "KEEPER_IMAGE_VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
