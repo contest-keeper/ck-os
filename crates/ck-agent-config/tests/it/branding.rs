@@ -165,6 +165,24 @@ fn sets_bookmarks_and_home_page_and_keeps_the_rest_of_the_firefox_policies() {
 }
 
 #[test]
+fn an_offline_docs_bookmark_is_accepted_and_reaches_the_browser_policies() {
+    // The browsers' own allowlists already let /opt/ck-docs/ through; the settings must not be
+    // refused for pointing there, and a path outside it still is.
+    let docs = r#"{"bookmarks": [{"title": "C++ (offline)", "url": "file:///opt/ck-docs/cppreference/index.html"}]}"#;
+    let (dir, root) = stick(&settings(docs));
+    apply(&root).expect("apply");
+    assert_eq!(
+        policies(&dir)["policies"]["Bookmarks"][0]["URL"],
+        "file:///opt/ck-docs/cppreference/index.html"
+    );
+    for bad in ["file:///etc/passwd", "file:///opt/ck-docs/../etc/passwd"] {
+        let branding = format!(r#"{{"bookmarks": [{{"title": "x", "url": "{bad}"}}]}}"#);
+        let (_dir, root) = stick(&settings(&branding));
+        assert!(load(&root).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn empty_bookmarks_and_no_home_page_leave_the_image_policies_untouched() {
     let (dir, root) = stick(&settings("{}"));
     apply(&root).expect("apply");
