@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/contest-keeper/ck-os/compare/v0.5.0...v0.6.0) (2026-12-14)
+
+
+### Features
+
+* accept offline docs bookmarks by updating ck-protocol ([#339](https://github.com/contest-keeper/ck-os/issues/339)) ([3a730d3](https://github.com/contest-keeper/ck-os/commit/3a730d3b152a9a9dc430d2abd0d6a14efa7830e8))
+
 ## [0.5.0](https://github.com/contest-keeper/ck-os/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
