@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Keeper OS disk image from stock Ubuntu 24.04 (see docs/base-images.md).
 # Needs root (loop devices, chroot) and: mmdebstrap, sfdisk, losetup, mkfs.vfat, mkfs.ext4, zstd, grub, python3
-# (and gpg and dpkg-deb for --profile mint).
-# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile ubuntu|debian|mint] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
+# Run in WSL2 or on a Linux CI runner:  sudo tools/build-image [--out DIR] [--size 8G] [--agent FILE] [--no-compress] [--debug-login] [--serial-console] [--config-public-keys FILE] [--agent-notices FILE] [--apps id,id] [--local-deb FILE]... [--profile debian] [--read-only-root] [--verity [--uki-key KEY --uki-cert CERT]] [--toram]
 # --agent is the static ck-agent (default dist/ck-agent, built by tools/build-agent.ps1 or CI).
 # Packages come from a dated snapshot of noble, noble-updates and noble-security (CK_SNAPSHOT), so the same
 # snapshot gives the same package set. SOURCE_DATE_EPOCH, partition and filesystem IDs are fixed too; see
@@ -21,13 +20,13 @@ STATE_HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b5
 VERITY_SALT=6b8a1c10000000004c4b8000000000b66b8a1c10000000004c4b8000000000b6 # fixed, so the same root gives the same root hash
 VERITY_UUID=6b8a1c10-0000-4c4b-8000-0000000000b6
 HASH_GUID=6b8a1c10-0000-4c4b-8000-000000000006
-HASH_SIZE=96MiB # a SHA-256 hash tree over 6 GiB of 4 KiB blocks needs about 49 MB
-ROOT_SIZE=6GiB # the fixed root partition of a --read-only-root image; the state partition takes the rest
+HASH_SIZE=96MiB # a SHA-256 hash tree over 7 GiB of 4 KiB blocks needs about 57 MB
+ROOT_SIZE=7GiB # the fixed root partition of a --read-only-root image; the state partition takes the rest. 6 GiB ran out on the Ubuntu-based profiles
 HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b4
 ESP_SERIAL=6B8A0002
 CFG_SERIAL=6B8A0003
 OUT=build
-PROFILE=ubuntu
+PROFILE=debian
 SIZE=8G
 DEBUG_LOGIN=0
 SERIAL_CONSOLE=0
@@ -73,9 +72,9 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;; # what cargo-about wrote for the crates inside ck-agent; tools/publish-image requires it
     --profile)
-      PROFILE=${2:?--profile requires ubuntu, debian or mint}
+      PROFILE=${2:?--profile requires debian}
       case $PROFILE in
-        ubuntu | debian | mint) ;;
+        debian) ;;
         *)
           echo "unknown image profile: $PROFILE" >&2
           exit 2
@@ -165,13 +164,6 @@ if [[ $PROFILE == debian ]]; then
   SOURCE_OFFER=$REPO/image/profiles/debian/SOURCE-OFFER.txt.in
   UBUNTU_RELEASE_FIELD=
   PURGE_UBUNTU_BRANDING=0
-elif [[ $PROFILE == mint ]]; then
-  # shellcheck source=../image/profiles/mint/profile.sh
-  # shellcheck source-path=SCRIPTDIR
-  source "$REPO/image/profiles/mint/profile.sh"
-  configure_mint_profile
-  VERSION=$VERSION-mint
-  SOURCE_OFFER=$REPO/image/profiles/mint/SOURCE-OFFER.txt.in
 fi
 # Every timestamp in the image is clamped to the snapshot time unless the caller sets it.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date -u -d "${SNAPSHOT:0:4}-${SNAPSHOT:4:2}-${SNAPSHOT:6:2} ${SNAPSHOT:9:2}:${SNAPSHOT:11:2}:${SNAPSHOT:13:2}" +%s)}
@@ -404,16 +396,6 @@ if [[ $WITH_JVM -eq 1 ]]; then
     --customize-hook='for t in kotlinc kotlin kotlinc-jvm; do ln -sfn /opt/kotlinc/bin/$t "$1"/usr/local/bin/$t; done')
 fi
 PROFILE_HOOKS=()
-if [[ $PROFILE == mint ]]; then
-  # The Mint repository is checked, used and taken out again inside the build (see image/profiles/mint/profile.sh).
-  fetch_pinned "$MINT_KEYRING_URL" "$MINT_KEYRING_SHA256" mint-keyring.deb
-  mint_keyring_from_deb "$WORK/mint-keyring.deb" "$WORK/linuxmint-keyring.gpg"
-  # mmdebstrap runs the hook text in a shell, so every value is quoted for it (a path with a space, a package list).
-  # shellcheck disable=SC2016 # the $1 is meant for the hook shell
-  printf -v mint_hook 'sh %q "$1" %q %q %q %q %q' "$REPO/image/profiles/mint/hook.sh" "$WORK/linuxmint-keyring.gpg" \
-    "$MINT_MIRROR" "$MINT_SUITE" "$MINT_COMPONENTS" "$MINT_PACKAGES"
-  PROFILE_HOOKS=(--customize-hook="$mint_hook")
-fi
 mount "${LOOP}p2" "$MNT/boot/efi"
 # apt gets a private copy of the cached files that pass the check, never the kept folder itself.
 # shortcut: the copy takes as much room as the cache under /tmp; move it next to $OUT if a build machine runs out.
@@ -454,6 +436,8 @@ mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
+# Shows how full the root partition is, so a profile close to ROOT_SIZE is seen before it fails.
+df -h "$MNT"
 
 echo "== install the Keeper files"
 # The same files the image patch uses.
@@ -784,7 +768,7 @@ printf 'Keeper OS %s \\n \\l\n\n' "$VERSION" >"$MNT/etc/issue"
 printf 'Keeper OS %s\n' "$VERSION" >"$MNT/etc/issue.net"
 # The GPL source offer: next to the image (and in the CI upload) and inside the image.
 sed -e "s|@VERSION@|$VERSION|g" -e "s|@SNAPSHOT@|$SNAPSHOT|g" -e "s|@CODIUM_VERSION@|$CODIUM_VERSION|g" \
-  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g" -e "s|@GDB_EXT_VERSION@|$GDB_EXT_VERSION|g" -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" -e "s|@MINT_PACKAGES@|${MINT_PACKAGES:-none}|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
+  -e "s|@FIREFOX_VERSION@|$FIREFOX_VERSION|g" -e "s|@CLANGD_VERSION@|$CLANGD_VERSION|g" -e "s|@GDB_EXT_VERSION@|$GDB_EXT_VERSION|g" -e "s|@KOTLIN_VERSION@|$KOTLIN_VERSION|g" "$SOURCE_OFFER" >"$OUT/SOURCE-OFFER.txt"
 install -m 0644 "$OUT/SOURCE-OFFER.txt" "$MNT/usr/share/doc/keeper-os/SOURCE-OFFER.txt"
 install -m 0644 "$REPO/LICENSE" "$MNT/usr/share/doc/keeper-os/copyright"
 # The licences of what is linked into ck-agent ask to travel with the program: in the image and next to it.

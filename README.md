@@ -15,12 +15,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/contest-keeper/ck-os/releases/latest">Download</a> &middot;
+  <a href="https://github.com/contest-keeper/ck-forge/releases/latest">Get it with Keeper Forge</a> &middot;
   <a href="#how-it-fits">How it fits</a> &middot;
   <a href="https://github.com/contest-keeper/ck-forge">Keeper Forge</a> &middot;
   <a href="https://github.com/contest-keeper/ck-hub">Keeper Hub</a> &middot;
   <a href="https://github.com/contest-keeper">Contest Keeper</a>
 </p>
+
+**Where to get it:** you do not download Keeper OS from GitHub. Organizers sign in to
+[Keeper Forge](https://github.com/contest-keeper/ck-forge/releases/latest), which downloads a Keeper OS image
+from the Hub and writes it to USB sticks. The files on this page are for developers and image builders.
 
 Keeper OS is the bootable contest environment for
 [Contest Keeper](https://github.com/contest-keeper). It is a disk image built from stock Ubuntu

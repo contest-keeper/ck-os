@@ -3,7 +3,7 @@
 
 import argparse
 import hashlib
-from html import escape
+from html import escape, unescape as html_unescape
 import json
 import os
 from pathlib import Path
@@ -227,7 +227,7 @@ and Python documentation contributors. This package preserves the official
     return book
 
 
-def pack(book, output, slug, name, version, languages, license_name, source, attribution):
+def pack(book, output, slug, name, version, languages, license_name, source, attribution, description=None):
     inventory = book / "CONTENTS.txt"
     inventory.touch()
     paths = sorted(book.rglob("*"))
@@ -254,9 +254,38 @@ def pack(book, output, slug, name, version, languages, license_name, source, att
     filename = f"{package_id}.tar.zst"
     size = zipped.stat().st_size
     shutil.move(zipped, output / filename)
-    return {"id": package_id, "name": name, "languages": languages, "version": version,
-            "filename": filename, "blob": f"docs/{filename}", "size": size, "sha256": digest,
-            "license": license_name, "attribution": attribution, "source": source}
+    entry = {"id": package_id, "name": name, "languages": languages, "version": version,
+             "filename": filename, "blob": f"docs/{filename}", "size": size, "sha256": digest,
+             "license": license_name, "attribution": attribution, "source": source}
+    if description:
+        entry["description"] = description
+    return entry
+
+
+# The contestant guides: file, package slug, languages. Each file is one self-contained page (no scripts, no outside
+# links) and carries its manifest description in <meta name="description">.
+GUIDES = (
+    ("start-here.html", "start-here", ["c", "cpp", "python3"]),
+    ("cpp.html", "cpp-guide", ["cpp"]),
+    ("look-things-up.html", "look-things-up", ["c", "cpp"]),
+)
+
+
+def guide_packages(working, output):
+    packages = []
+    for filename, slug, languages in GUIDES:
+        text = (Path(__file__).with_name("guides") / filename).read_text(encoding="utf-8")
+        title = re.search(r"<title>(.+?)</title>", text)
+        description = re.search(r'<meta name="description" content="([^"]+)">', text)
+        if not title or not description:
+            raise ValueError(f"the guide {filename} needs a title and a description")
+        book = working / slug
+        book.mkdir()
+        (book / "index.html").write_text(text, encoding="utf-8")
+        packages.append(pack(book, output, slug, html_unescape(title.group(1)), "1", languages, "Apache-2.0",
+                             "https://github.com/contest-keeper/ck-os", "Keeper OS",
+                             html_unescape(description.group(1))))
+    return packages
 
 
 def main():
@@ -270,7 +299,8 @@ def main():
                    "CC-BY-SA-3.0", CPP_SOURCE, "cppreference.com contributors")
         python = pack(python_docs(working), output, "python", "Python documentation", PYTHON_VERSION, ["python3"],
                       "PSF-2.0", PYTHON_SOURCE, "Python Software Foundation and Python documentation contributors")
-    (output / "docs.json").write_text(json.dumps({"packages": [cpp, python]}, indent=2) + "\n", encoding="utf-8")
+        guides = guide_packages(working, output)
+    (output / "docs.json").write_text(json.dumps({"packages": [cpp, python, *guides]}, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
