@@ -555,7 +555,7 @@ LABEL=EFI /boot/efi vfat umask=0077 0 1
 /tmp /tmp none bind,nosuid,nodev 0 0
 /home /home none bind,nosuid,nodev 0 0
 /var/tmp /var/tmp none bind,nosuid,nodev 0 0
-PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=30s 0 0
+PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=120s 0 0
 EOF
 GROW_MOUNT=/
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
@@ -569,9 +569,9 @@ LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,usrquota,errors=remount-ro 0 2
 /state/home /home none bind,nosuid,nodev 0 0
 /tmp /tmp none bind,nosuid,nodev 0 0
 /var/tmp /var/tmp none bind,nosuid,nodev 0 0
-PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=30s 0 0
+PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=120s 0 0
 EOF
-  mkdir -p "$MNT/state" "$MNT/media/ck-ro" "$MNT/media/ck-rw"
+  mkdir -p "$MNT/state" "$MNT/mnt/ck-ro" "$MNT/mnt/ck-rw"
   # A machine id made at every boot would leave a new journal folder in /var each time, so logs stay in memory.
   mkdir -p "$MNT/etc/systemd/journald.conf.d"
   printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n' >"$MNT/etc/systemd/journald.conf.d/10-ck.conf"
@@ -579,6 +579,9 @@ EOF
 fi
 install -d -m 0700 "$MNT/ck-config"
 echo keeper-os >"$MNT/etc/hostname"
+# The contests run in Romania and the settings carry no time zone, so the clock would show UTC (two hours behind).
+ln -sf /usr/share/zoneinfo/Europe/Bucharest "$MNT/etc/localtime"
+echo Europe/Bucharest >"$MNT/etc/timezone"
 
 # Grow the root partition to fill the disk at every boot; does nothing once it is full size.
 # What it grows: the root partition, or on a --read-only-root image the state partition (the root is never written).
@@ -630,7 +633,7 @@ GRUB_SERIAL_COMMAND="serial --speed=115200"
 EOF
 else
   cat >"$MNT/etc/default/grub.d/ck.cfg" <<EOF
-GRUB_CMDLINE_LINUX="lockdown=integrity$ck_cmdline_extra"
+GRUB_CMDLINE_LINUX="quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 lockdown=integrity$ck_cmdline_extra"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_TIMEOUT=0
 GRUB_TIMEOUT_STYLE=hidden
@@ -978,7 +981,7 @@ if [[ $VERITY -eq 1 ]]; then
     # Kernel, initramfs and the whole command line (with the root hash) in one file signed with our key. Shim starts
     # grubx64.efi after BOOTX64.EFI, so the signed image takes the place of GRUB and the firmware's db or the
     # laptop's MOK list (the organizer enrols the certificate once) decides whether it may run.
-    uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash lockdown=integrity panic=0"
+    uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 lockdown=integrity panic=0"
     [[ $TORAM -eq 1 ]] && uki_cmdline="$uki_cmdline ck.toram=1"
     [[ $SERIAL_CONSOLE -eq 1 ]] && uki_cmdline="$uki_cmdline console=tty0 console=ttyS0,115200"
     ukify build --linux="$WORK/uki/vmlinuz" --initrd="$WORK/uki/initrd.img" --cmdline="$uki_cmdline" \

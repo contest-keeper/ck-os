@@ -497,20 +497,20 @@ run_layout() {
   }
   # shellcheck disable=SC2016
   local -a cmds=(
-    'echo L1_root_$(findmnt -no FSTYPE /)_lower_$(findmnt -no OPTIONS /media/ck-ro | cut -d, -f1)_$(findmnt -no LABEL /media/ck-ro 2>/dev/null || lsblk -no LABEL $(findmnt -no SOURCE /media/ck-ro))'
-    'echo L2_memory_$(findmnt -no FSTYPE /media/ck-rw)_state_$(findmnt -no FSTYPE,OPTIONS /state | cut -d, -f1 | tr " " _)'
+    'echo L1_root_$(findmnt -no FSTYPE /)_lower_$(findmnt -no OPTIONS /mnt/ck-ro | cut -d, -f1)_$(findmnt -no LABEL /mnt/ck-ro 2>/dev/null || lsblk -no LABEL $(findmnt -no SOURCE /mnt/ck-ro))'
+    'echo L2_memory_$(findmnt -no FSTYPE /mnt/ck-rw)_state_$(findmnt -no FSTYPE,OPTIONS /state | cut -d, -f1 | tr " " _)'
     'echo L3_var_$(findmnt -no LABEL,FSROOT /var | tr " " :)_home_$(findmnt -no LABEL,FSROOT /home | tr " " :)'
-    'touch /usr/ck-layout-probe && echo L4_write_ok_$(test -e /media/ck-ro/usr/ck-layout-probe && echo ON_DISK || echo not_on_disk)'
+    'touch /usr/ck-layout-probe && echo L4_write_ok_$(test -e /mnt/ck-ro/usr/ck-layout-probe && echo ON_DISK || echo not_on_disk)'
     'echo L5_state_$(df --output=size -B1M /state | tail -1 | tr -d " ")_mb_fstab_root_$(grep -c " / " /etc/fstab)'
     # What a failed run needs to be understood: the kernel command line, what the initramfs holds, what the kernel said.
-    'cat /proc/cmdline; lsinitramfs /boot/initrd.img-$(uname -r) | grep -E "ck-|overlay|verity"; dmesg | grep -iE "overlay|verity|ck-" | tail -8; findmnt -rno TARGET,FSTYPE,SOURCE / /media/ck-ro'
+    'cat /proc/cmdline; lsinitramfs /boot/initrd.img-$(uname -r) | grep -E "ck-|overlay|verity"; dmesg | grep -iE "overlay|verity|ck-" | tail -8; findmnt -rno TARGET,FSTYPE,SOURCE / /mnt/ck-ro'
     'echo L_$((1+1))_DONE'
   )
   if [[ $mode == verity || $mode == signed ]]; then
     # The root partition is a dm-verity device with the hash tree on CKVERITY, and the kernel was given the root hash.
     # shellcheck disable=SC2016
     cmds=(
-      'echo L6_verity_$(veritysetup status ckroot | awk "\$1==\"type:\" {print \$2}")_$(veritysetup status ckroot | awk "\$1==\"status:\" {print \$2}")_source_$(findmnt -no SOURCE /media/ck-ro)'
+      'echo L6_verity_$(veritysetup status ckroot | awk "\$1==\"type:\" {print \$2}")_$(veritysetup status ckroot | awk "\$1==\"status:\" {print \$2}")_source_$(findmnt -no SOURCE /mnt/ck-ro)'
       'echo L7_hashdev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/hash device:/ {print \$3}"))_hashlen_$(grep -o "ck.roothash=[0-9a-f]*" /proc/cmdline | cut -d= -f2 | tr -d "[:space:]" | wc -c)'
       'echo L8_datadev_$(lsblk -no PARTLABEL $(veritysetup status ckroot | awk "/data device:/ {print \$3}"))'
       'echo L9_toram_$(veritysetup status ckroot | awk "/data device:|hash device:/ {printf \"%s_\", \$3}")'
