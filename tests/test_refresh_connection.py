@@ -24,11 +24,14 @@ class RefreshConnectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             module.DOMAINS_FILE = str(Path(directory) / "missing.txt")
             with mock.patch.object(module.subprocess, "run") as run, \
+                    mock.patch.object(module.subprocess, "Popen") as popen, \
                     mock.patch.object(module, "wait_for_squid", return_value=True), \
                     mock.patch.object(module.sys, "argv", ["ck-refresh-connection"]):
                 run.return_value.returncode = 0
                 code = module.main()
         self.assertEqual(code, 1)
+        self.assertEqual(popen.call_args.args[0][0], "zenity", "the Checking window opens first")
+        popen.return_value.terminate.assert_called_once()
         zenity = [call for call in run.call_args_list if call.args[0][0] == "zenity"]
         self.assertEqual(len(zenity), 1)
         self.assertIn("allowed sites is missing", " ".join(zenity[0].args[0]))

@@ -48,6 +48,11 @@ def answers(domain):
 
 def main():
     gui = "--no-gui" not in sys.argv[1:]
+    # The restart and the checks take up to a minute; without a window the contestant thinks the click was lost.
+    checking = None
+    if gui:
+        checking = subprocess.Popen(["zenity", "--progress", "--pulsate", "--no-cancel", "--title=Refresh Connection",
+                                     "--text=Checking the connection, please wait..."], stdin=subprocess.DEVNULL)
     restart = subprocess.run(["systemctl", "start", "ck-refresh-connection.service"], capture_output=True)
     lines = []
     if restart.returncode != 0:
@@ -70,6 +75,8 @@ def main():
             lines.append(("OK      " if ok else "NO ANSWER  ") + domain)
     else:
         print("ck-refresh FAILED " + " ".join(lines))
+    if checking:
+        checking.terminate()
     if gui:
         kind = "--warning" if failed else "--info"
         subprocess.run(["zenity", kind, "--title=Refresh Connection", "--no-markup",

@@ -9,13 +9,14 @@ how_to=false
 [[ ${1:-} == --how-to ]] && how_to=true
 
 conf=$root/etc/ck/recording.conf
-MODE=low UPLOAD_STICK="" # The recorder's own defaults when the file is missing.
+# No file means the settings were not applied; the recorder then refuses to record, so say that nothing is recorded.
+MODE=off UPLOAD_STICK=""
 # shellcheck source=/dev/null
 [[ -r "$conf" ]] && . "$conf"
 
 # A language is one function text_<code>: `label` is its button, `title` and `how-to-title` its windows, `how-to` and
 # `notice` its texts. To add a language, add one such function; nothing else changes.
-# Draft wording: not reviewed by a lawyer. The full texts are the contestant notice on the project website.
+# The full texts are the contestant notice on the project website.
 text_en() {
   case $1 in
     label) echo English ;;
@@ -39,7 +40,7 @@ EOF
         recording="This computer records $what during the contest. $where"
       fi
       cat <<EOF
-PRIVACY NOTICE (draft, not reviewed by a lawyer)
+PRIVACY NOTICE
 
 $recording
 The organisers can also take a picture of your screen at any time, lock it or shut the computer down.
@@ -74,7 +75,7 @@ EOF
         inregistrare="Acest calculator înregistrează $ce în timpul concursului. $unde"
       fi
       cat <<EOF
-NOTĂ DE INFORMARE (proiect, nerevizuit de un jurist)
+NOTĂ DE INFORMARE
 
 $inregistrare
 Organizatorii pot face oricând o captură a ecranului, îl pot bloca sau pot opri calculatorul.

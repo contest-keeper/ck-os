@@ -25,7 +25,8 @@ class WelcomeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ck-welcome-test-") as temp:
             base = Path(temp)
             (base / "etc/ck").mkdir(parents=True)
-            (base / "etc/ck/recording.conf").write_text(conf)
+            if conf is not None:
+                (base / "etc/ck/recording.conf").write_text(conf)
             (base / "etc/ck/welcome.txt").write_text(welcome)
             if notice is not None:
                 (base / "etc/ck/privacy-notice.txt").write_text(notice, encoding="utf-8")
@@ -44,6 +45,11 @@ class WelcomeTests(unittest.TestCase):
         self.assertEqual(len(windows), 1)
         self.assertIn("does not record the screen continuously", windows[0])
         self.assertNotIn("NOTĂ DE INFORMARE", windows[0])
+
+    def test_without_settings_the_notice_does_not_claim_a_recording_and_has_no_draft_line(self):
+        windows = self.run_welcome(None)
+        self.assertIn("does not record the screen continuously", windows[0])
+        self.assertNotIn("draft", windows[0])
 
     def test_the_notice_comes_first_and_says_where_recordings_go(self):
         windows = self.run_welcome("MODE=snapshots\nUPLOAD_STICK=stick-1\n", "Good luck!\n")
