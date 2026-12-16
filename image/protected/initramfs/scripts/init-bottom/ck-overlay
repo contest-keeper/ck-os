@@ -32,7 +32,8 @@ mkdir "$rw/upper" "$rw/work" || panic "ck-overlay: cannot make the layer folders
 mount -n -o move "$rootmnt" "$ro" || panic "ck-overlay: cannot move the root away"
 mount -t overlay -o "lowerdir=$ro,upperdir=$rw/upper,workdir=$rw/work" overlay "$rootmnt" ||
   panic "ck-overlay: cannot mount the overlay"
+# Not under /media: the file manager lists every folder there as a removable disk the contestant can browse.
 # The original root and the memory layer stay reachable in the running system, as they must not be unmounted.
-mkdir -p "$rootmnt/media/ck-ro" "$rootmnt/media/ck-rw"
-mount -n -o move "$ro" "$rootmnt/media/ck-ro" || panic "ck-overlay: cannot keep the original root"
-mount -n -o move "$rw" "$rootmnt/media/ck-rw" || panic "ck-overlay: cannot keep the memory layer"
+mkdir -p "$rootmnt/mnt/ck-ro" "$rootmnt/mnt/ck-rw"
+mount -n -o move "$ro" "$rootmnt/mnt/ck-ro" || panic "ck-overlay: cannot keep the original root"
+mount -n -o move "$rw" "$rootmnt/mnt/ck-rw" || panic "ck-overlay: cannot keep the memory layer"

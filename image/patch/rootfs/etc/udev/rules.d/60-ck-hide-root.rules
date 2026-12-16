@@ -1,0 +1,2 @@
+# The verity-protected system partition is not a disk for the contestant: keep it out of udisks and the file manager.
+ENV{DM_NAME}=="ckroot", ENV{UDISKS_IGNORE}="1"
