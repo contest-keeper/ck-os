@@ -33,6 +33,6 @@ pub use sites::{
 };
 pub use trust::{
     Booted, TRUST_MARKER, Trust, load_for_boot, load_last_good, mark_missing_if_recorded,
-    write_trust,
+    write_refusal, write_trust,
 };
 pub use usb_storage::{BLOCK_USB_STORAGE, boot_usb_devices, usb_storage_blocked};

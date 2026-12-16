@@ -1,6 +1,6 @@
 use std::fs;
 
-use ck_agent_config::{Error, Root, apply_basics, load};
+use ck_agent_config::{Error, Root, apply_basics, load, write_refusal};
 use ck_protocol::Problem;
 use tempfile::TempDir;
 
@@ -191,6 +191,16 @@ fn refuses_missing_or_bad_settings_without_writing_anything() {
     let error = load(&root).expect_err("wrong schema");
     assert!(matches!(error, Error::SettingsInvalid(_)));
     assert!(!dir.path().join("etc").exists());
+}
+
+#[test]
+fn keeps_the_reason_a_refused_file_for_the_desktop_to_show() {
+    let dir = TempDir::new().expect("temp dir");
+    write_refusal(&Root::new(dir.path()), "bad bookmark").expect("note");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("run/ck/settings-refused")).expect("note file"),
+        "bad bookmark"
+    );
 }
 
 #[test]

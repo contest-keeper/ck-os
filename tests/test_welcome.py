@@ -21,7 +21,7 @@ ZENITY = (
 
 
 class WelcomeTests(unittest.TestCase):
-    def run_welcome(self, conf, welcome="", notice=None, how_to=False, click="", language=None):
+    def run_welcome(self, conf, welcome="", notice=None, how_to=False, click="", language=None, refused=None):
         with tempfile.TemporaryDirectory(prefix="ck-welcome-test-") as temp:
             base = Path(temp)
             (base / "etc/ck").mkdir(parents=True)
@@ -29,6 +29,9 @@ class WelcomeTests(unittest.TestCase):
             (base / "etc/ck/welcome.txt").write_text(welcome)
             if notice is not None:
                 (base / "etc/ck/privacy-notice.txt").write_text(notice, encoding="utf-8")
+            if refused is not None:
+                (base / "run/ck").mkdir(parents=True)
+                (base / "run/ck/settings-refused").write_text(refused)
             if language is not None:
                 (base / "etc/ck/notice-language").write_text(language)
             (base / "zenity").write_text(ZENITY)
@@ -44,6 +47,12 @@ class WelcomeTests(unittest.TestCase):
         self.assertEqual(len(windows), 1)
         self.assertIn("does not record the screen continuously", windows[0])
         self.assertNotIn("NOTĂ DE INFORMARE", windows[0])
+
+    def test_a_refused_settings_file_is_shown_before_the_notice(self):
+        windows = self.run_welcome("MODE=off\n", refused="The settings for this contest were not applied.\n")
+        self.assertEqual(len(windows), 2)
+        self.assertIn("were not applied", windows[0])
+        self.assertIn("does not record the screen continuously", windows[1])
 
     def test_the_notice_comes_first_and_says_where_recordings_go(self):
         windows = self.run_welcome("MODE=snapshots\nUPLOAD_STICK=stick-1\n", "Good luck!\n")
