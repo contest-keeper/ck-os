@@ -10,7 +10,7 @@ use ck_agent_config::{
     Error, Root, Trust, apply_basics, apply_branding, apply_docs, apply_files,
     apply_saved_replacement, block_bluetooth_wanted, bluetooth_unblock_needed, clear_docs_cache,
     clear_docs_ready, finish_bluetooth_unblock, load_for_boot, mark_missing_if_recorded,
-    write_trust,
+    write_refusal, write_trust,
 };
 use ck_agent_uplink::{QUEUE_FOLDER, Queue, Uplink, recorder_state};
 use clap::{Parser, Subcommand};
@@ -189,14 +189,17 @@ fn apply_config(root: &Root) -> ExitCode {
                 "the settings file was refused ({reason}) and no settings were verified before it; keeping the image defaults"
             );
             record_trust(root, &Trust::Rejected(sha256));
+            note_refusal(root, &format!("The settings file was refused: {reason}."));
             return ExitCode::from(EXIT_NO_SETTINGS);
         }
         Err(error @ Error::KeysMissing(_)) => {
+            note_refusal(root, &error.to_string());
             tracing::error!("no settings can be checked, so none are applied: {error}");
             return ExitCode::FAILURE;
         }
         Err(error) => {
             tracing::error!("cannot use the settings, keeping the image defaults: {error}");
+            note_refusal(root, &error.to_string());
             return ExitCode::FAILURE;
         }
     };
@@ -258,6 +261,16 @@ fn apply_config(root: &Root) -> ExitCode {
     }
     tracing::info!("settings applied");
     ExitCode::SUCCESS
+}
+
+/// Leaves the reason for the contestant's screen: without it a refused file looks like a stick that was never set up.
+fn note_refusal(root: &Root, reason: &str) {
+    let text = format!(
+        "The settings for this contest were not applied, so this computer runs with its default settings.\nPlease tell an organiser.\n\n{reason}\n"
+    );
+    if let Err(error) = write_refusal(root, &text) {
+        tracing::error!("cannot keep the reason the settings were refused: {error}");
+    }
 }
 
 /// Keeps what the stick made of its settings file, which every heartbeat reports. Failing to keep it
