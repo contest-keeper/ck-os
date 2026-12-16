@@ -981,9 +981,11 @@ if [[ $VERITY -eq 1 ]]; then
     # Kernel, initramfs and the whole command line (with the root hash) in one file signed with our key. Shim starts
     # grubx64.efi after BOOTX64.EFI, so the signed image takes the place of GRUB and the firmware's db or the
     # laptop's MOK list (the organizer enrols the certificate once) decides whether it may run.
-    uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 lockdown=integrity panic=0"
+    uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash lockdown=integrity panic=0"
     [[ $TORAM -eq 1 ]] && uki_cmdline="$uki_cmdline ck.toram=1"
     [[ $SERIAL_CONSOLE -eq 1 ]] && uki_cmdline="$uki_cmdline console=tty0 console=ttyS0,115200"
+    # The boot tests read kernel lines such as "Secure boot enabled" from the serial console, so only a stick is quiet.
+    [[ $SERIAL_CONSOLE -eq 1 ]] || uki_cmdline="$uki_cmdline quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3"
     ukify build --linux="$WORK/uki/vmlinuz" --initrd="$WORK/uki/initrd.img" --cmdline="$uki_cmdline" \
       --os-release="@$WORK/uki/os-release" --uname="$uki_uname" \
       --secureboot-private-key="$UKI_KEY" --secureboot-certificate="$UKI_CERT" --output="$WORK/uki/ck.efi"
