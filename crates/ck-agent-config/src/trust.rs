@@ -33,6 +33,8 @@ const MAX_PERSISTED_BYTES: u64 = (MAX_SETTINGS_BYTES + MAX_SIGNATURE_BYTES) * 6 
 
 /// What the stick made of its settings file, for the heartbeat to report.
 pub const TRUST_MARKER: &str = "/etc/ck/config.trust";
+/// Why this boot ignored the settings file. In `/run`, so a later boot with good settings does not show it.
+pub const REFUSED_NOTE: &str = "/run/ck/settings-refused";
 
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 const MAX_KEY_LIST_BYTES: u64 = 64 * 1024;
@@ -87,6 +89,14 @@ pub fn mark_missing_if_recorded(root: &Root) -> Result<(), Error> {
 /// [`Error::Io`] when the marker cannot be written.
 pub fn write_trust(root: &Root, trust: &Trust) -> Result<(), Error> {
     write(root, TRUST_MARKER, trust.marker_text().as_bytes(), 0o644)
+}
+
+/// Keeps the reason the settings were not applied, for the desktop to show (`ck-welcome`).
+///
+/// # Errors
+/// When the note cannot be written.
+pub fn write_refusal(root: &Root, text: &str) -> Result<(), Error> {
+    write(root, REFUSED_NOTE, text.as_bytes(), 0o644)
 }
 
 fn read_limited(root: &Root, path: &str, limit: u64) -> Result<Option<Vec<u8>>, Error> {

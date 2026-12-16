@@ -343,10 +343,42 @@ fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
     assert_eq!(json["ManagedBookmarks"][1]["name"], "Documentation");
     assert_eq!(json["HomepageLocation"], "https://judge.example/");
     assert_eq!(json["RestoreOnStartupURLs"][0], "https://judge.example/");
+    only_json_files_in_the_policy_folder(&dir);
 
     fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("settings");
     apply(&root).expect("apply with nothing");
     assert_eq!(read(&dir, CHROMIUM_BRANDING), IMAGE_CHROMIUM);
+    only_json_files_in_the_policy_folder(&dir);
+}
+
+/// Chromium reads every file of its policy folder as JSON and the later name wins, so the image's copy kept as
+/// `20-ck-branding.json.ck-image` overrode the bookmarks and home page on the stick.
+fn only_json_files_in_the_policy_folder(dir: &TempDir) {
+    let managed = dir.path().join("etc/chromium/policies/managed");
+    for entry in fs::read_dir(managed).expect("folder") {
+        let path = entry.expect("entry").path();
+        assert!(
+            path.extension().is_some_and(|ext| ext == "json"),
+            "{} would be read as a policy",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn an_image_copy_left_next_to_the_policy_by_an_older_agent_is_moved_away() {
+    let chosen = r#"{"bookmarks": [{"title": "Judge", "url": "https://judge.example/"}]}"#;
+    let (dir, root) = stick(&settings(chosen));
+    let file = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    fs::write(&file, IMAGE_CHROMIUM).expect("image policies");
+    fs::write(format!("{}.ck-image", file.display()), IMAGE_CHROMIUM).expect("old copy");
+
+    apply(&root).expect("apply");
+    only_json_files_in_the_policy_folder(&dir);
+    let json: Value = serde_json::from_str(&read(&dir, CHROMIUM_BRANDING)).expect("json");
+    assert_eq!(json["ManagedBookmarks"][0]["name"], "Judge");
+    assert_eq!(json["ManagedBookmarks"][1]["name"], "Documentation");
 }
 
 #[test]

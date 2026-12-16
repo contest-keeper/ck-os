@@ -169,7 +169,7 @@ fn overlay_and_dm_verity_roots_still_find_their_boot_usb_device() {
     .expect("link");
     assert_eq!(boot_usb_devices(&root), ["1-2"]);
 
-    // `--verity`: `/` (or `/media/ck-ro`) is `dm-0` (`253:0`), which is virtual and lists the
+    // `--verity`: `/` (or `/mnt/ck-ro`) is `dm-0` (`253:0`), which is virtual and lists the
     // backing USB partition under `slaves/`.
     let dm_dir = TempDir::new().expect("temp dir");
     let dm_root = Root::new(dm_dir.path());
@@ -178,7 +178,7 @@ fn overlay_and_dm_verity_roots_still_find_their_boot_usb_device() {
     fs::write(
         dm_dir.path().join("proc/self/mountinfo"),
         "26 1 0:25 / / rw - overlay overlay rw\n\
-         27 26 253:0 / /media/ck-ro ro - ext4 /dev/mapper/ckroot ro\n",
+         27 26 253:0 / /mnt/ck-ro ro - ext4 /dev/mapper/ckroot ro\n",
     )
     .expect("mountinfo");
     symlink(
@@ -201,7 +201,7 @@ fn overlay_and_dm_verity_roots_still_find_their_boot_usb_device() {
     .expect("mountinfo");
     assert_eq!(boot_usb_devices(&dm_root), ["1-4"]);
 
-    // When `/media/ck-ro` already identifies the boot stick, a second USB disk mounted at `/boot/efi`
+    // When `/mnt/ck-ro` already identifies the boot stick, a second USB disk mounted at `/boot/efi`
     // by label is NOT exempted.
     fs::create_dir_all(dm_dir.path().join("sys/dev/block")).expect("block");
     symlink(
@@ -212,7 +212,7 @@ fn overlay_and_dm_verity_roots_still_find_their_boot_usb_device() {
     fs::write(
         dm_dir.path().join("proc/self/mountinfo"),
         "26 1 0:25 / / rw - overlay overlay rw\n\
-         27 26 253:0 / /media/ck-ro ro - ext4 /dev/mapper/ckroot ro\n\
+         27 26 253:0 / /mnt/ck-ro ro - ext4 /dev/mapper/ckroot ro\n\
          32 26 8:17 / /boot/efi rw - vfat /dev/sdb1 rw\n",
     )
     .expect("mountinfo");

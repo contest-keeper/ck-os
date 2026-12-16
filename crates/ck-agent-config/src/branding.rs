@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, StickConfig};
 use serde_json::{Value, json};
 
-use crate::apply::{keep_image_copy, restore_image_copy, write};
+use crate::apply::{copy_path, image_copy_path, keep_image_copy, restore_image_copy, write};
 use crate::error::Error;
 use crate::load::Loaded;
 use crate::root::{Root, remove};
@@ -22,7 +22,7 @@ const HOSTS: &str = "/etc/hosts";
 const TEAM_WALLPAPER: &str = "/etc/ck/team-wallpaper.png";
 const FIREFOX_POLICIES: &str = "/usr/lib/firefox/distribution/policies.json";
 /// The debian image's Chromium reads every `*.json` in this folder; its absence means a Firefox image.
-const CHROMIUM_POLICY_DIR: &str = "/etc/chromium/policies/managed";
+pub(crate) const CHROMIUM_POLICY_DIR: &str = "/etc/chromium/policies/managed";
 const CHROMIUM_BRANDING: &str = "/etc/chromium/policies/managed/20-ck-branding.json";
 const CHROMIUM_FALLBACK: &str = "/etc/chromium/policies/managed/30-ck-fallback.json";
 /// `ck-welcome`, which the image starts with the desktop, shows these two files when the text exists.
@@ -191,11 +191,12 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
     if !has_chromium(root) {
         return Ok(());
     }
+    move_legacy_copies(root)?;
     let branding = &config.settings.branding;
     if branding.bookmarks.is_empty() && branding.home_page.is_none() {
         return restore_image_copy(root, CHROMIUM_BRANDING);
     }
-    let image_copy = format!("{CHROMIUM_BRANDING}.ck-image");
+    let image_copy = image_copy_path(CHROMIUM_BRANDING);
     let source = if root
         .path(&image_copy)
         .try_exists()
@@ -241,6 +242,31 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
         .map_err(|e| Error::PoliciesUnreadable(e.to_string()))?;
     output.push('\n');
     write(root, CHROMIUM_BRANDING, output.as_bytes(), 0o644)
+}
+
+/// Older agents kept the image's copy next to the branding file, where Chromium reads it as a policy file. On an
+/// image whose root is not reset at boot it is still there: move it to its place, or drop it when that has one.
+fn move_legacy_copies(root: &Root) -> Result<(), Error> {
+    for suffix in [".ck-image", ".ck-image-absent"] {
+        let old = root.path(&format!("{CHROMIUM_BRANDING}{suffix}"));
+        if !old
+            .try_exists()
+            .map_err(|e| Error::io("checking an old policy copy", e))?
+        {
+            continue;
+        }
+        let new = root.path(&copy_path(CHROMIUM_BRANDING, suffix));
+        if new.exists() {
+            remove(root, &format!("{CHROMIUM_BRANDING}{suffix}"))?;
+            continue;
+        }
+        if let Some(folder) = new.parent() {
+            fs::create_dir_all(folder)
+                .map_err(|e| Error::io("making the folder of the policy copy", e))?;
+        }
+        fs::rename(&old, &new).map_err(|e| Error::io("moving an old policy copy", e))?;
+    }
+    Ok(())
 }
 
 /// Sets the bookmarks and the home page. Everything else in the image's policies, such as the proxy
