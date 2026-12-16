@@ -356,10 +356,11 @@ fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
 fn only_json_files_in_the_policy_folder(dir: &TempDir) {
     let managed = dir.path().join("etc/chromium/policies/managed");
     for entry in fs::read_dir(managed).expect("folder") {
-        let name = entry.expect("entry").file_name();
+        let path = entry.expect("entry").path();
         assert!(
-            name.to_string_lossy().ends_with(".json"),
-            "{name:?} would be read as a policy"
+            path.extension().is_some_and(|ext| ext == "json"),
+            "{} would be read as a policy",
+            path.display()
         );
     }
 }
