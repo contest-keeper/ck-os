@@ -2250,3 +2250,90 @@ fn a_screenshot_is_uploaded_at_once_and_is_done_only_when_the_hub_has_it() {
     );
     assert!(requests[2].path.ends_with("/complete"));
 }
+
+#[test]
+fn active_evidence_log_uploads_periodically_without_touching_active_file_and_handles_conflict() {
+    let mut replies: Vec<(u16, Vec<u8>)> = Vec::new();
+    // First snapshot upload (3 requests: start, chunk, complete).
+    replies.extend(picture_upload_replies());
+    // Second snapshot upload after appending (3 requests).
+    replies.extend(picture_upload_replies());
+    // Third snapshot upload rejected by an older Hub with 409 Conflict.
+    replies.push(recording_reply(
+        409,
+        &json!({"error": "this file name was already used for other content"}),
+    ));
+    let hub = fake_hub_replies(replies);
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let boot = "7f1d2c3e-0b4a-4c55-9a64-1d2e3f405162";
+    let evidence_dir = root.join("var/lib/ck/evidence");
+    fs::create_dir_all(&evidence_dir).expect("evidence dir");
+    let active = evidence_dir.join(format!("{boot}.log"));
+    let partial = evidence_dir.join(format!(".{boot}.log.partial"));
+    let snap = evidence_dir.join(format!(".{boot}.log.snap"));
+    let sent_marker = evidence_dir.join(format!("{boot}.log.sent"));
+    let refused = evidence_dir.join(format!(".{boot}.log.refused"));
+
+    // Write one complete line plus a simulated torn trailing line.
+    let initial = b"line-one-cipher\ntorn-tail";
+    fs::write(&active, initial).expect("write active");
+
+    let uplink = Uplink::load(root).expect("load");
+    assert_eq!(uplink.upload_evidence().expect("first upload"), 1);
+    assert!(!sent_marker.exists(), "active log must not be marked .sent");
+    assert!(!snap.exists(), "temporary snapshot must be removed");
+    assert!(partial.exists(), "partial marker tracks last snapshot");
+    assert_eq!(
+        fs::read(&active).expect("active intact"),
+        initial,
+        "active log must not be truncated or deleted"
+    );
+    {
+        let requests = hub.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].body, b"line-one-cipher\n");
+    }
+
+    // Within 15 minutes, a second call is skipped even if the log grew.
+    fs::write(&active, b"line-one-cipher\nline-two-cipher\n").expect("grow");
+    assert_eq!(uplink.upload_evidence().expect("throttled"), 0);
+    assert_eq!(hub.requests.lock().expect("requests").len(), 3);
+
+    // Backdate the partial marker past 15 minutes: still skipped when content matches last upload.
+    let old = SystemTime::now() - Duration::from_mins(20);
+    fs::write(&active, b"line-one-cipher\n").expect("same");
+    File::options()
+        .write(true)
+        .open(&partial)
+        .and_then(|f| f.set_modified(old))
+        .expect("backdate");
+    assert_eq!(uplink.upload_evidence().expect("unchanged"), 0);
+    assert_eq!(hub.requests.lock().expect("requests").len(), 3);
+
+    // Append a new complete line: now uploaded!
+    fs::write(&active, b"line-one-cipher\nline-two-cipher\n").expect("append");
+    assert_eq!(uplink.upload_evidence().expect("second upload"), 1);
+    {
+        let requests = hub.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 6);
+        assert_eq!(requests[4].body, b"line-one-cipher\nline-two-cipher\n");
+    }
+
+    // Simulate an older Hub returning 409 Conflict: does not error or delete active log, and backs off.
+    let third = b"line-one-cipher\nline-two-cipher\nline-three-cipher\n";
+    fs::write(&active, third).expect("append third");
+    File::options()
+        .write(true)
+        .open(&partial)
+        .and_then(|f| f.set_modified(old))
+        .expect("backdate");
+    assert_eq!(uplink.upload_evidence().expect("conflict handled"), 0);
+    assert!(refused.exists(), "refusal backoff marker created");
+    assert_eq!(fs::read(&active).expect("still intact"), third);
+    assert_eq!(hub.requests.lock().expect("requests").len(), 7);
+    // Subsequent call within refusal window is skipped without hitting the Hub again.
+    assert_eq!(uplink.upload_evidence().expect("backed off"), 0);
+    assert_eq!(hub.requests.lock().expect("requests").len(), 7);
+}
