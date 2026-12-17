@@ -38,8 +38,14 @@ class SquidConfTests(unittest.TestCase):
     def test_the_access_log_keeps_no_headers_and_no_query_strings(self):
         for line in ("log_mime_hdrs off", "strip_query_terms on"):
             self.assertIn(line + "\n", CAPTURE)
-        for text in (CONF, CAPTURE):
-            self.assertNotRegex(text, r"(?m)^\s*logformat\b")
+        self.assertNotRegex(CONF, r"(?m)^\s*logformat\b")
+        # The one custom format adds only the three Sec-Fetch headers and no other header code.
+        formats = re.findall(r"(?m)^logformat .*$", CAPTURE)
+        self.assertEqual(len(formats), 1)
+        self.assertEqual(sorted(re.findall(r"%\{([^}]*)\}>h", formats[0])),
+                         ["Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-User"])
+        self.assertNotRegex(formats[0], r"%>h|%<h|%>ha")
+        self.assertIn("access_log stdio:/var/log/squid/access.log ck_fetch\n", CAPTURE)
 
     def test_the_journal_is_capped(self):
         journald = (ROOT / "patch/rootfs/etc/systemd/journald.conf.d/10-ck.conf").read_text(encoding="utf-8")
