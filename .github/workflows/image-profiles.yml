@@ -4,6 +4,7 @@ name: Image profile boot test
 # more with the full checks suite (CK1 and up, tools/qemu-smoke checks), which is the only place the checks run in CI.
 # The protected variants (read-only root, dm-verity, signed boot image; docs/protected-image.md) are built on Debian,
 # which is quicker, with a signing key made inside the job and thrown away with it, and are booted in UEFI only.
+# debian-verity and debian-published boot with Secure Boot and only Microsoft's keys: the path of the published image.
 # It never publishes: no environment, no cloud sign-in, and the image carries the CI test key and an empty root
 # password (--debug-login), so it must never leave the job.
 # The same paths run on pushes to develop, so a merge that breaks a check shows up there too.
@@ -89,7 +90,8 @@ jobs:
             profile: debian
             checks: false
             build: --verity
-            modes: verity tamper
+            # Secure Boot with only Microsoft's keys: the signed GRUB path a laptop takes (no signing key, no enrolment).
+            modes: verity-sb tamper-sb
             # The same memory as debian-toram's timing run, so the two can be compared.
             perf: true
             perf_mem: 12288
@@ -101,6 +103,14 @@ jobs:
             modes: toram tamper-toram verity
             perf: true
             perf_mem: 12288
+          # Built as keeper-image.yml builds the published image (--verity, no debug flags, no signing key) and booted
+          # as a normal laptop boots it: Secure Boot on, only Microsoft's keys, the self-test report on the serial port.
+          - name: debian-published
+            profile: debian
+            checks: false
+            build: --verity
+            published: true
+            modes: report
           - name: debian-signed
             profile: debian
             checks: false
@@ -132,6 +142,8 @@ jobs:
       - name: Build the image
         env:
           BUILD_ARGS: ${{ matrix.build }}
+          # The published image has no root shell and no serial console.
+          DEBUG_ARGS: ${{ matrix.published && ' ' || '--serial-console --debug-login' }}
         run: |
           mkdir -p "$RUNNER_TEMP/image" "$CK_CACHE"
           # A build that hangs gives no log. After 25 minutes (a build takes 5 to 15) print what is running, so the
@@ -163,9 +175,10 @@ jobs:
               args+=("$arg")
             fi
           done
+          # shellcheck disable=SC2086 # DEBUG_ARGS is two flags or blank
           sudo env CK_CACHE="$CK_CACHE" CK_MIRROR="${{ matrix.mirror }}" tools/build-image --profile "${{ matrix.profile }}" --no-compress --out "$RUNNER_TEMP/image" \
             --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --config-public-keys tools/ci-test-config-keys --serial-console --debug-login "${args[@]}"
+            --config-public-keys tools/ci-test-config-keys $DEBUG_ARGS "${args[@]}"
           kill "$watchdog" 2>/dev/null || true
           wait "$watchdog" 2>/dev/null || true
       - name: Boot in QEMU
@@ -197,7 +210,7 @@ jobs:
           pids=()
           for mode in "${boot_modes[@]}"; do
             timeout=360
-            [[ $mode == refused || $mode == tamper ]] && timeout=150
+            [[ $mode == refused || $mode == tamper* ]] && timeout=150
             {
               sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "$mode" "$timeout"
             } >"$log_dir/$mode.log" 2>&1 &

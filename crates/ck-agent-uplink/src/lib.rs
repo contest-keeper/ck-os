@@ -14,7 +14,7 @@ mod queue;
 mod recordings;
 mod session;
 
-pub use boot::report_boot;
+pub use boot::{protection, report_boot};
 pub use commands::{AlertKind, Executor, alert_screenshot_id};
 #[cfg(unix)]
 pub use messages::serve as serve_messages;
@@ -313,7 +313,7 @@ impl Uplink {
             },
             contest_window_sha256: self.contest_window().map(|window| window.sha256()),
             queue: None,
-            protection: Some(boot::protection(&self.root)),
+            protection: Some(protection(&self.root)),
             clock_offset_ms: None,
             // Filled in by the agent, which reads the devices.
             devices_sha256: None,
