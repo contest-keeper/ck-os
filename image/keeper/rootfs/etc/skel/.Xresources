@@ -1,0 +1,9 @@
+! xterm: selecting text copies it to PRIMARY (middle-click) and CLIPBOARD; Ctrl+V and Ctrl+Shift+V paste; Ctrl+Shift+C copies.
+! Ctrl+C stays the interrupt: xterm cannot copy "only when something is selected", and a contestant must be able to stop a program.
+XTerm*selectToClipboard: false
+XTerm*VT100.translations: #override \n\
+    <Btn1Up>: select-end(PRIMARY, CLIPBOARD, CUT_BUFFER0) \n\
+    <Btn3Up>: select-end(PRIMARY, CLIPBOARD, CUT_BUFFER0) \n\
+    Ctrl Shift <Key>C: copy-selection(CLIPBOARD) \n\
+    Ctrl Shift <Key>V: insert-selection(CLIPBOARD) \n\
+    Ctrl <Key>V: insert-selection(CLIPBOARD)

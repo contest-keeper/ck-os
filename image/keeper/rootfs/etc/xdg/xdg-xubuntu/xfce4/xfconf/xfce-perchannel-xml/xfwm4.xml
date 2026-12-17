@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- Keeper OS: dragging a window to the left or right screen edge fills that half, like Windows, so two windows
+     (an editor and a terminal) sit side by side. xfwm4 does not tile on move while wrap_windows is on (moveresize.c),
+     and a window dragged to an edge is wrapped to the next workspace when there are several, so there is one
+     workspace and no wrapping. -->
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="tile_on_move" type="bool" value="true"/>
+    <property name="wrap_windows" type="bool" value="false"/>
+    <property name="workspace_count" type="int" value="1"/>
+  </property>
+</channel>
