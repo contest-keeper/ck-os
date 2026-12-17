@@ -313,7 +313,7 @@ impl Uplink {
             },
             contest_window_sha256: self.contest_window().map(|window| window.sha256()),
             queue: None,
-            protection: Some(boot::protection(&self.root)),
+            protection: Some(protection(&self.root)),
             clock_offset_ms: None,
             // Filled in by the agent, which reads the devices.
             devices_sha256: None,
