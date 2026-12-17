@@ -14,7 +14,7 @@ mod queue;
 mod recordings;
 mod session;
 
-pub use boot::report_boot;
+pub use boot::{protection, report_boot};
 pub use commands::{AlertKind, Executor, alert_screenshot_id};
 #[cfg(unix)]
 pub use messages::serve as serve_messages;

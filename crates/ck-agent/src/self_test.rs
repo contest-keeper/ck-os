@@ -300,6 +300,20 @@ fn write_marker(path: &Path, text: &str) -> io::Result<()> {
     ck_agent_uplink::write_atomically(path, text.as_bytes()).map_err(io::Error::other)
 }
 
+/// What protects this boot, as the machine itself sees it. The boot tests read it from the serial report because the
+/// published image has no kernel console to show "Secure boot enabled".
+pub fn protection_check(protection: Protection) -> Check {
+    Check {
+        name: "protection".to_owned(),
+        ok: true,
+        detail: Some(format!(
+            "{:?}, secure boot {}, verity {}, signed UKI {}",
+            protection.boot_mode, protection.secure_boot, protection.verity, protection.signed_uki
+        )),
+        duration_ms: 0,
+    }
+}
+
 fn event_report(
     root: &Path,
     trigger: SelfTestTrigger,
@@ -330,18 +344,7 @@ fn event_report(
         }));
     }
     if let Some(protection) = health.protection {
-        checks.push(Check {
-            name: "protection".to_owned(),
-            ok: true,
-            detail: Some(format!(
-                "{:?}, secure boot {}, verity {}, signed UKI {}",
-                protection.boot_mode,
-                protection.secure_boot,
-                protection.verity,
-                protection.signed_uki
-            )),
-            duration_ms: 0,
-        });
+        checks.push(protection_check(protection));
     }
     SelfTestReport {
         trigger,
@@ -1000,6 +1003,17 @@ mod tests {
         fs::create_dir_all(&squid).expect("squid");
         fs::write(squid.join("acl_allowed_domains.txt"), ".judge.example\n").expect("acl");
         dir
+    }
+
+    #[test]
+    fn the_protection_check_says_what_the_boot_tests_look_for() {
+        let check = protection_check(Protection {
+            secure_boot: true,
+            verity: true,
+            ..Protection::default()
+        });
+        let detail = check.detail.expect("detail");
+        assert!(detail.contains("secure boot true, verity true, signed UKI false"));
     }
 
     fn find<'a>(checks: &'a [Check], name: &str) -> &'a Check {

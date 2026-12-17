@@ -524,11 +524,19 @@ fn self_test(
         tracing::info!("not a test machine, no self-test report");
         return ExitCode::SUCCESS;
     }
-    let report = self_test::collect(
+    let mut report = self_test::collect(
         root,
         &self_test::systemctl_state,
         &hub_commands::capture_for,
     );
+    // The scratch roots of the tests have no firmware to ask; the event report adds its own copy from the heartbeat.
+    if root == std::path::Path::new("/") {
+        report
+            .checks
+            .push(self_test::protection_check(ck_agent_uplink::protection(
+                root,
+            )));
+    }
     let block = ck_selftest::to_serial_block(&report);
     let written = match serial {
         Some(port) => OpenOptions::new()
