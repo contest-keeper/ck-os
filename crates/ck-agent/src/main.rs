@@ -232,6 +232,10 @@ fn apply_config(root: &Root) -> ExitCode {
         };
         if let Err(error) = result {
             tracing::warn!("offline documentation is unavailable: {error}");
+            // The Documentation page would only say that there is none: the contestant must hear it was selected.
+            if !loaded.config.settings.docs.is_empty() {
+                note_docs_failure(root, &error.to_string());
+            }
         }
     }
     if root.is_real_root() {
@@ -270,6 +274,16 @@ fn note_refusal(root: &Root, reason: &str) {
     );
     if let Err(error) = write_refusal(root, &text) {
         tracing::error!("cannot keep the reason the settings were refused: {error}");
+    }
+}
+
+/// Leaves the reason the offline documentation could not be prepared for the contestant's screen.
+fn note_docs_failure(root: &Root, reason: &str) {
+    let text = format!(
+        "The offline documentation selected for this contest could not be prepared, so the Documentation page is empty.\nPlease tell an organiser.\n\n{reason}\n"
+    );
+    if let Err(error) = write_refusal(root, &text) {
+        tracing::error!("cannot keep the reason the documentation failed: {error}");
     }
 }
 
@@ -524,11 +538,19 @@ fn self_test(
         tracing::info!("not a test machine, no self-test report");
         return ExitCode::SUCCESS;
     }
-    let report = self_test::collect(
+    let mut report = self_test::collect(
         root,
         &self_test::systemctl_state,
         &hub_commands::capture_for,
     );
+    // The scratch roots of the tests have no firmware to ask; the event report adds its own copy from the heartbeat.
+    if root == std::path::Path::new("/") {
+        report
+            .checks
+            .push(self_test::protection_check(ck_agent_uplink::protection(
+                root,
+            )));
+    }
     let block = ck_selftest::to_serial_block(&report);
     let written = match serial {
         Some(port) => OpenOptions::new()
@@ -905,5 +927,19 @@ contestant:x:1000:1001::/home/contestant:/bin/bash
         .expect("write");
         assert_eq!(contestant_group(root.path()), Some(1001));
         assert_eq!(contestant_group(&root.path().join("none")), None);
+    }
+}
+
+#[cfg(test)]
+mod docs_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_documentation_library_is_left_for_the_desktop_to_show() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        note_docs_failure(&Root::new(dir.path()), "no space left");
+        let text =
+            std::fs::read_to_string(dir.path().join("run/ck/settings-refused")).expect("note");
+        assert!(text.contains("documentation") && text.contains("no space left"));
     }
 }

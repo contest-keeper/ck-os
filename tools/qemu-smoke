@@ -5,6 +5,9 @@
 #   another when CK_SMOKE_LOG is set) and exits non-zero if any of them fails.
 #   MODE layout | verity: for an image built with --read-only-root (layout) or --verity (verity, UEFI only). Boots UEFI, logs in as root and checks the memory layer over the
 #   read-only root and the state partition. Needs --debug-login.
+#   MODE verity-sb | tamper-sb: verity and tamper on the Secure Boot firmware with only the Microsoft keys, as a laptop boots a
+#     stick built with --verity and no signing key: shim, Debian's signed GRUB and Debian's signed kernel. verity-sb also checks
+#     that the kernel reports "Secure boot enabled".
 #   MODE signed | refused | tamper: for an image built with --verity and --uki-key (CK_UKI_CERT is its certificate, PEM).
 #     signed:  Secure Boot with the Microsoft keys and the certificate added to the firmware's db, as an organizer's MOK
 #              enrolment would do; must boot (shim, then the signed UKI), report "Secure boot enabled" and pass the
@@ -13,10 +16,12 @@
 #     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
-#   MODE report: for the image that is published, built protected (--verity --uki-key) and without --debug-login or
-#     --serial-console; CK_UKI_CERT is its certificate. Secure Boot with the certificate in the firmware's db and the
-#     OEM string ck-selftest=1, so the agent writes its self-test report to the serial port; must boot and print a
-#     report that parses. Reads the image's .build.txt to be sure the flags are those of the published build.
+#   MODE report: for the image that is published, built with --verity and without --debug-login or --serial-console.
+#     Secure Boot with only the Microsoft keys (a normal laptop) and the OEM string ck-selftest=1, so the agent writes its
+#     self-test report to the serial port; must boot and print a report that parses and whose protection check says
+#     Secure Boot and verity are on (the published image has no kernel console to say it). If CK_UKI_CERT names a readable file the image
+#     must be a --uki-key build and its certificate joins the firmware's db. Reads the image's .build.txt to be sure the flags
+#     are those of the published build.
 #   MODE toram | tamper-toram: verity and tamper for an image built with --toram, with 12 GiB of memory (CK_SMOKE_MEM), so the
 #     initramfs copies the root into RAM disks. toram also checks that verity runs on /dev/ram0 and /dev/ram1; tamper-toram
 #     that the tampered copy in memory is refused. verity mode on such an image (3 GiB) checks that it boots from the stick.
@@ -42,6 +47,7 @@ timeout_s=${3:-240}
 [[ $mode != perf ]] || timeout_s=${3:-1200}
 mem=${CK_SMOKE_MEM:-3072}
 toram=0
+sb=0
 # toram modes: the root and its hash tree (about 10.1 GiB since the image grew) must fit in memory with room to spare.
 case $mode in
   toram)
@@ -53,6 +59,10 @@ case $mode in
     mode=tamper
     toram=1
     mem=${CK_SMOKE_MEM:-12288}
+    ;;
+  verity-sb | tamper-sb)
+    mode=${mode%-sb}
+    sb=1
     ;;
 esac
 
@@ -141,7 +151,9 @@ if [[ $mode == checks || $mode == recording || $mode == perf || $mode == layout 
   cat "$fifo.out" >"$log" &
 fi
 
-case $mode in
+fw=$mode
+[[ $sb -eq 0 ]] || fw=secureboot
+case $fw in
   uefi | checks | recording | perf | layout | verity | tamper)
     cp "$ovmf_dir/OVMF_VARS_4M.fd" "$vars"
     args+=(-machine "q35,accel=$accel"
@@ -151,7 +163,7 @@ case $mode in
   signed | refused | report)
     # The same Secure Boot firmware as secureboot mode. For signed, the image's certificate joins the firmware's db
     # (shim also accepts what db accepts), which is what an enrolled MOK entry gives a laptop.
-    if [[ $mode == signed || $mode == report ]]; then
+    if [[ $mode == signed || ($mode == report && -r ${CK_UKI_CERT:-}) ]]; then
       command -v virt-fw-vars >/dev/null || {
         echo "FAIL [signed]: virt-fw-vars (package virt-firmware) is needed to enrol the certificate" >&2
         exit 1
@@ -638,7 +650,8 @@ PROBE
 # The published build has no root shell and no console: it must be protected, and the report is its only output.
 if [[ $mode == report ]]; then
   build_info=${image%.img}.build.txt
-  for want in debug_login=0 serial_console=0 signed_uki=1; do
+  # A build with a signing key needs its certificate enrolled; without one it boots as it does on a laptop.
+  for want in debug_login=0 serial_console=0 verity=1 signed_uki=$([[ -r ${CK_UKI_CERT:-} ]] && echo 1 || echo 0); do
     grep -qx "$want" "$build_info" 2>/dev/null || {
       echo "FAIL [report]: $build_info does not say $want, so this is not the published build" >&2
       exit 1
@@ -664,8 +677,11 @@ for _ in $(seq 1 "$timeout_s"); do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     # The JSON line between the markers must parse and name the agent and its units.
+    # The protection check is read from the booted system's own EFI variables and device-mapper table.
     if tr -d '\r' <"$log" | sed -n '/CK-SELFTEST-BEGIN/,/CK-SELFTEST-END/p' | sed -n 2p |
-      python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["agent_version"] and r["units"]'; then
+      python3 -I -c 'import json,sys; r=json.load(sys.stdin); assert r["agent_version"] and r["units"]
+d=[c.get("detail") or "" for c in r["checks"] if c["name"]=="protection"]
+assert d and "secure boot true" in d[0] and "verity true" in d[0], d'; then
       echo "PASS [report, $accel]: the protected image booted and printed a self-test report"
       exit 0
     fi
@@ -679,8 +695,8 @@ for _ in $(seq 1 "$timeout_s"); do
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
     if [[ $rc -eq 0 ]]; then
-      if [[ $mode == signed ]] && ! grep -qi 'secure boot enabled' "$log"; then
-        echo "FAIL [signed]: the checks passed but the kernel did not report Secure Boot enabled" >&2
+      if [[ $mode == signed || $sb -eq 1 ]] && ! grep -qi 'secure boot enabled' "$log"; then
+        echo "FAIL [$mode]: the checks passed but the kernel did not report Secure Boot enabled" >&2
         exit 1
       fi
       echo "PASS [$mode, $accel]"
