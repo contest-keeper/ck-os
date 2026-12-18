@@ -7,7 +7,7 @@
 use std::fs;
 use std::io::ErrorKind;
 
-use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, StickConfig};
+use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, Platform, Settings, StickConfig};
 use serde_json::{Value, json};
 
 use crate::apply::{copy_path, image_copy_path, keep_image_copy, restore_image_copy, write};
@@ -193,7 +193,8 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
     }
     move_legacy_copies(root)?;
     let branding = &config.settings.branding;
-    if branding.bookmarks.is_empty() && branding.home_page.is_none() {
+    let contest = contest_bookmark(&config.settings);
+    if branding.bookmarks.is_empty() && branding.home_page.is_none() && contest.is_none() {
         return restore_image_copy(root, CHROMIUM_BRANDING);
     }
     let image_copy = image_copy_path(CHROMIUM_BRANDING);
@@ -215,12 +216,19 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
         .ok_or_else(|| Error::PoliciesUnreadable("the policies are not an object".to_owned()))?;
     keep_image_copy(root, CHROMIUM_BRANDING)?;
 
-    if !branding.bookmarks.is_empty() {
-        let mut bookmarks: Vec<Value> = branding
-            .bookmarks
-            .iter()
-            .map(|b| json!({ "name": b.title, "url": b.url }))
-            .collect();
+    if !branding.bookmarks.is_empty() || contest.is_some() {
+        let mut bookmarks: Vec<Value> = Vec::new();
+        if let Some((folder, title, url)) = &contest {
+            // Chromium shows managed bookmarks only inside one folder on the bar; naming it after
+            // the contest, with the contest first inside, is as close to "on top" as policy allows.
+            bookmarks.push(json!({ "toplevel_name": folder }));
+            bookmarks.push(json!({ "name": title, "url": url }));
+        }
+        for b in &branding.bookmarks {
+            if contest.as_ref().is_none_or(|(_, _, url)| *url != b.url) {
+                bookmarks.push(json!({ "name": b.title, "url": b.url }));
+            }
+        }
         if let Some(bookmark) = policies
             .get("ManagedBookmarks")
             .and_then(Value::as_array)
@@ -242,6 +250,39 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
         .map_err(|e| Error::PoliciesUnreadable(e.to_string()))?;
     output.push('\n');
     write(root, CHROMIUM_BRANDING, output.as_bytes(), 0o644)
+}
+
+/// The contest's own page as (folder name, title, address), the way Forge links it, so a stick
+/// always gets it even when the admin removed it from the bookmarks. `None` for a judge with no
+/// contest page, an id that is not a number, or a site the stick does not allow.
+fn contest_bookmark(settings: &Settings) -> Option<(String, &'static str, String)> {
+    let contest = &settings.contest;
+    let id = contest.contest_id.trim();
+    // Digits only: the id goes into a URL, so nothing else can change its path or host.
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (title, host) = match contest.platform {
+        Platform::Codeforces => ("Codeforces", "codeforces.com"),
+        Platform::Vjudge => ("VJudge", "vjudge.net"),
+        Platform::Kilonova | Platform::Other => return None,
+    };
+    // The bookmark must not open a site the admin did not allow; the allowlist is never widened here.
+    let allowed = settings.network.allowed_domains.iter().any(|site| {
+        let site = site.trim_start_matches('.');
+        host == site || host.ends_with(&format!(".{site}"))
+    });
+    if !allowed {
+        tracing::warn!("the contest site {host} is not an allowed site; no contest bookmark");
+        return None;
+    }
+    let name = contest.name.trim();
+    let folder = if name.is_empty() { "Contest" } else { name };
+    Some((
+        folder.to_owned(),
+        title,
+        format!("https://{host}/contest/{id}"),
+    ))
 }
 
 /// Older agents kept the image's copy next to the branding file, where Chromium reads it as a policy file. On an

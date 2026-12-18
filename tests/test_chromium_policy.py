@@ -44,6 +44,10 @@ class ChromiumPolicyTests(unittest.TestCase):
         # The fallback file has its own number so it never shares a key with the other two.
         self.assertFalse((MANAGED / "30-ck-fallback.json").exists())
 
+    def test_the_bookmarks_bar_with_the_contest_folder_is_always_shown(self):
+        # ck-agent puts the contest first in ManagedBookmarks; Chromium shows that folder only on the bar.
+        self.assertIs(KEEPER["BookmarkBarEnabled"], True)
+
     def test_no_key_is_set_in_two_files(self):
         # Chromium's order for a key set twice is not something to rely on.
         self.assertEqual(set(KEEPER) & set(BRANDING), set())
