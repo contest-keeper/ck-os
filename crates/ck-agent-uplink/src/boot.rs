@@ -56,16 +56,19 @@ fn root_is_verity(root: &Path) -> bool {
 fn real_dmi(value: Option<String>) -> String {
     let value = value.unwrap_or_default();
     let lower = value.to_lowercase();
+    // Whole values only: a serial that merely starts with "none" is a real serial.
     let filler = [
         "default string",
-        "to be filled",
-        "o.e.m",
+        "to be filled by o.e.m.",
         "not specified",
         "none",
         "unknown",
     ];
-    let uniform = lower.chars().all(|c| matches!(c, '0' | 'f' | '-'));
-    if lower.is_empty() || uniform || filler.iter().any(|f| lower.contains(f)) {
+    let digits: Vec<char> = lower.chars().filter(|c| *c != '-').collect();
+    // One repeated digit (all zero, all F); a mixture like "f00f" is a real id.
+    let uniform =
+        digits.iter().all(|c| matches!(c, '0' | 'f')) && digits.windows(2).all(|w| w[0] == w[1]);
+    if lower.is_empty() || uniform || filler.contains(&lower.as_str()) {
         return String::new();
     }
     value
@@ -393,6 +396,22 @@ mod tests {
             b"AA:BB:CC:00:00:03\n",
         );
         assert_ne!(first, fingerprint(dir.path()));
+    }
+
+    #[test]
+    fn only_whole_placeholders_are_ignored() {
+        for placeholder in [
+            "",
+            "None",
+            "Default string",
+            "00000000-0000-0000-0000-000000000000",
+            "FFFF",
+        ] {
+            assert_eq!(real_dmi(Some(placeholder.to_owned())), "", "{placeholder}");
+        }
+        for real in ["F00F", "0FF0", "NONE12345"] {
+            assert_eq!(real_dmi(Some(real.to_owned())), real);
+        }
     }
 
     #[test]
