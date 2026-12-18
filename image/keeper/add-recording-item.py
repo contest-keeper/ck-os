@@ -1,4 +1,4 @@
-"""Add the recording and countdown items (xfce4-genmon-plugin) to the XFCE panel."""
+"""Add the recording, countdown and battery items (xfce4-genmon-plugin) to the XFCE panel."""
 
 import sys
 from pathlib import Path
@@ -12,7 +12,8 @@ if plugins is None or ids is None:
     sys.exit("add-recording-item: the panel file has no plugins or plugin-ids")
 
 last_id = max(int(p.get("name").removeprefix("plugin-")) for p in plugins)
-items = (("/usr/local/bin/ck-recording-indicator", 5000), ("/usr/local/bin/ck-countdown --line", 1000))
+items = (("/usr/local/bin/ck-recording-indicator", 5000), ("/usr/local/bin/ck-countdown --line", 1000),
+         ("/usr/local/bin/ck-battery", 15000))
 for new_id, (command, period) in enumerate(items, last_id + 1):
     plugin = ET.SubElement(plugins, "property", name=f"plugin-{new_id}", type="string", value="genmon")
     ET.SubElement(plugin, "property", name="command", type="string", value=command)
