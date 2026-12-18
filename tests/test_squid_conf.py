@@ -42,9 +42,10 @@ class SquidConfTests(unittest.TestCase):
         # The one custom format adds only the three Sec-Fetch headers and no other header code.
         formats = re.findall(r"(?m)^logformat .*$", CAPTURE)
         self.assertEqual(len(formats), 1)
-        self.assertEqual(sorted(re.findall(r"%\{([^}]*)\}>h", formats[0])),
-                         ["Sec-Fetch-Dest", "Sec-Fetch-Mode", "Sec-Fetch-User"])
-        self.assertNotRegex(formats[0], r"%>h|%<h|%>ha")
+        # Every header directive, request (%>h) or response (%<h), with or without a name, must be one of the three.
+        self.assertEqual(sorted(re.findall(r"%[^\s%]*[<>]h", formats[0])),
+                         ["%{Sec-Fetch-Dest}>h", "%{Sec-Fetch-Mode}>h", "%{Sec-Fetch-User}>h"])
+
         self.assertIn("access_log stdio:/var/log/squid/access.log ck_fetch\n", CAPTURE)
 
     def test_the_journal_is_capped(self):
