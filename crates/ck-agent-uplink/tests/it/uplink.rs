@@ -895,6 +895,8 @@ fn command_screenshots_and_alert_pictures_use_the_configured_recipient() {
         assert_eq!(ack.result, AckResult::Ok);
         let alert: ck_protocol::NetworkAlert =
             serde_json::from_value(events[1].1.payload.clone()).expect("alert");
+        // The Hub shows how far the picture is from the alert.
+        assert!(alert.screenshot_at.is_some());
         let requests = hub.requests.lock().expect("requests");
         assert_media_upload(&requests[..3], "screenshot-shot-1.jpg", "snapshot");
         assert_media_upload(

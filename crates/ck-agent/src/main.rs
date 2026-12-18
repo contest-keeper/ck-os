@@ -24,6 +24,7 @@ mod countdown;
 mod devices;
 mod fallback;
 mod fallback_actions;
+mod frames;
 mod hub_commands;
 mod offline;
 mod self_test;
@@ -666,6 +667,7 @@ fn report_uplink(
     });
     let executor = hub_commands::SystemExecutor {
         self_tests: self_tests.as_ref(),
+        frames: None,
     };
     let mut connectivity =
         connectivity::Collector::new(root, watch_in_background(root, &uplink, once));
