@@ -196,7 +196,13 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
         return Ok(());
     }
     move_legacy_copies(root)?;
-    write_chromium_bookmarks(root, &config.settings)?;
+    // The two do not depend on each other: a failed profile write must not leave the home page unset.
+    let bookmarks = write_chromium_bookmarks(root, &config.settings);
+    let policy = apply_chromium_policy(root, config);
+    bookmarks.and(policy)
+}
+
+fn apply_chromium_policy(root: &Root, config: &StickConfig) -> Result<(), Error> {
     let branding = &config.settings.branding;
     let Some(url) = &branding.home_page else {
         return restore_image_copy(root, CHROMIUM_BRANDING);
