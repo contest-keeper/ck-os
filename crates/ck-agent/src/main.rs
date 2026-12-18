@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 
 mod admin_account;
 mod alerts;
+mod battery;
 mod bluetooth;
 mod connectivity;
 mod countdown;
@@ -700,6 +701,7 @@ fn report_uplink(
         let mut heartbeat = uplink.heartbeat_with_queue(now(), recorder, queue.as_deref());
         heartbeat.connectivity = Some(connectivity.collect());
         heartbeat.clock_offset_ms = countdown.offset_ms();
+        heartbeat.battery = battery::read(root);
         if queue.is_some() {
             heartbeat
                 .capabilities
