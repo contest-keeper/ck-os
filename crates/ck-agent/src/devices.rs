@@ -99,6 +99,16 @@ fn internal_at(root: &Path, path: &Path) -> Option<bool> {
     (!real.starts_with(sys.join("devices/virtual"))).then_some(true)
 }
 
+/// Whether an input has a digit, letter, Enter or Space key (codes 2 to 57). The last word of
+/// `capabilities/key` holds codes 0 to 63. A missing or unreadable file counts as typing.
+fn types_text(input: &Path) -> bool {
+    const TYPING: u64 = ((1 << 58) - 1) & !0b11;
+    let word = text(input, "capabilities/key")
+        .and_then(|keys| keys.split_whitespace().last().map(str::to_owned))
+        .and_then(|last| u64::from_str_radix(&last, 16).ok());
+    word.is_none_or(|word| word & TYPING != 0)
+}
+
 /// Where the key of the serial and MAC hashes lives. It is made once and kept on `CKSTATE`: the stick
 /// secret changes every boot, so it cannot key a hash the Hub compares from one boot to the next.
 const HASH_KEY: &str = "var/lib/ck/device-hash.key";
@@ -384,6 +394,9 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
         let internal = match bustype.as_deref() {
             Some("0005") => Some(false),
             Some("0006") => None,
+            // Some laptop hotkey drivers (hp-wmi) register a host-bus input with no parent, so it sits
+            // in `devices/virtual` like a program's. One that cannot type cannot be a hidden keyboard.
+            Some("0019") if !types_text(&input) => internal_at(root, &input).or(Some(true)),
             _ => internal_at(root, &input),
         };
         found.add(
@@ -794,12 +807,18 @@ mod tests {
             "0011",
             "AT keyboard",
         );
-        input(
+        // hp-wmi gives its input no parent, so it sits in `devices/virtual`; it has only hotkeys.
+        let hotkeys = "sys/devices/virtual/input/input7";
+        input(root, hotkeys, "0019", "HP WMI hotkeys");
+        put(
             root,
-            "sys/devices/platform/hp-wmi/input/input7",
-            "0019",
-            "HP WMI hotkeys",
+            &format!("{hotkeys}/capabilities/key"),
+            "10000 0 0 0 0 0 0 4000000000 c0000000000000 0",
         );
+        // The same bus and place, but it can type: a program could have made it.
+        let typer = "sys/devices/virtual/input/input8";
+        input(root, typer, "0019", "Host typer");
+        put(root, &format!("{typer}/capabilities/key"), "0 40000000");
         input(root, "sys/devices/virtual/input/input9", "0006", "Typer");
         input(
             root,
@@ -831,6 +850,7 @@ mod tests {
         assert_eq!(named("Mouse"), Some(false));
         assert_eq!(named("AT keyboard"), Some(true));
         assert_eq!(named("HP WMI hotkeys"), Some(true));
+        assert_eq!(named("Host typer"), None);
         assert_eq!(named("Typer"), None);
         assert_eq!(named("BT mouse"), Some(false));
         assert_eq!(named("card0-eDP-1"), Some(true));
