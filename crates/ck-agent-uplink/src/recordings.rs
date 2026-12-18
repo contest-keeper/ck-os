@@ -24,6 +24,8 @@ const CHUNKS_PER_PASS: usize = 8;
 const FILES_PER_PASS: usize = 8;
 /// A refused file is hashed and asked about again only after this long.
 const REFUSED_WAIT: Duration = Duration::from_secs(3600);
+/// How often the current boot's active evidence log is snapshotted and uploaded when it has grown.
+const ACTIVE_EVIDENCE_INTERVAL: Duration = Duration::from_mins(15);
 const BYTES_PER_SECOND: u64 = 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 /// A chunk is up to 4 MiB; a slow venue link needs longer than the small requests do.
@@ -176,9 +178,9 @@ impl Uplink {
         }
     }
 
-    /// Uploads the evidence logs of earlier boots, each once (a `.sent` marker stays beside it; the log
-    /// itself stays on the stick). Not the open log of this boot.
-    // shortcut: the open log goes up at the next boot, not every 15 minutes; add a snapshot copy if that is too late.
+    /// Uploads the evidence logs of earlier boots (each once, with a `.sent` marker beside it; the
+    /// log itself stays on the stick) and periodically snapshots and uploads the current boot's
+    /// active log whenever new complete lines have been appended.
     pub fn upload_evidence(&self) -> Result<usize, RecordingError> {
         let Some(url) = self.address(PATH) else {
             return Ok(0);
@@ -192,22 +194,32 @@ impl Uplink {
         let hub = RecordingHub::new(self, url);
         let mut chunks = CHUNKS_PER_PASS;
         let mut sent = 0;
+        let active_name = format!("{}.log", self.boot_id);
         for path in crate::evidence::logs(&self.root)? {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or(RecordingError::Reply)?;
-            if name == format!("{}.log", self.boot_id) || path.with_extension("log.sent").exists() {
+            if path.with_extension("log.sent").exists() {
+                continue;
+            }
+            let marker = refusal_marker(&path);
+            if refused_lately(&marker) {
+                continue;
+            }
+            let partial = partial_marker(&path);
+            if name == active_name {
+                match upload_active_evidence(&hub, &path, name, &marker, &partial, &mut chunks)? {
+                    Some(true) => sent += 1,
+                    Some(false) => {}
+                    None => break,
+                }
                 continue;
             }
             let mut file = File::open(&path)?;
             let size = file.metadata()?.len();
             if size == 0 || size > FILE_LIMIT {
                 tracing::warn!("the evidence log {name} cannot be uploaded: {size} bytes");
-                continue;
-            }
-            let marker = refusal_marker(&path);
-            if refused_lately(&marker) {
                 continue;
             }
             let sha256 = file_hash(&mut file, size)?;
@@ -232,6 +244,7 @@ impl Uplink {
                 Err(error) => return Err(error),
             }
             let _ = fs::remove_file(&marker);
+            let _ = fs::remove_file(&partial);
             File::create(path.with_extension("log.sent"))?;
             sent += 1;
         }
@@ -363,6 +376,91 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
         }
     }
     unreachable!("a free number is always found")
+}
+
+/// Snapshots and uploads the active boot's evidence log when the throttle interval has elapsed and
+/// new complete lines exist. Returns `Ok(Some(true))` if uploaded, `Ok(Some(false))` if skipped or
+/// refused (with backoff marker), or `Ok(None)` if this pass ran out of chunk budget.
+fn upload_active_evidence(
+    hub: &RecordingHub<'_>,
+    path: &Path,
+    name: &str,
+    marker: &Path,
+    partial: &Path,
+    chunks: &mut usize,
+) -> Result<Option<bool>, RecordingError> {
+    let previous = read_partial(partial);
+    if let Some((_, _, at)) = &previous
+        && at.elapsed().is_ok_and(|age| age < ACTIVE_EVIDENCE_INTERVAL)
+    {
+        return Ok(Some(false));
+    }
+    let snap = snapshot_path(path);
+    let size = crate::evidence::snapshot_to(path, &snap)?;
+    if size == 0 || size > FILE_LIMIT {
+        let _ = fs::remove_file(&snap);
+        if size > FILE_LIMIT {
+            tracing::warn!("the evidence log {name} cannot be uploaded: {size} bytes");
+        }
+        return Ok(Some(false));
+    }
+    let mut file = File::open(&snap)?;
+    let sha256 = file_hash(&mut file, size)?;
+    if previous
+        .as_ref()
+        .is_some_and(|(last_size, last_sha, _)| *last_size == size && *last_sha == sha256)
+    {
+        let _ = fs::remove_file(&snap);
+        return Ok(Some(false));
+    }
+    let start = Start {
+        file: name,
+        kind: "log",
+        size,
+        sha256: &sha256,
+        duration_s: None,
+    };
+    let outcome = hub.upload(&mut file, &start, chunks);
+    drop(file);
+    let _ = fs::remove_file(&snap);
+    match outcome {
+        Ok(true) => {
+            let _ = fs::remove_file(marker);
+            fs::write(partial, format!("{size}\n{sha256}\n"))?;
+            Ok(Some(true))
+        }
+        Ok(false) => Ok(None),
+        // An older Hub that rejects log updates (409) or refuses this file (400):
+        // back off for an hour without touching the active log or stopping other logs.
+        Err(RecordingError::Rejected(400 | 409)) => {
+            tracing::warn!("the Hub refuses the active evidence log {name}, will retry later");
+            File::create(marker)?;
+            Ok(Some(false))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Hidden temporary snapshot copy of the active evidence log, removed after the upload attempt.
+fn snapshot_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.snap"))
+}
+
+/// Hidden file beside the active evidence log recording the last uploaded snapshot's size and
+/// SHA-256; its mtime throttles periodic uploads to [`ACTIVE_EVIDENCE_INTERVAL`].
+fn partial_marker(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.partial"))
+}
+
+fn read_partial(marker: &Path) -> Option<(u64, String, SystemTime)> {
+    let modified = fs::metadata(marker).ok()?.modified().ok()?;
+    let text = fs::read_to_string(marker).ok()?;
+    let mut lines = text.lines();
+    let size = lines.next()?.parse::<u64>().ok()?;
+    let sha256 = lines.next()?.to_owned();
+    Some((size, sha256, modified))
 }
 
 /// An empty hidden file beside a refused recording; its age says when to ask again.
