@@ -303,7 +303,7 @@ run_checks() {
     'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
     # Chromium only: contestants cannot edit bookmarks, and none come from a managed folder (the agent writes the profile's Bookmarks file when settings exist; this boot has none).
-    'if command -v chromium >/dev/null; then echo CK117_bookmarks_policy_$(grep -c "\"EditBookmarksEnabled\": false" /etc/chromium/policies/managed/20-ck-branding.json)_$(cat /etc/chromium/policies/managed/*.json | grep -c ManagedBookmarks); else echo CK117_bookmarks_policy_1_0; fi'
+    'if command -v chromium >/dev/null; then echo CK117_bookmarks_policy_$(grep -c "\"EditBookmarksEnabled\": false" /etc/chromium/policies/managed/20-ck-branding.json)_$(cat /etc/chromium/policies/managed/*.json | grep -c ManagedBookmarks); else echo CK117_bookmarks_policy_$((0+1))_0; fi'
     'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/$(command -v chromium >/dev/null && echo chromium || echo firefox).desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
     'cmp -s /etc/xdg/menus/xfce-applications.menu /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu; echo CK60_menu_in_etc_xdg_$?'
