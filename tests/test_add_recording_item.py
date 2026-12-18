@@ -27,7 +27,7 @@ class AddRecordingItemTest(unittest.TestCase):
 
         self.assertIn("Command=/usr/local/bin/ck-recording-indicator\n", rc)
         ids = [item.get("value") for item in panel.findall(".//property[@name='plugin-ids']/value")]
-        self.assertEqual(ids, ["3", "7", "8", "9"])
+        self.assertEqual(ids, ["3", "7", "8", "9", "10"])
         plugin = panel.find(".//property[@name='plugin-8']")
         self.assertEqual(plugin.get("value"), "genmon")
         self.assertEqual(plugin.find("./property[@name='command']").get("value"),
@@ -38,6 +38,10 @@ class AddRecordingItemTest(unittest.TestCase):
         self.assertEqual(
             panel.find(".//property[@name='plugin-9']/property[@name='command']").get("value"),
             "/usr/local/bin/ck-countdown --line",
+        )
+        self.assertEqual(
+            panel.find(".//property[@name='plugin-10']/property[@name='command']").get("value"),
+            "/usr/local/bin/ck-battery",
         )
 
     def test_fails_on_a_panel_without_plugins(self):
