@@ -294,7 +294,7 @@ run_checks() {
     'echo CK26_networkd_$(systemctl is-enabled systemd-networkd 2>&1)_$(systemctl is-active systemd-networkd 2>&1)_nm_$(systemctl is-active NetworkManager)'
     'echo CK27_terms_$(command -v gnome-terminal xfce4-terminal | wc -l)_xterm_$(command -v xterm | wc -l)'
     'u=$(id -u contestant); q() { runuser -u contestant -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus xfconf-query "$@"; }; echo CK28_shortcuts_terminal_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -ci terminal)_alttab_$(q -c xfce4-keyboard-shortcuts -lv 2>&1 | grep -c "default/.Alt.Tab")'
-    'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)'
+    'echo CK29_kiosk_$(grep -c CustomizePanel=NONE /etc/xdg/xfce4/kiosk/kioskrc)_vt_$(grep -c DontVTSwitch /etc/X11/xorg.conf.d/50-ck-novtswitch.conf)_scroll_$(grep -c NaturalScrolling...true /etc/X11/xorg.conf.d/50-ck-scroll.conf)$(grep -c NaturalScrolling...false /etc/X11/xorg.conf.d/50-ck-scroll.conf)'
     '/usr/local/bin/ck-screenshot >/tmp/ck-shot.jpg; echo CK94_screenshot_$?_$(od -An -tx1 -N2 /tmp/ck-shot.jpg | tr -d " ")'
     'mkdir -p /run/ck; printf "{\"start\":\"%s\",\"end\":\"%s\",\"offset_ms\":0,\"approx\":true}\n" "$(date -u -d "5 minutes ago" +%FT%TZ)" "$(date -u -d "12 minutes" +%FT%TZ)" >/run/ck/countdown.json'
     'sleep 3; runuser -u contestant -- ck-countdown --line | grep -q "Ends in"; text=$?'
@@ -426,7 +426,7 @@ run_checks() {
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
   expect 'CK30_desktop_6_exec_6_owner_contestant' 'the contestant has six executable launchers on the Desktop (three programs, Messages, Refresh Connection and Documentation)'
   expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
-  expect 'CK29_kiosk_1_vt_1' 'XFCE kiosk file and the no-text-console X setting are in place'
+  expect 'CK29_kiosk_1_vt_1_scroll_11' 'XFCE kiosk file, the no-text-console X setting and the touchpad/mouse scroll setting are in place'
   expect 'CK31_menu_5_panel_1' 'the application menu lists the contest programs, How to and Documentation, and the panel is running'
   expect 'CK60_menu_in_etc_xdg_0' 'the restricted menu is in /etc/xdg, which the xfce session of the contestant reads'
   if [[ -n ${CK_SCREENSHOT:-} ]]; then
