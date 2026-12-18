@@ -172,7 +172,39 @@ pub(crate) fn picture_ref(root: &Path, boot_id: &str, name: &str) -> Option<Evid
     })
 }
 
-/// The log of `boot_id` and the other closed ones are the `.log` files here; the caller skips the open one.
+/// Copies all complete lines (ending at the last newline) of `source` into `dest` while holding a
+/// shared advisory lock on `source`. Returns the number of bytes written (`0` when `source` is empty
+/// or has only an unfinished first line). Never modifies or removes `source`.
+pub(crate) fn snapshot_to(source: &Path, dest: &Path) -> io::Result<u64> {
+    let mut input = File::open(source)?;
+    // Shared lock matches `append`'s exclusive lock so we never race a half-written line or truncation.
+    input.lock_shared()?;
+    let len = input.metadata()?.len();
+    if len == 0 {
+        return Ok(0);
+    }
+    let start = len.saturating_sub(TAIL);
+    input.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    input.read_to_end(&mut tail)?;
+    let whole = match tail.iter().rposition(|byte| *byte == b'\n') {
+        Some(newline) => start + (newline as u64) + 1,
+        None if start == 0 => return Ok(0),
+        None => return Err(io::Error::other("the evidence log has an oversized line")),
+    };
+    input.seek(SeekFrom::Start(0))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(dest)?;
+    let copied = io::copy(&mut input.take(whole), &mut output)?;
+    output.flush()?;
+    Ok(copied)
+}
+
+/// The log of `boot_id` and the other closed ones are the `.log` files here.
 pub(crate) fn logs(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let entries = match fs::read_dir(folder(root)) {
@@ -312,5 +344,37 @@ mod tests {
         let item = serde_json::json!({});
         assert!(append(dir.path(), &recipient, "../x", at(), "alert", &item).is_err());
         assert!(!folder(dir.path()).exists());
+    }
+
+    #[test]
+    fn snapshot_copies_only_complete_lines_without_touching_active_log() {
+        let (dir, _, recipient) = setup();
+        let item = serde_json::json!({"ok": true});
+        append(dir.path(), &recipient, "boot-1", at(), "alert", &item).expect("append");
+        let path = folder(dir.path()).join("boot-1.log");
+        let clean = fs::read(&path).expect("clean");
+        // Append a simulated torn trailing line that has not been newline-terminated yet.
+        let mut file = OpenOptions::new().append(true).open(&path).expect("open");
+        file.write_all(b"partial-line-without-newline")
+            .expect("torn");
+        let before = fs::read(&path).expect("before");
+
+        let snap = folder(dir.path()).join(".boot-1.log.snap");
+        let written = snapshot_to(&path, &snap).expect("snapshot");
+        assert_eq!(written, clean.len() as u64);
+        assert_eq!(fs::read(&snap).expect("snap"), clean);
+        // Active log is completely untouched (not truncated or deleted).
+        assert_eq!(fs::read(&path).expect("after"), before);
+    }
+
+    #[test]
+    fn snapshot_returns_zero_for_unfinished_first_line() {
+        let (dir, _, _) = setup();
+        let dir_path = private_folder(dir.path()).expect("folder");
+        let path = dir_path.join("boot-2.log");
+        fs::write(&path, b"not-finished-yet").expect("write");
+        let snap = dir_path.join(".boot-2.log.snap");
+        assert_eq!(snapshot_to(&path, &snap).expect("snapshot"), 0);
+        assert!(!snap.exists());
     }
 }
