@@ -57,9 +57,10 @@ impl Frames {
 
     /// Reads the helper's pictures until it ends (no screen yet, the screen changed size).
     fn follow(&self) {
-        // Below the contestant's programs: a late picture is better than a slower contest.
+        // Lowest priority, like the recorder: a late picture is better than a slower contest. Full size, as the
+        // alert picture always was, so the address bar stays readable.
         let child = Command::new("nice")
-            .args(["-n", "10", "/usr/local/bin/ck-screenshot", "--every-second"])
+            .args(["-n", "19", "/usr/local/bin/ck-screenshot", "--every-second"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn();
