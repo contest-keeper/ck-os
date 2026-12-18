@@ -351,6 +351,78 @@ fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
     only_json_files_in_the_policy_folder(&dir);
 }
 
+/// Settings for a contest on `platform` with `id`, whose judge site is allowed when `allowed` says so.
+fn contest_settings(platform: &str, id: &str, allowed: &str, bookmarks: &str) -> String {
+    let contest = serde_json::json!({ "name": "Round <5> \"final\"", "platform": platform, "contest_id": id });
+    settings(&format!(r#"{{"bookmarks": {bookmarks}}}"#)).replacen(
+        "\"team\"",
+        &format!("\"contest\": {contest}, \"allowed_domains\": [\"{allowed}\"], \"team\""),
+        1,
+    )
+}
+
+fn chromium_bookmarks(chosen: &str) -> Value {
+    let (dir, root) = stick(chosen);
+    let file = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    fs::write(&file, IMAGE_CHROMIUM).expect("image policies");
+    apply(&root).expect("apply");
+    let json: Value = serde_json::from_str(&read(&dir, CHROMIUM_BRANDING)).expect("json");
+    json["ManagedBookmarks"].clone()
+}
+
+#[test]
+fn the_contest_is_always_the_first_chromium_bookmark_in_a_folder_named_after_it() {
+    // No admin bookmarks at all: the contest still gets one.
+    let list = chromium_bookmarks(&contest_settings(
+        "codeforces",
+        "2042",
+        ".codeforces.com",
+        "[]",
+    ));
+    assert_eq!(list[0]["toplevel_name"], "Round <5> \"final\"");
+    assert_eq!(list[1]["url"], "https://codeforces.com/contest/2042");
+    assert_eq!(list[2]["name"], "Documentation");
+    assert_eq!(list.as_array().expect("list").len(), 3);
+
+    // Forge's copy of the same page is not listed twice, and the admin's own stay after it.
+    let forge = r#"[{"title": "Wiki", "url": "https://wiki.example/"}, {"title": "VJudge", "url": "https://vjudge.net/contest/77"}]"#;
+    let list = chromium_bookmarks(&contest_settings("vjudge", "77", "vjudge.net", forge));
+    let urls: Vec<&str> = list
+        .as_array()
+        .expect("list")
+        .iter()
+        .filter_map(|b| b["url"].as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://vjudge.net/contest/77",
+            "https://wiki.example/",
+            "file:///opt/ck-docs/index.html"
+        ]
+    );
+}
+
+#[test]
+fn no_contest_bookmark_for_a_hostile_id_another_judge_or_a_site_that_is_not_allowed() {
+    for (platform, id, allowed) in [
+        ("codeforces", "1/../../evil", ".codeforces.com"),
+        ("codeforces", "1?x=\"<script>", ".codeforces.com"),
+        ("codeforces", "", ".codeforces.com"),
+        ("kilonova", "12", ".kilonova.ro"),
+        ("codeforces", "2042", ".cppreference.com"),
+        ("codeforces", "2042", "evilcodeforces.com"),
+    ] {
+        let list = chromium_bookmarks(&contest_settings(platform, id, allowed, "[]"));
+        assert_eq!(
+            list[0]["name"], "Documentation",
+            "{platform} {id} {allowed}"
+        );
+        assert_eq!(list.as_array().expect("list").len(), 1);
+    }
+}
+
 /// Chromium reads every file of its policy folder as JSON and the later name wins, so the image's copy kept as
 /// `20-ck-branding.json.ck-image` overrode the bookmarks and home page on the stick.
 fn only_json_files_in_the_policy_folder(dir: &TempDir) {
