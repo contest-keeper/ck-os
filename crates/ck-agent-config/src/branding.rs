@@ -24,6 +24,10 @@ const FIREFOX_POLICIES: &str = "/usr/lib/firefox/distribution/policies.json";
 /// The debian image's Chromium reads every `*.json` in this folder; its absence means a Firefox image.
 pub(crate) const CHROMIUM_POLICY_DIR: &str = "/etc/chromium/policies/managed";
 const CHROMIUM_BRANDING: &str = "/etc/chromium/policies/managed/20-ck-branding.json";
+const HOME: &str = "/home/contestant";
+/// Chromium's profile file of the bookmarks, in the template for the next account and in the contestant's home.
+const SKEL_BOOKMARKS: &str = "/etc/skel/.config/chromium/Default/Bookmarks";
+const HOME_BOOKMARKS: &str = "/home/contestant/.config/chromium/Default/Bookmarks";
 const CHROMIUM_FALLBACK: &str = "/etc/chromium/policies/managed/30-ck-fallback.json";
 /// `ck-welcome`, which the image starts with the desktop, shows these two files when the text exists.
 const WELCOME_TEXT: &str = "/etc/ck/welcome.txt";
@@ -185,18 +189,24 @@ fn has_chromium(root: &Root) -> bool {
     root.path(CHROMIUM_POLICY_DIR).is_dir()
 }
 
-/// The Chromium twin of `apply_firefox`: the same bookmarks and home page, in the image's
-/// `20-ck-branding.json`. Does nothing on an image without Chromium.
+/// The Chromium twin of `apply_firefox`: the home page goes in the image's `20-ck-branding.json`, and the
+/// bookmarks go in the contestant's profile (`write_chromium_bookmarks`). Does nothing on an image without Chromium.
 fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
     if !has_chromium(root) {
         return Ok(());
     }
     move_legacy_copies(root)?;
+    // The two do not depend on each other: a failed profile write must not leave the home page unset.
+    let bookmarks = write_chromium_bookmarks(root, &config.settings);
+    let policy = apply_chromium_policy(root, config);
+    bookmarks.and(policy)
+}
+
+fn apply_chromium_policy(root: &Root, config: &StickConfig) -> Result<(), Error> {
     let branding = &config.settings.branding;
-    let contest = contest_bookmark(&config.settings);
-    if branding.bookmarks.is_empty() && branding.home_page.is_none() && contest.is_none() {
+    let Some(url) = &branding.home_page else {
         return restore_image_copy(root, CHROMIUM_BRANDING);
-    }
+    };
     let image_copy = image_copy_path(CHROMIUM_BRANDING);
     let source = if root
         .path(&image_copy)
@@ -215,47 +225,133 @@ fn apply_chromium(root: &Root, config: &StickConfig) -> Result<(), Error> {
         .as_object_mut()
         .ok_or_else(|| Error::PoliciesUnreadable("the policies are not an object".to_owned()))?;
     keep_image_copy(root, CHROMIUM_BRANDING)?;
-
-    if !branding.bookmarks.is_empty() || contest.is_some() {
-        let mut bookmarks: Vec<Value> = Vec::new();
-        if let Some((folder, title, url)) = &contest {
-            // Chromium shows managed bookmarks only inside one folder on the bar; naming it after
-            // the contest, with the contest first inside, is as close to "on top" as policy allows.
-            bookmarks.push(json!({ "toplevel_name": folder }));
-            bookmarks.push(json!({ "name": title, "url": url }));
-        }
-        for b in &branding.bookmarks {
-            if contest.as_ref().is_none_or(|(_, _, url)| *url != b.url) {
-                bookmarks.push(json!({ "name": b.title, "url": b.url }));
-            }
-        }
-        if let Some(bookmark) = policies
-            .get("ManagedBookmarks")
-            .and_then(Value::as_array)
-            .and_then(|list| {
-                list.iter()
-                    .find(|bookmark| bookmark["url"] == crate::docs::INDEX_URL)
-            })
-        {
-            bookmarks.push(bookmark.clone());
-        }
-        policies.insert("ManagedBookmarks".to_owned(), Value::Array(bookmarks));
-    }
-    if let Some(url) = &branding.home_page {
-        policies.insert("HomepageLocation".to_owned(), json!(url));
-        policies.insert("RestoreOnStartup".to_owned(), json!(4));
-        policies.insert("RestoreOnStartupURLs".to_owned(), json!([url]));
-    }
+    policies.insert("HomepageLocation".to_owned(), json!(url));
+    policies.insert("RestoreOnStartup".to_owned(), json!(4));
+    policies.insert("RestoreOnStartupURLs".to_owned(), json!([url]));
     let mut output = serde_json::to_string_pretty(&document)
         .map_err(|e| Error::PoliciesUnreadable(e.to_string()))?;
     output.push('\n');
     write(root, CHROMIUM_BRANDING, output.as_bytes(), 0o644)
 }
 
-/// The contest's own page as (folder name, title, address), the way Forge links it, so a stick
+/// Chromium shows policy bookmarks only inside a folder, so the bookmarks are put in the profile's own
+/// `Bookmarks` file instead, as entries of the bar itself. The file is written only here, at boot before
+/// the desktop starts: Chromium overwrites it when it exits, so a change made while it runs shows after
+/// the next start. `EditBookmarksEnabled: false` in the image policy keeps the contestant from changing them.
+/// It goes to `/etc/skel` (the next account after a reset) and to the contestant's home when that exists.
+fn write_chromium_bookmarks(root: &Root, settings: &Settings) -> Result<(), Error> {
+    let bytes = chromium_bookmarks_file(settings);
+    write_profile_file(root, SKEL_BOOKMARKS, &bytes, None)?;
+    let home_exists = fs::symlink_metadata(root.path(HOME)).is_ok_and(|meta| meta.is_dir());
+    if let (true, Some((uid, gid))) = (home_exists, contestant_ids(root)) {
+        write_profile_file(root, HOME_BOOKMARKS, &bytes, Some((uid, gid)))?;
+    }
+    Ok(())
+}
+
+/// The `Bookmarks` file: the contest page first, then the admin's bookmarks without a copy of the contest
+/// page, then Documentation, all straight on the bookmarks bar. No checksum: Chromium accepts the file
+/// without one and writes its own at the next exit.
+fn chromium_bookmarks_file(settings: &Settings) -> Vec<u8> {
+    let contest = contest_bookmark(settings);
+    let mut entries: Vec<(String, String)> = Vec::new();
+    if let Some((title, url)) = &contest {
+        entries.push(((*title).to_owned(), url.clone()));
+    }
+    for b in &settings.branding.bookmarks {
+        // The settings check already limits the admin's bookmarks to http and https addresses.
+        if contest.as_ref().is_none_or(|(_, url)| *url != b.url) {
+            entries.push((b.title.clone(), b.url.clone()));
+        }
+    }
+    entries.push((
+        "Documentation".to_owned(),
+        crate::docs::INDEX_URL.to_owned(),
+    ));
+    let children: Vec<Value> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (name, url))| {
+            json!({ "id": (i + 4).to_string(), "type": "url", "name": name, "url": url })
+        })
+        .collect();
+    let folder = |id: &str, name: &str, children: Vec<Value>| json!({ "id": id, "type": "folder", "name": name, "children": children });
+    let document = json!({
+        "roots": {
+            "bookmark_bar": folder("1", "Bookmarks bar", children),
+            "other": folder("2", "Other bookmarks", Vec::new()),
+            "synced": folder("3", "Mobile bookmarks", Vec::new()),
+        },
+        "version": 1,
+    });
+    let mut bytes = serde_json::to_vec_pretty(&document).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
+fn contestant_ids(root: &Root) -> Option<(u32, u32)> {
+    let passwd = fs::read_to_string(root.path("/etc/passwd")).ok()?;
+    let line = passwd
+        .lines()
+        .find(|line| line.split(':').next() == Some("contestant"))?;
+    let mut fields = line.split(':').skip(2);
+    Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+}
+
+/// Writes `absolute` atomically. The folders on the way are made when missing and never followed when
+/// they are links, so a contestant cannot point this root-run write elsewhere. With `owner` the folders
+/// and the file belong to the contestant, as Chromium would have made them.
+fn write_profile_file(
+    root: &Root,
+    absolute: &str,
+    bytes: &[u8],
+    owner: Option<(u32, u32)>,
+) -> Result<(), Error> {
+    let owner = owner.filter(|_| root.is_real_root());
+    let mut folder = String::new();
+    let parts: Vec<&str> = absolute.trim_start_matches('/').split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        folder.push('/');
+        folder.push_str(part);
+        if i + 1 == parts.len() {
+            break;
+        }
+        let path = root.path(&folder);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(_) => {
+                tracing::warn!("{folder} is not a folder; the Chromium bookmarks are not placed");
+                return Ok(());
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::io(format!("checking {folder}"), e)),
+        }
+        fs::create_dir(&path).map_err(|e| Error::io(format!("making {folder}"), e))?;
+        give_away(&path, owner).map_err(|e| Error::io(format!("giving {folder} away"), e))?;
+    }
+    // Replaces the file by rename, so a link at that name is replaced and never followed.
+    write(root, absolute, bytes, 0o644)?;
+    give_away(&root.path(absolute), owner)
+        .map_err(|e| Error::io(format!("giving {absolute} away"), e))
+}
+
+#[cfg(unix)]
+fn give_away(path: &std::path::Path, owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    match owner {
+        Some((uid, gid)) => std::os::unix::fs::lchown(path, Some(uid), Some(gid)),
+        None => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn give_away(_: &std::path::Path, _: Option<(u32, u32)>) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The contest's own page as (title, address), the way Forge links it, so a stick
 /// always gets it even when the admin removed it from the bookmarks. `None` for a judge with no
 /// contest page, an id that is not a number, or a site the stick does not allow.
-fn contest_bookmark(settings: &Settings) -> Option<(String, &'static str, String)> {
+fn contest_bookmark(settings: &Settings) -> Option<(&'static str, String)> {
     let contest = &settings.contest;
     let id = contest.contest_id.trim();
     // Digits only: the id goes into a URL, so nothing else can change its path or host.
@@ -276,13 +372,7 @@ fn contest_bookmark(settings: &Settings) -> Option<(String, &'static str, String
         tracing::warn!("the contest site {host} is not an allowed site; no contest bookmark");
         return None;
     }
-    let name = contest.name.trim();
-    let folder = if name.is_empty() { "Contest" } else { name };
-    Some((
-        folder.to_owned(),
-        title,
-        format!("https://{host}/contest/{id}"),
-    ))
+    Some((title, format!("https://{host}/contest/{id}")))
 }
 
 /// Older agents kept the image's copy next to the branding file, where Chromium reads it as a policy file. On an
