@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use ck_agent_uplink::Executor;
-use ck_protocol::Action;
+use ck_protocol::{Action, Timestamp};
 
 /// Runs the commands with the system's own tools: `loginctl`, `systemctl` and `notify-send`. Every
 /// argument is passed as an argument, never through a shell, so the text of a message cannot run
@@ -14,6 +14,8 @@ use ck_protocol::Action;
 #[derive(Default)]
 pub struct SystemExecutor<'a> {
     pub self_tests: Option<&'a crate::self_test::Scheduler>,
+    /// The last seconds of the screen, for the picture of an alert.
+    pub frames: Option<&'a crate::frames::Frames>,
 }
 
 impl Executor for SystemExecutor<'_> {
@@ -84,6 +86,14 @@ impl Executor for SystemExecutor<'_> {
             ))
         }
     }
+
+    fn picture_at(&self, at: Timestamp) -> Result<(Vec<u8>, Timestamp), String> {
+        if let Some((taken, jpeg)) = self.frames.and_then(|frames| frames.at(at)) {
+            return Ok((jpeg, taken));
+        }
+        let jpeg = self.picture()?;
+        Ok((jpeg, Timestamp::from(time::OffsetDateTime::now_utc())))
+    }
 }
 
 const RECORDER: &str = "ck-recorder.service";
@@ -113,7 +123,7 @@ fn organiser_message(text: &str) -> Result<(), String> {
     if !root.join("usr/local/bin/ck-messages").is_file() {
         return notify("Organisers", text);
     }
-    let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
+    let at = Timestamp::from(time::OffsetDateTime::now_utc());
     ck_agent_uplink::keep_message(root, ck_agent_uplink::Sender::Organisers, text, at)
         .map_err(|e| e.to_string())
 }
