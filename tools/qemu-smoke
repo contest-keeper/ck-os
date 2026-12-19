@@ -265,7 +265,7 @@ run_checks() {
 " "_")$(runuser -u contestant -- ls /home/admin >/dev/null 2>&1 && echo readable || echo denied)'
     'rm -f /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; a=$?; ck-reset-allow >/dev/null; PAM_USER=ckreset ck-screen pam; b=$?; touch -d "90 seconds ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; d=$?; touch -d "5 minutes ago" /run/ck-reset-allowed; PAM_USER=ckreset ck-screen pam; c=$?; rm -f /run/ck-reset-allowed; echo CK50_resetlogin_${a}_${b}_${d}_$c'
     'echo CK51_lockdown_$(grep -c lockdown=integrity /proc/cmdline)_$(grep -o "\[[a-z]*\]" /sys/kernel/security/lockdown | tr -d "[]")'
-    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; squid=$(systemctl show -p ControlGroup --value squid.service); test "$squid" = /cknet.slice/cknet-squid.slice/squid.service; s=$?; echo CK52_rootnet_${r}_slices_$(for u in NetworkManager systemd-timesyncd ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -Fxc cknet.slice)_squid_$s'
+    'timeout 3 bash -c "echo >/dev/tcp/10.0.2.2/9" 2>/dev/null; r=$?; squid=$(systemctl show -p ControlGroup --value squid.service); test "$squid" = /cknet.slice/cknet-squid.slice/squid.service; s=$?; echo CK52_rootnet_${r}_slices_$(for u in NetworkManager chrony ck-uplink; do systemctl show -p Slice --value $u.service; done | grep -Fxc cknet.slice)_squid_$s'
     'echo CK53_hardened_$(for u in ck-uplink ck-config ck-recording-upload ck-capture; do systemctl show -p LockPersonality -p RestrictNamespaces -p SystemCallArchitectures --value $u.service | grep -cE "yes|native"; done | tr "
 " "_")failed_$(systemctl is-failed ck-config.service ck-uplink.service ck-recording-upload.service ck-capture.service | grep -c failed)'
     'echo CK54_mounts_$(findmnt -no OPTIONS /tmp | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /home | grep nosuid | grep -c nodev)_$(findmnt -no OPTIONS /tmp | grep -c noexec)_$(findmnt -no OPTIONS /var/tmp | grep nosuid | grep -c nodev)'
@@ -303,6 +303,7 @@ run_checks() {
     'ck-screenshot >/tmp/ck-countdown.jpg; echo CK113_countdown_${text}_panel_${panel}_$(od -An -tx1 -N2 /tmp/ck-countdown.jpg | tr -d " "); echo CKSHOT$((2+2))_BEGIN; base64 -w 76 /tmp/ck-countdown.jpg; echo CKSHOT$((2+2))_END'
     'python3 -c "import gi; gi.require_version(\"Gtk\", \"3.0\"); from gi.repository import Gtk"; echo CK95_gtk_$?_window_$(pgrep -u contestant -fc ck-messages)'
     # Chromium only: contestants cannot edit bookmarks, and none come from a managed folder (the agent writes the profile's Bookmarks file when settings exist; this boot has none).
+    'echo CK118_clock_$(systemctl is-active chrony)_rtcsync_$(cat /etc/chrony/chrony.conf /etc/chrony/conf.d/* /etc/chrony/sources.d/* 2>/dev/null | grep -v "^#" | grep -ci "rtcsync\|rtcfile\|hwclockfile")_timesyncd_$(dpkg -s systemd-timesyncd >/dev/null 2>&1 && echo installed || echo absent)'
     'if command -v chromium >/dev/null; then echo CK117_bookmarks_policy_$(grep -c "\"EditBookmarksEnabled\": false" /etc/chromium/policies/managed/20-ck-branding.json)_$(cat /etc/chromium/policies/managed/*.json | grep -c ManagedBookmarks); else echo CK117_bookmarks_policy_$((0+1))_0; fi'
     'echo CK30_desktop_$(ls /home/contestant/Desktop | wc -l)_exec_$(find /home/contestant/Desktop -name "*.desktop" -perm -u+x | wc -l)_owner_$(stat -c %U /home/contestant/Desktop/$(command -v chromium >/dev/null && echo chromium || echo firefox).desktop)'
     'echo CK31_menu_$(grep -c "<Filename>" /etc/xdg/xdg-xubuntu/menus/xfce-applications.menu)_panel_$(pgrep -u contestant -c xfce4-panel)'
@@ -428,6 +429,7 @@ run_checks() {
   expect 'CK113_countdown_0_panel_0_ffd8' 'the contestant desktop shows the live countdown'
   expect 'CK116_battery_panel_0_nobattery_0' 'the panel has the battery item, and it is empty on a computer without a battery'
   expect 'CK95_gtk_0_window_1' 'the messages window can start and waits in the contestant'"'"'s session'
+  expect 'CK118_clock_active_rtcsync_0_timesyncd_absent' 'chrony keeps the clock without rtcsync, so the kernel never writes the stick time to the host hardware clock'
   expect 'CK117_bookmarks_policy_1_0' 'Chromium bookmarks cannot be edited and no managed bookmarks folder is set'
   expect 'CK30_desktop_6_exec_6_owner_contestant' 'the contestant has six executable launchers on the Desktop (three programs, Messages, Refresh Connection and Documentation)'
   expect 'CK28_shortcuts_terminal_0_alttab_1' 'the desktop session loaded the locked keyboard shortcuts: no terminal shortcut, window keys kept'
