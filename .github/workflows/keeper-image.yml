@@ -41,7 +41,7 @@ defaults:
   run:
     shell: bash
 
-# One run at a time: all jobs update the same image index, which a second writer must not overwrite.
+# One run at a time: a run updates the image index and docs catalog, which a second writer must not overwrite.
 concurrency:
   group: keeper-os-image-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.number) || inputs.tag != '' && 'production' || 'develop' }}
   cancel-in-progress: false
@@ -91,46 +91,10 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/keeper-docs/*
 
-  publish-docs:
-    needs: [build-docs, attest-docs]
-    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    environment: ${{ inputs.tag != '' && 'production' || 'develop' }}
-    env:
-      PUBLISH: ${{ vars.CK_IMAGE_PUBLISH_ENABLED == 'true' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: env.PUBLISH == 'true'
-        with:
-          ref: ${{ inputs.tag || github.sha }}
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        if: env.PUBLISH == 'true'
-        with:
-          name: keeper-docs
-          path: ${{ runner.temp }}/keeper-docs
-      - name: Sign in to the private downloads account
-        if: env.PUBLISH == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
-        with:
-          client-id: ${{ vars.CK_IMAGE_PUBLISH_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-      - name: Publish the documentation archives and catalog
-        if: env.PUBLISH == 'true'
-        env:
-          DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
-        run: |
-          : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
-          python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs --account "$DOWNLOAD_ACCOUNT"
-
   build-agent:
     if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -164,11 +128,18 @@ jobs:
           path: agent-bundle/*
           if-no-files-found: error
 
+  # The only job in the deploy environment, so a release asks for one approval: it publishes the docs too. The OIDC
+  # subject ck-infra trusts is repo:contest-keeper/ck-os:environment:<env>, so publishing needs this environment.
   image:
-    needs: build-agent
+    needs: [build-agent, build-docs, attest-docs]
     name: image (${{ matrix.profile }})
-    # Production calls this from a push to main that brings a new release, with the tag set.
-    if: inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))
+    # Production calls this from a push to main that brings a new release, with the tag set (event_name is then the
+    # caller's push). A develop push builds no docs; a run that publishes needs the signed docs, so a failed docs build
+    # stops the release before it asks for approval.
+    if: >-
+      !cancelled() && needs.build-agent.result == 'success' &&
+      ((inputs.tag == '' && github.event_name == 'push') || needs.attest-docs.result == 'success') &&
+      (inputs.tag != '' || (github.ref == 'refs/heads/develop' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')))
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # Scope the identity token to jobs that sign provenance or publish to the authorized storage environment.
@@ -314,3 +285,13 @@ jobs:
         run: |
           : "${DOWNLOAD_ACCOUNT:?missing CK_IMAGE_DOWNLOAD_ACCOUNT for this environment}"
           python3 tools/publish-image "$RUNNER_TEMP/keeper-image" "$KEEPER_IMAGE_VERSION" --account "$DOWNLOAD_ACCOUNT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: env.PUBLISH == 'true'
+        with:
+          name: keeper-docs
+          path: ${{ runner.temp }}/keeper-docs
+      - name: Publish the documentation archives and catalog
+        if: env.PUBLISH == 'true'
+        env:
+          DOWNLOAD_ACCOUNT: ${{ vars.CK_IMAGE_DOWNLOAD_ACCOUNT }}
+        run: python3 tools/publish-image "$RUNNER_TEMP/keeper-docs" --docs --account "$DOWNLOAD_ACCOUNT"
