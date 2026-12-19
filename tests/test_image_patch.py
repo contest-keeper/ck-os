@@ -317,6 +317,7 @@ class ImagePatchTests(unittest.TestCase):
                                 ("ck-recording-upload.timer", "timers.target"),
                                 ("ck-config.service", "multi-user.target"),
                                 ("ck-netlock.service", "sysinit.target"),
+                                ("ck-rtc-detach.service", "sysinit.target"),
                                 ("ck-selftest.service", "multi-user.target"),
                                 ("ck-uplink.service", "multi-user.target"),
                                 ("ck-boot-marker.service", "multi-user.target"),
@@ -552,6 +553,15 @@ class ImagePatchTests(unittest.TestCase):
         self.assertIn("icmpv6 type { 133, 135, 136 } accept", lock.split("chain input")[0])
         # The stock nftables service starts with "flush ruleset", which would delete the lock.
         self.assertIn("nftables.service", (PATCH / "mask-units.txt").read_text().split())
+
+    def test_the_stick_never_writes_the_host_hardware_clock(self):
+        unit = (PATCH / "rootfs" / "etc" / "systemd" / "system" / "ck-rtc-detach.service").read_text()
+        self.assertIn("/driver/unbind", unit)
+        self.assertIn("\nBefore=sysinit.target systemd-timesyncd.service", unit)
+        self.assertNotIn("hwclock", unit)
+        self.assertIn("ck-rtc-detach.service", (PATCH.parents[1] / "tools" / "build-image").read_text())
+        # NTPSynchronized (ck-squid-ca-renew) needs timesyncd, not a replacement that leaves the kernel unsynced.
+        self.assertNotIn("systemd-timesyncd.service", (PATCH / "mask-units.txt").read_text().split())
 
     def test_the_ubuntu_image_ships_wifi_firmware(self):
         build = (PATCH.parents[1] / "tools" / "build-image").read_text()

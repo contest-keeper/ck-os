@@ -89,6 +89,7 @@ fi
 queue_enabled_service ck-recording-upload.timer timers.target "$commands_file"
 queue_enabled_service ck-config.service multi-user.target "$commands_file"
 queue_enabled_service ck-netlock.service sysinit.target "$commands_file"
+queue_enabled_service ck-rtc-detach.service sysinit.target "$commands_file"
 queue_direct_dns "$commands_file"
 queue_enabled_service ck-selftest.service multi-user.target "$commands_file"
 queue_enabled_service ck-uplink.service multi-user.target "$commands_file"
@@ -124,6 +125,7 @@ verify_direct_dns "$filesystem" || verification_failed=1
 verify_enabled_service ck-selftest.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-uplink.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-boot-marker.service multi-user.target "$filesystem" || verification_failed=1
+verify_enabled_service ck-rtc-detach.service sysinit.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-capture.service multi-user.target "$filesystem" || verification_failed=1
 verify_enabled_service ck-bluetooth-record.service multi-user.target "$filesystem" || verification_failed=1
 verify_squid_include "$filesystem" || verification_failed=1

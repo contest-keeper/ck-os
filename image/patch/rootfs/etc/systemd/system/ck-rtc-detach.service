@@ -1,0 +1,16 @@
+# Windows keeps the hardware clock in local time; the kernel would write UTC to it every 11 minutes once NTP has synced.
+[Unit]
+Description=Keeper OS: never write the stick's clock to the host PC's hardware clock
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target systemd-timesyncd.service time-sync.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The kernel already read the clock at boot. Unbinding the driver removes /sys/class/rtc/rtc0, so the kernel's
+# 11-minute copy of the system time has nowhere to go, while NTP and NTPSynchronized keep working.
+ExecStart=/bin/sh -c 'for r in /sys/class/rtc/rtc*; do [ -e "$r" ] || continue; d=$(readlink -f "$r/device"); [ -e "$d/driver/unbind" ] && basename "$d" >"$d/driver/unbind"; done; true'
+
+[Install]
+WantedBy=sysinit.target
