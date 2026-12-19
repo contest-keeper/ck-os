@@ -317,7 +317,6 @@ class ImagePatchTests(unittest.TestCase):
                                 ("ck-recording-upload.timer", "timers.target"),
                                 ("ck-config.service", "multi-user.target"),
                                 ("ck-netlock.service", "sysinit.target"),
-                                ("ck-rtc-detach.service", "sysinit.target"),
                                 ("ck-selftest.service", "multi-user.target"),
                                 ("ck-uplink.service", "multi-user.target"),
                                 ("ck-boot-marker.service", "multi-user.target"),
@@ -555,13 +554,18 @@ class ImagePatchTests(unittest.TestCase):
         self.assertIn("nftables.service", (PATCH / "mask-units.txt").read_text().split())
 
     def test_the_stick_never_writes_the_host_hardware_clock(self):
-        unit = (PATCH / "rootfs" / "etc" / "systemd" / "system" / "ck-rtc-detach.service").read_text()
-        self.assertIn("/driver/unbind", unit)
-        self.assertIn("\nBefore=sysinit.target systemd-timesyncd.service", unit)
-        self.assertNotIn("hwclock", unit)
-        self.assertIn("ck-rtc-detach.service", (PATCH.parents[1] / "tools" / "build-image").read_text())
-        # NTPSynchronized (ck-squid-ca-renew) needs timesyncd, not a replacement that leaves the kernel unsynced.
-        self.assertNotIn("systemd-timesyncd.service", (PATCH / "mask-units.txt").read_text().split())
+        # Windows keeps the RTC in local time. rtcsync (or timesyncd) makes the kernel write UTC to it every 11 minutes.
+        keeper = PATCH.parent / "keeper" / "rootfs" / "etc"
+        conf = (keeper / "chrony" / "chrony.conf").read_text()
+        directives = [l.split()[0] for l in conf.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        for forbidden in ("rtcsync", "rtcfile", "hwclockfile", "include", "confdir", "sourcedir"):
+            self.assertNotIn(forbidden, directives)
+        self.assertIn("pool", directives)
+        drop_in = (keeper / "systemd" / "system" / "chrony.service.d" / "20-cknet.conf").read_text()
+        self.assertIn("\nSlice=cknet.slice\n", drop_in)
+        build = (PATCH.parents[1] / "tools" / "build-image").read_text()
+        self.assertRegex(build, r"nftables,chrony,")
+        self.assertNotIn("systemd-timesyncd,", build)
 
     def test_the_ubuntu_image_ships_wifi_firmware(self):
         build = (PATCH.parents[1] / "tools" / "build-image").read_text()
