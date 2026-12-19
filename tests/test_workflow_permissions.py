@@ -47,6 +47,7 @@ class WorkflowPermissionTests(unittest.TestCase):
         self.assertIn("environment:", publish)
         self.assertIn("CK_IMAGE_PUBLISH_ENABLED", publish)
         self.assertIn("azure/login", publish)
+        self.assertIn("--docs --account", publish)
         self.assertNotIn("attestations: write", publish)
 
     def test_the_release_files_job_does_not_keep_the_checkout_token(self):
