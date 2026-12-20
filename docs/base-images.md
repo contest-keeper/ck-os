@@ -12,8 +12,11 @@ keyring must be on the build host, or set `CK_DEBIAN_KEYRING` to a checked keyri
 variables, so pass them through `env`:
 
 ```bash
-sudo env CK_DEBIAN_KEYRING=/path/to/keyring.gpg tools/build-image --out build [--size 8G] [--debug-login] [--serial-console]
-tools/qemu-smoke build/keeper-os-<version>.img all
+pwsh tools/build-agent.ps1        # on Windows, writes dist/ck-agent (or pass --agent FILE)
+# a test image: serial console for qemu-smoke, CI test keys for signed settings; never publish it
+sudo env CK_DEBIAN_KEYRING=/path/to/keyring.gpg tools/build-image --out build-test --serial-console \
+  --config-public-keys tools/ci-test-config-keys
+tools/qemu-smoke build-test/keeper-os-*.img all
 ```
 
 Outputs in `--out`: `keeper-os-<version>.img`, `.img.zst` with `.sha256`, `keeper-os-<version>.packages.txt`

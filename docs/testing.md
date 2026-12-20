@@ -57,8 +57,10 @@ The contestant's applications pause until the session resumes.
 
 ## Make a test image
 
-Build an image as root on Linux or in WSL2 (`sudo tools/build-image --out build`), make a stick image from it in
-the Keeper Forge window, and give that to `ck-vmtest`. To change only the settings of a stick image you already
+Build the agent (`pwsh tools/build-agent.ps1`, which writes `dist/ck-agent`), then build an image as root on Linux
+or in WSL2 with the keys that sign your test settings: `sudo tools/build-image --out build-test --config-public-keys
+<keys file>` (`tools/ci-test-config-keys` for settings signed with the CI test key; a release agent applies no
+settings without keys). Make a stick image from it in the Keeper Forge window and give that to `ck-vmtest`. To change only the settings of a stick image you already
 have: `ck-forge image configure <stick image> --profile p.json`.
 
 ## In CI
