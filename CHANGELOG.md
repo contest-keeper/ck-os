@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/contest-keeper/ck-os/compare/v0.7.0...v0.7.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* copy the image facts forge reads onto ckboot for a squashfs root ([#376](https://github.com/contest-keeper/ck-os/issues/376)) ([429b59a](https://github.com/contest-keeper/ck-os/commit/429b59af80107807e9d633923c51ae10f02dd60c))
+
 ## [0.7.0](https://github.com/contest-keeper/ck-os/compare/v0.6.0...v0.7.0) (2026-12-20)
 
 
