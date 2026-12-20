@@ -21,7 +21,9 @@ ZENITY = (
 
 
 class WelcomeTests(unittest.TestCase):
-    def run_welcome(self, conf, welcome="", notice=None, how_to=False, click="", language=None, refused=None):
+    def run_welcome(
+        self, conf, welcome="", notice=None, how_to=False, click="", language=None, refused=None, ck_messages=False
+    ):
         with tempfile.TemporaryDirectory(prefix="ck-welcome-test-") as temp:
             base = Path(temp)
             (base / "etc/ck").mkdir(parents=True)
@@ -35,12 +37,20 @@ class WelcomeTests(unittest.TestCase):
                 (base / "run/ck/settings-refused").write_text(refused)
             if language is not None:
                 (base / "etc/ck/notice-language").write_text(language)
-            (base / "zenity").write_text(ZENITY)
+            (base / "zenity").write_text(ZENITY.replace("\n", '\necho >>"$CK_ROOT/zenity.log"\n', 1))
             (base / "zenity").chmod(0o755)
+            if ck_messages:
+                stub = base / "usr/local/bin/ck-messages"
+                stub.parent.mkdir(parents=True)
+                log = '\n[ "$1" = --notice ] || exit 3\necho >>"$CK_ROOT/ck-messages.log"\n'
+                stub.write_text(ZENITY.replace("\n", log, 1))
+                stub.chmod(0o755)
             env = dict(os.environ, PATH=f"{base}:{os.environ['PATH']}", CK_ROOT=str(base), CK_CLICK=click)
             args = [str(SCRIPT)] if not how_to else [str(SCRIPT.with_name("ck-privacy")), "--how-to"]
             result = subprocess.run(["bash", *args], env=env, capture_output=True, text=True, encoding="utf-8")
             self.args = (base / "args.log").read_text(encoding="utf-8").split("\n\n")
+            self.used = {name: len((base / f"{name}.log").read_text().splitlines()) if (base / f"{name}.log").exists()
+                         else 0 for name in ("zenity", "ck-messages")}
             return (base / "windows.log").read_text(encoding="utf-8").split("== window\n")[1:]
 
     def test_the_privacy_notice_shows_even_with_recording_off_and_no_welcome_text(self):
@@ -120,6 +130,12 @@ class WelcomeTests(unittest.TestCase):
         self.assertIn("--title=Cum se folosește", self.args[1])
         self.assertIn("Deschide VSCodium", windows[1])
         self.assertNotIn("Use the menu", windows[1])
+
+    def test_every_window_opens_in_ck_messages_when_the_stick_has_it(self):
+        # ck-messages --notice is the GTK 3 window that replaces zenity 4 to save memory.
+        windows = self.run_welcome("MODE=off\n", "Good luck!\n", refused="Not applied.\n", ck_messages=True)
+        self.assertEqual(len(windows), 3, "refused settings, notice, welcome text")
+        self.assertEqual(self.used, {"zenity": 0, "ck-messages": 3})
 
 
 if __name__ == "__main__":
