@@ -1,6 +1,6 @@
 # Protected image: read-only root, dm-verity and a signed boot image
 
-The design and the reasons are in [verity-and-signed-uki.md](verity-and-signed-uki.md) (approved as decision 15). This page
+The design and the reasons are in [verity-and-signed-uki.md](verity-and-signed-uki.md) (approved). This page
 says what the build produces, how a laptop is prepared for it, and what was and was not tested. The normal image
 (`tools/build-image` without these options) is unchanged and stays the fallback.
 
