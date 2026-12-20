@@ -553,6 +553,20 @@ class ImagePatchTests(unittest.TestCase):
         # The stock nftables service starts with "flush ruleset", which would delete the lock.
         self.assertIn("nftables.service", (PATCH / "mask-units.txt").read_text().split())
 
+    def test_the_stick_never_writes_the_host_hardware_clock(self):
+        # Windows keeps the RTC in local time. rtcsync (or timesyncd) makes the kernel write UTC to it every 11 minutes.
+        keeper = PATCH.parent / "keeper" / "rootfs" / "etc"
+        conf = (keeper / "chrony" / "chrony.conf").read_text()
+        directives = [l.split()[0] for l in conf.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        for forbidden in ("rtcsync", "rtcfile", "hwclockfile", "include", "confdir", "sourcedir"):
+            self.assertNotIn(forbidden, directives)
+        self.assertIn("pool", directives)
+        drop_in = (keeper / "systemd" / "system" / "chrony.service.d" / "20-cknet.conf").read_text()
+        self.assertIn("\nSlice=cknet.slice\n", drop_in)
+        build = (PATCH.parents[1] / "tools" / "build-image").read_text()
+        self.assertRegex(build, r"nftables,chrony,")
+        self.assertNotIn("systemd-timesyncd,", build)
+
     def test_the_ubuntu_image_ships_wifi_firmware(self):
         build = (PATCH.parents[1] / "tools" / "build-image").read_text()
         self.assertRegex(build, r"(?m)^KERNEL_PACKAGES=linux-image-generic,linux-firmware$")

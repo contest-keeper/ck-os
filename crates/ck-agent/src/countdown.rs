@@ -147,7 +147,7 @@ fn notify(path: &Path) {
             && let Some(threshold) = notices.due(display, crate::now())
         {
             let minutes = minutes_left(display, crate::now());
-            if crate::hub_commands::tell_contestant(&format!(
+            if crate::hub_commands::tell_countdown(&format!(
                 "{minutes} minute{} remaining in the contest.",
                 if minutes == 1 { "" } else { "s" }
             ))

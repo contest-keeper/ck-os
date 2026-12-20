@@ -51,9 +51,58 @@ fn root_is_verity(root: &Path) -> bool {
     })
 }
 
+/// A DMI value a maker really set. Empty, "Default string", "To be filled by O.E.M." and all-zero or
+/// all-F ids are the same on many laptops, so they say nothing.
+fn real_dmi(value: Option<String>) -> String {
+    let value = value.unwrap_or_default();
+    let lower = value.to_lowercase();
+    // Whole values only: a serial that merely starts with "none" is a real serial.
+    let filler = [
+        "default string",
+        "to be filled by o.e.m.",
+        "not specified",
+        "none",
+        "unknown",
+    ];
+    let digits: Vec<char> = lower.chars().filter(|c| *c != '-').collect();
+    // One repeated digit (all zero, all F); a mixture like "f00f" is a real id.
+    let uniform =
+        digits.iter().all(|c| matches!(c, '0' | 'f')) && digits.windows(2).all(|w| w[0] == w[1]);
+    if lower.is_empty() || uniform || filler.contains(&lower.as_str()) {
+        return String::new();
+    }
+    value
+}
+
 /// SHA-256 of what identifies this laptop and this stick, never sent raw. A value that cannot be
 /// read counts as empty, so the result is always 64 hex digits.
+///
+/// The laptop is its DMI uuid and board serial: fixed by the maker, the same at every boot and on
+/// battery or mains. Network cards are not part of it while those exist: a driver that registers
+/// after the agent starts (slow after a cold start or a power loss), a random Wi-Fi address or a
+/// dock's Ethernet port made the same laptop look new after a plain reboot. A laptop with no real
+/// DMI ids falls back to its built-in cards.
 pub fn fingerprint(root: &Path) -> String {
+    let uuid = real_dmi(read_trimmed(root, "sys/class/dmi/id/product_uuid"));
+    let board = real_dmi(read_trimmed(root, "sys/class/dmi/id/board_serial"));
+    let (wifi, eth) = if uuid.is_empty() && board.is_empty() {
+        (mac_of(root, true), mac_of(root, false))
+    } else {
+        (String::new(), String::new())
+    };
+    let usb = boot_usb_devices(&Root::new(root))
+        .into_iter()
+        .min()
+        .and_then(|device| read_trimmed(root, &format!("sys/bus/usb/devices/{device}/serial")));
+    let text = format!(
+        "ck-fingerprint-v2\nuuid={uuid}\nboard={board}\nwifi={wifi}\neth={eth}\nusb={}\n",
+        usb.unwrap_or_default(),
+    );
+    ck_crypto::sha256_hex(text.as_bytes())
+}
+
+/// The lowercase address of the first built-in Wi-Fi (or wired) card, by name.
+fn mac_of(root: &Path, wifi: bool) -> String {
     let net = root.join("sys/class/net");
     let mut names: Vec<String> = fs::read_dir(&net)
         .map(|dir| {
@@ -63,8 +112,9 @@ pub fn fingerprint(root: &Path) -> String {
         })
         .unwrap_or_default();
     names.sort();
-    let mac_of = |wifi: bool| {
-        names.iter().find_map(|name| {
+    names
+        .iter()
+        .find_map(|name| {
             let dir = net.join(name);
             let is_wifi = dir.join("wireless").exists();
             // A physical device has a `device` link; bridges, tunnels and `lo` have none.
@@ -74,20 +124,8 @@ pub fn fingerprint(root: &Path) -> String {
             let physical = dir.join("device").exists() && !usb;
             (physical && is_wifi == wifi).then(|| read_trimmed(&dir, "address"))?
         })
-    };
-    let usb = boot_usb_devices(&Root::new(root))
-        .into_iter()
-        .min()
-        .and_then(|device| read_trimmed(root, &format!("sys/bus/usb/devices/{device}/serial")));
-    let text = format!(
-        "ck-fingerprint-v1\nuuid={}\nboard={}\nwifi={}\neth={}\nusb={}\n",
-        read_trimmed(root, "sys/class/dmi/id/product_uuid").unwrap_or_default(),
-        read_trimmed(root, "sys/class/dmi/id/board_serial").unwrap_or_default(),
-        mac_of(true).unwrap_or_default().to_lowercase(),
-        mac_of(false).unwrap_or_default().to_lowercase(),
-        usb.unwrap_or_default(),
-    );
-    ck_crypto::sha256_hex(text.as_bytes())
+        .unwrap_or_default()
+        .to_lowercase()
 }
 
 fn small_text(path: &Path) -> Option<String> {
@@ -252,7 +290,6 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let empty = fingerprint(dir.path());
         assert_eq!(empty.len(), 64, "still a digest when nothing can be read");
-        put(dir.path(), "sys/class/dmi/id/product_uuid", b"AAAA\n");
         put(
             dir.path(),
             "sys/class/net/wlan0/address",
@@ -300,7 +337,81 @@ mod tests {
         put(dir.path(), "sys/class/dmi/id/product_uuid", b"BBBB\n");
         assert_ne!(first, fingerprint(dir.path()));
         // The raw values never appear.
-        assert!(!first.contains("AAAA"));
+        assert!(!first.contains("AA:BB"));
+    }
+
+    #[test]
+    fn a_reboot_that_changes_the_network_cards_keeps_the_fingerprint() {
+        let dir = TempDir::new().expect("temp dir");
+        put(dir.path(), "sys/class/dmi/id/product_uuid", b"AAAA-1\n");
+        put(
+            dir.path(),
+            "sys/class/dmi/id/board_serial",
+            b"Default string\n",
+        );
+        let before = fingerprint(dir.path());
+        // After the reboot the Wi-Fi driver is late (or has a random address) and a dock appeared.
+        put(
+            dir.path(),
+            "sys/class/net/wlan0/address",
+            b"AA:BB:CC:00:00:01\n",
+        );
+        put(dir.path(), "sys/class/net/wlan0/wireless/x", b"");
+        put(dir.path(), "sys/class/net/wlan0/device/x", b"");
+        put(
+            dir.path(),
+            "sys/class/net/enx1/address",
+            b"AA:BB:CC:00:00:05\n",
+        );
+        put(dir.path(), "sys/class/net/enx1/device/x", b"");
+        assert_eq!(before, fingerprint(dir.path()));
+        // Another laptop has another id.
+        put(dir.path(), "sys/class/dmi/id/product_uuid", b"BBBB-2\n");
+        assert_ne!(before, fingerprint(dir.path()));
+    }
+
+    #[test]
+    fn a_laptop_with_placeholder_ids_is_told_apart_by_its_cards() {
+        let dir = TempDir::new().expect("temp dir");
+        put(
+            dir.path(),
+            "sys/class/dmi/id/product_uuid",
+            b"00000000-0000-0000-0000-000000000000\n",
+        );
+        put(
+            dir.path(),
+            "sys/class/dmi/id/board_serial",
+            b"To Be Filled By O.E.M.\n",
+        );
+        put(
+            dir.path(),
+            "sys/class/net/eno1/address",
+            b"AA:BB:CC:00:00:02\n",
+        );
+        put(dir.path(), "sys/class/net/eno1/device/x", b"");
+        let first = fingerprint(dir.path());
+        put(
+            dir.path(),
+            "sys/class/net/eno1/address",
+            b"AA:BB:CC:00:00:03\n",
+        );
+        assert_ne!(first, fingerprint(dir.path()));
+    }
+
+    #[test]
+    fn only_whole_placeholders_are_ignored() {
+        for placeholder in [
+            "",
+            "None",
+            "Default string",
+            "00000000-0000-0000-0000-000000000000",
+            "FFFF",
+        ] {
+            assert_eq!(real_dmi(Some(placeholder.to_owned())), "", "{placeholder}");
+        }
+        for real in ["F00F", "0FF0", "NONE12345"] {
+            assert_eq!(real_dmi(Some(real.to_owned())), real);
+        }
     }
 
     #[test]

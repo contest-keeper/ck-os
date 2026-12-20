@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" width="760" height="520" role="img" aria-label="A stick at boot and when the Hub goes away: the stick turns on the network lock and applies its settings, then sends signed heartbeats and events and gets commands. When the Hub cannot be reached, events wait on the stick and it retries less often. When the Hub is back, the stick sends the waiting events, oldest first.">
+<title>A stick at boot and when the Hub goes away: the stick turns on the network lock and applies its settings, then sends signed heartbeats and events and gets commands. When the Hub cannot be reached, events wait on the stick and it retries less often. When the Hub is back, the stick sends the waiting events, oldest first.</title>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Inter',system-ui,sans-serif;fill:#0F1F2E}
+.t{font-size:14px;font-weight:600}.s{font-size:12px;fill:#56656F}.l{font-size:12px;fill:#3D4B55}
+.h{font-size:12px;font-weight:600;fill:#56656F}
+.box{fill:#F5F9F9;stroke:#9FB3B8;stroke-width:1.2}.key{fill:#E1F1F0;stroke:#0B7C7A;stroke-width:1.6}
+.bg{fill:#FFFFFF}.note{fill:#FFF7E0;stroke:#D6B656;stroke-width:1}.ln{stroke:#3D4B55;stroke-width:1.4;fill:none}
+.dash{stroke-dasharray:5 4}.life{stroke:#9FB3B8;stroke-width:1.2;stroke-dasharray:3 4}
+.bad{stroke:#C0392B}.ah{fill:#3D4B55}.ahb{fill:#C0392B}.x{fill:#C0392B;font-size:14px;font-weight:700}
+@media (prefers-color-scheme:dark){.bg{fill:#0C1216}text{fill:#F2F6F8}.s,.h{fill:#9AA8B2}.l{fill:#C4CFD6}
+.box{fill:#131B21;stroke:#3A4C57}.key{fill:#12302F;stroke:#6FD6D2}.note{fill:#2E2812;stroke:#8A7330}
+.ln{stroke:#C4CFD6}.ah{fill:#C4CFD6}.life{stroke:#3A4C57}.bad{stroke:#F07167}.ahb{fill:#F07167}.x{fill:#F07167}}
+</style>
+<rect class="bg" width="760" height="520" rx="12"/>
+<rect class="key" x="110" y="20" width="180" height="44" rx="10"/>
+<text class="t" x="200.0" y="47.0" text-anchor="middle">USB stick</text>
+<rect class="box" x="470" y="20" width="180" height="44" rx="10"/>
+<text class="t" x="560.0" y="47.0" text-anchor="middle">Keeper Hub</text>
+<line class="life" x1="200" y1="64" x2="200" y2="500"/>
+<line class="life" x1="560" y1="64" x2="560" y2="500"/>
+<rect class="note" x="50" y="80" width="300" height="27" rx="6"/>
+<text class="l" x="200.0" y="100" text-anchor="middle">Boot: network lock first, then the settings</text>
+<polyline class="ln" points="200,140 560,140"/>
+<polygon class="ah" points="560,140 551.0,135.5 551.0,144.5"/>
+<text class="l" x="380.0" y="132" text-anchor="middle">signed heartbeat</text>
+<polyline class="ln dash" points="560,175 200,175"/>
+<polygon class="ah" points="200,175 209.0,179.5 209.0,170.5"/>
+<text class="l" x="380.0" y="167" text-anchor="middle">commands</text>
+<polyline class="ln" points="200,210 560,210"/>
+<polygon class="ah" points="560,210 551.0,205.5 551.0,214.5"/>
+<text class="l" x="380.0" y="202" text-anchor="middle">signed events</text>
+<rect class="note" x="450" y="230" width="220" height="27" rx="6"/>
+<text class="l" x="560.0" y="250" text-anchor="middle">The Hub cannot be reached</text>
+<polyline class="ln bad" points="200,290 530,290"/>
+<text class="l" x="380.0" y="282" text-anchor="middle">heartbeat fails</text>
+<text class="x" x="538" y="295" text-anchor="middle">✕</text>
+<rect class="note" x="50" y="310" width="300" height="42" rx="6"/>
+<text class="l" x="200.0" y="330" text-anchor="middle">Events wait on the stick. It retries less often</text>
+<text class="l" x="200.0" y="345" text-anchor="middle">and tells the contestant if it lasts.</text>
+<rect class="note" x="450" y="375" width="220" height="27" rx="6"/>
+<text class="l" x="560.0" y="395" text-anchor="middle">The Hub is back</text>
+<polyline class="ln" points="200,435 560,435"/>
+<polygon class="ah" points="560,435 551.0,430.5 551.0,439.5"/>
+<text class="l" x="380.0" y="427" text-anchor="middle">heartbeat</text>
+<polyline class="ln" points="200,475 560,475"/>
+<polygon class="ah" points="560,475 551.0,470.5 551.0,479.5"/>
+<text class="l" x="380.0" y="467" text-anchor="middle">waiting events, oldest first</text>
+</svg>

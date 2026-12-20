@@ -1,0 +1,21 @@
+! Keeper OS: fluxbox reads only root-owned files from /etc/ck (ck-session starts it with -rc). Nothing the
+! contestant writes changes the menu, the shortcuts or the panel.
+session.keyFile: /etc/ck/fluxbox/keys
+session.menuFile: /etc/ck/fluxbox/menu
+session.appsFile: /etc/ck/fluxbox/apps
+session.slitlistFile: /etc/ck/fluxbox/slitlist
+session.groupFile: /etc/ck/fluxbox/groups
+session.styleFile: /usr/share/fluxbox/styles/bloe
+session.styleOverlay: /etc/ck/fluxbox/overlay
+session.screen0.windowMenu: /etc/ck/fluxbox/windowmenu
+! The panel is tint2, which shows the recording indicator; fluxbox's own toolbar and its settings menu stay off.
+session.screen0.toolbar.visible: false
+session.screen0.workspaces: 1
+session.screen0.workspacewarping: false
+session.screen0.allowRemoteActions: false
+session.screen0.focusModel: ClickFocus
+session.screen0.windowPlacement: CascadePlacement
+session.screen0.defaultDeco: NORMAL
+session.screen0.fullMaximization: false
+session.screen0.titlebar.left:
+session.screen0.titlebar.right: Minimize Maximize Close

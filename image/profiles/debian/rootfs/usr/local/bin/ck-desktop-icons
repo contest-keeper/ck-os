@@ -1,0 +1,60 @@
+#!/bin/bash
+# idesk draws the desktop icons but does not read ~/Desktop, so its icon files are written from that folder, and
+# again when the folder changes. CK_ICON_DIRS and "--once" are for the test.
+folder=${HOME:?}/Desktop
+out=${HOME:?}/.idesktop
+icon_dirs=${CK_ICON_DIRS:-/usr/share/ck/icons /usr/share/pixmaps /usr/share/icons/hicolor/48x48/apps}
+fallback=${CK_FALLBACK_ICON:-/usr/share/ck/icons/file.png}
+
+quote() {
+  printf "'%s'" "${1//\'/\'\\\'\'}"
+}
+
+find_icon() { # NAME
+  local dir
+  [[ $1 == /*.png && -f $1 ]] && { printf '%s' "$1"; return; }
+  for dir in $icon_dirs; do
+    [[ -n $1 && -f $dir/$1.png ]] && { printf '%s' "$dir/$1.png"; return; }
+  done
+  printf '%s' "$fallback"
+}
+
+write_icons() {
+  local path name icon command n=0 column
+  mkdir -p "$out"
+  rm -f "${out:?}"/*.lnk
+  for path in "$folder"/*; do
+    # idesk reads one value per line, so a name with a line break cannot be shown.
+    [[ -e $path && $path != *$'\n'* ]] || continue
+    if [[ $path == *.desktop ]]; then
+      name=$(sed -n 's/^Name=//p' "$path" | head -n 1)
+      icon=$(find_icon "$(sed -n 's/^Icon=//p' "$path" | head -n 1)")
+      command="gio launch $(quote "$path")"
+    else
+      name=${path##*/}
+      icon=$fallback
+      command="thunar $(quote "$path")"
+    fi
+    column=$((n / 6))
+    printf 'table Icon\n  Caption: %s\n  Command: %s\n  Icon: %s\n  Width: 48\n  Height: 48\n  X: %d\n  Y: %d\nend\n' \
+      "${name:-${path##*/}}" "$command" "$icon" $((60 + column * 120)) $((30 + n % 6 * 100)) >"$out/$n.lnk"
+    n=$((n + 1))
+  done
+}
+
+if [[ ${1:-} == --once ]]; then
+  write_icons
+  exit
+fi
+seen=- idesk_pid=
+while xprop -root >/dev/null 2>&1; do
+  now=$(ls -l "$folder" 2>/dev/null)
+  if [[ $now != "$seen" ]] || ! kill -0 "$idesk_pid" 2>/dev/null; then
+    seen=$now
+    write_icons
+    [[ -z $idesk_pid ]] || kill "$idesk_pid" 2>/dev/null
+    idesk >/dev/null 2>&1 &
+    idesk_pid=$!
+  fi
+  sleep 3
+done

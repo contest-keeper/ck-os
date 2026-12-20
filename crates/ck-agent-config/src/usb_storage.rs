@@ -16,10 +16,10 @@ pub const BLOCK_USB_STORAGE: &str = "/etc/ck/block-usb-storage";
 pub(crate) const RULES: &str = "/run/udev/rules.d/60-ck-block-usb-storage.rules";
 
 /// Mount points checked in order when `/` itself sits on an `overlay` (`0:XX`) or virtual device
-/// with no direct USB parent. `/media/ck-ro` is the booted root partition moved aside by initramfs
+/// with no direct USB parent. `/mnt/ck-ro` is the booted root partition moved aside by initramfs
 /// (and dm-verity verified when enabled), so checking it first and stopping at the first match
 /// prevents a separate USB device mounted by label (e.g. `EFI`) from joining the allowlist.
-const FALLBACK_MOUNTS: [&str; 4] = ["/media/ck-ro", "/state", "/ck-config", "/boot/efi"];
+const FALLBACK_MOUNTS: [&str; 4] = ["/mnt/ck-ro", "/state", "/ck-config", "/boot/efi"];
 
 /// The USB devices (such as `1-2`) that the system's boot partitions sit behind, read from the
 /// kernel's links in `/sys`. Empty when the boot disk is not on USB (a virtual disk).

@@ -300,6 +300,20 @@ fn write_marker(path: &Path, text: &str) -> io::Result<()> {
     ck_agent_uplink::write_atomically(path, text.as_bytes()).map_err(io::Error::other)
 }
 
+/// What protects this boot, as the machine itself sees it. The boot tests read it from the serial report because the
+/// published image has no kernel console to show "Secure boot enabled".
+pub fn protection_check(protection: Protection) -> Check {
+    Check {
+        name: "protection".to_owned(),
+        ok: true,
+        detail: Some(format!(
+            "{:?}, secure boot {}, verity {}, signed UKI {}",
+            protection.boot_mode, protection.secure_boot, protection.verity, protection.signed_uki
+        )),
+        duration_ms: 0,
+    }
+}
+
 fn event_report(
     root: &Path,
     trigger: SelfTestTrigger,
@@ -330,18 +344,7 @@ fn event_report(
         }));
     }
     if let Some(protection) = health.protection {
-        checks.push(Check {
-            name: "protection".to_owned(),
-            ok: true,
-            detail: Some(format!(
-                "{:?}, secure boot {}, verity {}, signed UKI {}",
-                protection.boot_mode,
-                protection.secure_boot,
-                protection.verity,
-                protection.signed_uki
-            )),
-            duration_ms: 0,
-        });
+        checks.push(protection_check(protection));
     }
     SelfTestReport {
         trigger,
@@ -723,15 +726,19 @@ pub(crate) fn allowed_domains(root: &Path) -> Vec<String> {
 }
 
 /// The bookmark titles and home page the browser shows: from the Firefox policies, or on a Chromium
-/// image from the image's `20-ck-branding.json`.
+/// image the home page from the image's `20-ck-branding.json` and the titles from the profile template.
 fn firefox(root: &Path) -> (Vec<String>, Option<String>) {
     let chromium = root.join("etc/chromium/policies/managed/20-ck-branding.json");
     if let Some(json) = fs::read_to_string(chromium)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
     {
-        let titles = json["ManagedBookmarks"]
-            .as_array()
+        let bar = fs::read_to_string(root.join("etc/skel/.config/chromium/Default/Bookmarks"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+        let titles = bar
+            .as_ref()
+            .and_then(|json| json["roots"]["bookmark_bar"]["children"].as_array())
             .map_or_else(Vec::new, |list| {
                 list.iter()
                     .filter_map(|b| b["name"].as_str().map(str::to_owned))
@@ -783,9 +790,16 @@ mod tests {
         fs::create_dir_all(&managed).expect("folder");
         fs::write(
             managed.join("20-ck-branding.json"),
-            r#"{"ManagedBookmarks": [{"name": "Judge", "url": "https://j.example/"}], "HomepageLocation": "https://j.example/"}"#,
+            r#"{"HomepageLocation": "https://j.example/"}"#,
         )
         .expect("policy");
+        let profile = dir.path().join("etc/skel/.config/chromium/Default");
+        fs::create_dir_all(&profile).expect("profile");
+        fs::write(
+            profile.join("Bookmarks"),
+            r#"{"roots": {"bookmark_bar": {"children": [{"name": "Judge", "url": "https://j.example/"}]}}}"#,
+        )
+        .expect("bookmarks");
         assert_eq!(
             firefox(dir.path()),
             (
@@ -1000,6 +1014,17 @@ mod tests {
         fs::create_dir_all(&squid).expect("squid");
         fs::write(squid.join("acl_allowed_domains.txt"), ".judge.example\n").expect("acl");
         dir
+    }
+
+    #[test]
+    fn the_protection_check_says_what_the_boot_tests_look_for() {
+        let check = protection_check(Protection {
+            secure_boot: true,
+            verity: true,
+            ..Protection::default()
+        });
+        let detail = check.detail.expect("detail");
+        assert!(detail.contains("secure boot true, verity true, signed UKI false"));
     }
 
     fn find<'a>(checks: &'a [Check], name: &str) -> &'a Check {

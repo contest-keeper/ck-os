@@ -3,6 +3,11 @@
 # no picture the desktop keeps its own wallpaper. At login xfdesktop has no settings yet and setting them
 # at once changes nothing, so wait (up to two minutes) until they exist.
 picture=/etc/ck/team-wallpaper.png
+# The debian image has no xfdesktop: hsetroot paints the screen itself.
+if command -v hsetroot >/dev/null; then
+  [ -f "$picture" ] && exec hsetroot -cover "$picture"
+  exec hsetroot -solid '#2b4c6f'
+fi
 [ -f "$picture" ] || exit 0
 i=0
 while [ "$i" -lt 120 ]; do

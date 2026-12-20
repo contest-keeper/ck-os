@@ -2,7 +2,7 @@
 
 Run on Linux or WSL: python3 -m unittest discover -s tests -v
 openssl is the real one; everything that would change the machine (update-ca-certificates, runuser, chown,
-install, systemctl, timedatectl, keytool) is a stub that logs its call. This does not replace a booted image
+install, systemctl, chronyc, keytool) is a stub that logs its call. This does not replace a booted image
 (CK55 to CK58 in tools/qemu-smoke).
 """
 
@@ -52,9 +52,9 @@ class SquidCaTests(unittest.TestCase):
         # certgen makes the database folder it is told to (-s DIR), or fails.
         (self.bin / "runuser").write_text(STUB + ("exit 1\n" if certgen_fails else
                                                   'while [ $# -gt 0 ]; do [ "$1" = -s ] && mkdir -p "$2"; shift; done\n'))
-        # timedatectl says whether the clock is set.
-        (self.bin / "timedatectl").write_text(f"#!/bin/sh\necho {'yes' if synchronized else 'no'}\n")
-        (self.bin / "timedatectl").chmod(0o755)
+        # chronyc tracking says whether the clock is set.
+        (self.bin / "chronyc").write_text(f"#!/bin/sh\necho 'Leap status     : {'Normal' if synchronized else 'Not synchronised'}'\n")
+        (self.bin / "chronyc").chmod(0o755)
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CK_ROOT=str(self.root),
                    CK_CALLS=str(self.calls))
         return subprocess.run(["sh", str(self.root / "usr/local/sbin" / name), *args], env=env,

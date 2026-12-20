@@ -76,6 +76,17 @@ pub trait Executor {
         Err("this machine cannot take a picture of its screen".to_owned())
     }
 
+    /// A JPEG of the screen as it was at `at`, or as near to it as this machine can, and when it was
+    /// taken. By default a fresh [`Executor::picture`].
+    ///
+    /// # Errors
+    /// A short reason, shown in the log only.
+    fn picture_at(&self, at: Timestamp) -> Result<(Vec<u8>, Timestamp), String> {
+        let _ = at;
+        let jpeg = self.picture()?;
+        Ok((jpeg, Timestamp::from(time::OffsetDateTime::now_utc())))
+    }
+
     /// Checks the proxy's configuration and makes the proxy read it, for
     /// the allowed-sites actions.
     ///
@@ -309,7 +320,7 @@ impl Uplink {
         Ok(())
     }
 
-    /// Reports that the firewall blocked `what`: takes a picture of the screen at once, uploads it and queues a
+    /// Reports that the firewall blocked `what` at `at`: takes the picture of the screen at that moment, uploads it and queues a
     /// `network_alert` event that names the picture. The event is queued even when the picture could not be taken
     /// or sent (no screen, the Hub is away), without the picture, so the alert itself is never lost.
     ///
@@ -323,25 +334,27 @@ impl Uplink {
         what: &str,
         at: Timestamp,
     ) -> Result<(), Error> {
-        let screenshot = if self.enrolment_pending().unwrap_or(true) {
-            None
+        let (screenshot, screenshot_at) = if self.enrolment_pending().unwrap_or(true) {
+            (None, None)
         } else {
             // The picture is named like the one of a screenshot command, so the Hub finds it the same way.
             let id = alert_screenshot_id(kind, at);
-            match executor.picture().and_then(|jpeg| {
+            match executor.picture_at(at).and_then(|(jpeg, taken)| {
                 self.upload_screenshot(&id, &jpeg)
+                    .map(|()| taken)
                     .map_err(|e| e.to_string())
             }) {
-                Ok(()) => Some(ck_protocol::screenshot_file(&id)),
+                Ok(taken) => (Some(ck_protocol::screenshot_file(&id)), Some(taken)),
                 Err(error) => {
                     tracing::warn!("the alert has no picture: {error}");
-                    None
+                    (None, None)
                 }
             }
         };
         let alert = NetworkAlert {
             what: what.to_owned(),
             screenshot,
+            screenshot_at,
         };
         let payload = serde_json::to_value(&alert).expect("an alert always serializes");
         let (stick, boot) = self.identity();

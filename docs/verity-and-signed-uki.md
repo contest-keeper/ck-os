@@ -1,6 +1,10 @@
-# Read-only root with dm-verity and a signed UKI: design note (R2.2 spike)
+# Read-only root with dm-verity and a signed UKI: why
 
-Status: design only, nothing built. It needs a decision from the project owner (last section) before any work.
+**In short:** someone with the stick and another computer can change a normal image's files and boot it again. The protected image
+prevents that: its root is read-only and checked block by block, and the boot image is signed.
+
+Status: approved and built. What the build produces and what is tested: [protected-image.md](protected-image.md). This page keeps
+the reasoning behind the design.
 
 ## What it would buy
 

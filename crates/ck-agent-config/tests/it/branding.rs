@@ -322,9 +322,29 @@ fn damaged_firefox_policies_are_not_kept_as_the_images_baseline() {
 
 const CHROMIUM_BRANDING: &str = "etc/chromium/policies/managed/20-ck-branding.json";
 const IMAGE_CHROMIUM: &str = r#"{
-  "ManagedBookmarks": [{"name": "Documentation", "url": "file:///opt/ck-docs/index.html"}],
+  "EditBookmarksEnabled": false,
   "HomepageLocation": "about:blank"
 }"#;
+const SKEL_BOOKMARKS: &str = "etc/skel/.config/chromium/Default/Bookmarks";
+
+/// The entries on the bookmarks bar of the profile file the agent wrote, as (name, url).
+fn bar(dir: &TempDir, path: &str) -> Vec<(String, String)> {
+    let json: Value = serde_json::from_str(&read(dir, path)).expect("json");
+    assert!(json.get("checksum").is_none());
+    json["roots"]["bookmark_bar"]["children"]
+        .as_array()
+        .expect("children")
+        .iter()
+        .map(|b| {
+            // Straight on the bar: no folder between the bar and the bookmark.
+            assert_eq!(b["type"], "url");
+            (
+                b["name"].as_str().expect("name").to_owned(),
+                b["url"].as_str().expect("url").to_owned(),
+            )
+        })
+        .collect()
+}
 
 #[test]
 fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
@@ -339,14 +359,163 @@ fn sets_chromium_bookmarks_and_home_page_and_takes_them_away_again() {
 
     apply(&root).expect("apply");
     let json: Value = serde_json::from_str(&read(&dir, CHROMIUM_BRANDING)).expect("json");
-    assert_eq!(json["ManagedBookmarks"][0]["name"], "Judge");
-    assert_eq!(json["ManagedBookmarks"][1]["name"], "Documentation");
+    assert!(json.get("ManagedBookmarks").is_none());
+    assert_eq!(json["EditBookmarksEnabled"], false);
+    assert_eq!(
+        bar(&dir, SKEL_BOOKMARKS),
+        [
+            ("Judge".to_owned(), "https://judge.example/".to_owned()),
+            (
+                "Documentation".to_owned(),
+                "file:///opt/ck-docs/index.html".to_owned()
+            )
+        ]
+    );
     assert_eq!(json["HomepageLocation"], "https://judge.example/");
     assert_eq!(json["RestoreOnStartupURLs"][0], "https://judge.example/");
+    only_json_files_in_the_policy_folder(&dir);
 
     fs::write(dir.path().join("ck-config/config.json"), settings("{}")).expect("settings");
     apply(&root).expect("apply with nothing");
     assert_eq!(read(&dir, CHROMIUM_BRANDING), IMAGE_CHROMIUM);
+    only_json_files_in_the_policy_folder(&dir);
+}
+
+/// Settings for a contest on `platform` with `id`, whose judge site is allowed when `allowed` says so.
+fn contest_settings(platform: &str, id: &str, allowed: &str, bookmarks: &str) -> String {
+    let contest = serde_json::json!({ "name": "Round <5> \"final\"", "platform": platform, "contest_id": id });
+    settings(&format!(r#"{{"bookmarks": {bookmarks}}}"#)).replacen(
+        "\"team\"",
+        &format!("\"contest\": {contest}, \"allowed_domains\": [\"{allowed}\"], \"team\""),
+        1,
+    )
+}
+
+fn chromium_bookmarks(chosen: &str) -> Vec<(String, String)> {
+    let (dir, root) = stick(chosen);
+    let file = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    fs::write(&file, IMAGE_CHROMIUM).expect("image policies");
+    apply(&root).expect("apply");
+    bar(&dir, SKEL_BOOKMARKS)
+}
+
+#[test]
+fn the_contest_is_always_the_first_bookmark_on_the_bar() {
+    // No admin bookmarks at all: the contest still gets one.
+    let list = chromium_bookmarks(&contest_settings(
+        "codeforces",
+        "2042",
+        ".codeforces.com",
+        "[]",
+    ));
+    assert_eq!(
+        list,
+        [
+            (
+                "Codeforces".to_owned(),
+                "https://codeforces.com/contest/2042".to_owned()
+            ),
+            (
+                "Documentation".to_owned(),
+                "file:///opt/ck-docs/index.html".to_owned()
+            )
+        ]
+    );
+
+    // Forge's copy of the same page is not listed twice, the admin's own stay after it, and a title with
+    // quotes and markup comes back unchanged.
+    let forge = r#"[{"title": "Wiki \"x\" <b>", "url": "https://wiki.example/"}, {"title": "VJudge", "url": "https://vjudge.net/contest/77"}]"#;
+    let list = chromium_bookmarks(&contest_settings("vjudge", "77", "vjudge.net", forge));
+    assert_eq!(
+        list,
+        [
+            (
+                "VJudge".to_owned(),
+                "https://vjudge.net/contest/77".to_owned()
+            ),
+            (
+                "Wiki \"x\" <b>".to_owned(),
+                "https://wiki.example/".to_owned()
+            ),
+            (
+                "Documentation".to_owned(),
+                "file:///opt/ck-docs/index.html".to_owned()
+            )
+        ]
+    );
+}
+
+#[test]
+fn no_contest_bookmark_for_a_hostile_id_another_judge_or_a_site_that_is_not_allowed() {
+    for (platform, id, allowed) in [
+        ("codeforces", "1/../../evil", ".codeforces.com"),
+        ("codeforces", "1?x=\"<script>", ".codeforces.com"),
+        ("codeforces", "", ".codeforces.com"),
+        ("kilonova", "12", ".kilonova.ro"),
+        ("codeforces", "2042", ".cppreference.com"),
+        ("codeforces", "2042", "evilcodeforces.com"),
+    ] {
+        let list = chromium_bookmarks(&contest_settings(platform, id, allowed, "[]"));
+        assert_eq!(list.len(), 1, "{platform} {id} {allowed}");
+        assert_eq!(list[0].0, "Documentation");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_contestants_home_gets_the_file_and_a_linked_profile_folder_is_not_followed() {
+    let chosen = contest_settings("codeforces", "2042", ".codeforces.com", "[]");
+    let (dir, root) = stick(&chosen);
+    let managed = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(managed.parent().expect("parent")).expect("folder");
+    fs::write(&managed, IMAGE_CHROMIUM).expect("image policies");
+    fs::create_dir_all(dir.path().join("home/contestant")).expect("home");
+    fs::write(
+        dir.path().join("etc/passwd"),
+        "contestant:x:1000:1000::/home/contestant:/bin/bash\n",
+    )
+    .expect("passwd");
+    apply(&root).expect("apply");
+    let home_file = "home/contestant/.config/chromium/Default/Bookmarks";
+    assert_eq!(bar(&dir, home_file)[0].0, "Codeforces");
+
+    // The contestant swaps the profile folder for a link elsewhere: nothing is written through it.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("elsewhere");
+    fs::remove_dir_all(dir.path().join("home/contestant/.config")).expect("remove");
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("home/contestant/.config"))
+        .expect("link");
+    apply(&root).expect("apply again");
+    assert_eq!(fs::read_dir(&elsewhere).expect("dir").count(), 0);
+}
+
+/// Chromium reads every file of its policy folder as JSON and the later name wins, so the image's copy kept as
+/// `20-ck-branding.json.ck-image` overrode the bookmarks and home page on the stick.
+fn only_json_files_in_the_policy_folder(dir: &TempDir) {
+    let managed = dir.path().join("etc/chromium/policies/managed");
+    for entry in fs::read_dir(managed).expect("folder") {
+        let path = entry.expect("entry").path();
+        assert!(
+            path.extension().is_some_and(|ext| ext == "json"),
+            "{} would be read as a policy",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn an_image_copy_left_next_to_the_policy_by_an_older_agent_is_moved_away() {
+    let chosen = r#"{"bookmarks": [{"title": "Judge", "url": "https://judge.example/"}]}"#;
+    let (dir, root) = stick(&settings(chosen));
+    let file = dir.path().join(CHROMIUM_BRANDING);
+    fs::create_dir_all(file.parent().expect("parent")).expect("folder");
+    fs::write(&file, IMAGE_CHROMIUM).expect("image policies");
+    fs::write(format!("{}.ck-image", file.display()), IMAGE_CHROMIUM).expect("old copy");
+
+    apply(&root).expect("apply");
+    only_json_files_in_the_policy_folder(&dir);
+    assert_eq!(bar(&dir, SKEL_BOOKMARKS)[0].0, "Judge");
 }
 
 #[test]

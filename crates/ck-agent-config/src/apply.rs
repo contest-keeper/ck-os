@@ -250,9 +250,22 @@ fn keyfile_value(value: &str) -> String {
     out
 }
 
+/// Where the copies of the image's files that live in Chromium's policy folder are kept.
+const CHROMIUM_COPIES: &str = "/etc/ck/image-copies";
+
+/// Where `suffix` (`.ck-image` or `.ck-image-absent`) of `absolute` is kept. Chromium reads EVERY file in its
+/// policy folder as JSON, not only `*.json`, and a later name wins: a `20-ck-branding.json.ck-image` next to the
+/// branding file would override it with the image's bookmarks and home page. Those copies live elsewhere.
+pub(crate) fn copy_path(absolute: &str, suffix: &str) -> String {
+    match absolute.strip_prefix(crate::branding::CHROMIUM_POLICY_DIR) {
+        Some(name) if name.starts_with('/') => format!("{CHROMIUM_COPIES}{name}{suffix}"),
+        _ => format!("{absolute}{suffix}"),
+    }
+}
+
 /// Where the image's own version of a file the settings can change is kept, the first time it is changed.
 pub(crate) fn image_copy_path(absolute: &str) -> String {
-    format!("{absolute}.ck-image")
+    copy_path(absolute, ".ck-image")
 }
 
 /// Like `Path::exists`, but an error other than "not there" is reported instead of read as "not there".
@@ -263,7 +276,7 @@ fn exists(root: &Root, absolute: &str) -> Result<bool, Error> {
 }
 
 pub(crate) fn image_absent_path(absolute: &str) -> String {
-    format!("{absolute}.ck-image-absent")
+    copy_path(absolute, ".ck-image-absent")
 }
 
 /// Keeps the image's own version of `absolute` before the settings first replace it, so a setting that

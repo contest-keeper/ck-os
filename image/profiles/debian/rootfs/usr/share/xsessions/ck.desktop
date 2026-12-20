@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Keeper OS
+Exec=/usr/local/bin/ck-session

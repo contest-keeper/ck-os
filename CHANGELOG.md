@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.7.0](https://github.com/contest-keeper/ck-os/compare/v0.6.0...v0.7.0) (2026-12-20)
+
+
+### Features
+
+* add compressed swap in memory on the debian image ([#369](https://github.com/contest-keeper/ck-os/issues/369)) ([42cd333](https://github.com/contest-keeper/ck-os/commit/42cd333277e4be8d81242538158b53210d88e48e))
+* leave firmware no computer can load out of the debian image ([#371](https://github.com/contest-keeper/ck-os/issues/371)) ([85c4f7d](https://github.com/contest-keeper/ck-os/commit/85c4f7d00a81f83cd6496b181ffcaa9348e52508))
+* log sec-fetch headers in the proxy log and the network report ([#354](https://github.com/contest-keeper/ck-os/issues/354)) ([d1caa82](https://github.com/contest-keeper/ck-os/commit/d1caa8225010ab8f893549d3108f191126e2da0e))
+* put the contest first in the chromium bookmarks ([#360](https://github.com/contest-keeper/ck-os/issues/360)) ([8e169c4](https://github.com/contest-keeper/ck-os/commit/8e169c4b1a9f80a0544e36b1af6b537bc64663f3))
+* replace the xfce session with fluxbox on the debian image ([#373](https://github.com/contest-keeper/ck-os/issues/373)) ([9485809](https://github.com/contest-keeper/ck-os/commit/94858097d1713009b4944c30741cd0e562783803))
+* report the laptop battery in the heartbeat ([#356](https://github.com/contest-keeper/ck-os/issues/356)) ([f5d0b8a](https://github.com/contest-keeper/ck-os/commit/f5d0b8a8e091515343e4b7fd287d4b4211d42832))
+* show chromium bookmarks directly on the bookmarks bar ([#364](https://github.com/contest-keeper/ck-os/issues/364)) ([d1ecef9](https://github.com/contest-keeper/ck-os/commit/d1ecef95d8be6b6b2db4b0b6d25da6ac92601851))
+* show the laptop battery level in the desktop panel ([#361](https://github.com/contest-keeper/ck-os/issues/361)) ([f03527a](https://github.com/contest-keeper/ck-os/commit/f03527a512255cee85e09901d67f784ecf0ef585))
+* show the privacy and welcome notices in the gtk 3 messages window ([#368](https://github.com/contest-keeper/ck-os/issues/368)) ([676e9bf](https://github.com/contest-keeper/ck-os/commit/676e9bf5a0f1173fd9e1e5ce7853435f7124b0e2))
+* store the read-only root compressed as squashfs ([#370](https://github.com/contest-keeper/ck-os/issues/370)) ([5e8b0f5](https://github.com/contest-keeper/ck-os/commit/5e8b0f5b45c2e0937f8a14508e631a4db226b3a1))
+* upload active evidence log snapshots during the contest ([#353](https://github.com/contest-keeper/ck-os/issues/353)) ([4a46f18](https://github.com/contest-keeper/ck-os/commit/4a46f1854712c31bb6fdfe3f000a9a4b61c40a01))
+
+
+### Bug Fixes
+
+* boot the stick through Debian's signed files on Secure Boot laptops ([#350](https://github.com/contest-keeper/ck-os/issues/350)) ([8d2455e](https://github.com/contest-keeper/ck-os/commit/8d2455eb26816a48bca7b2edfc97279ff80c3bd3))
+* clearer messages and prompts on the stick ([#343](https://github.com/contest-keeper/ck-os/issues/343)) ([55fe3a9](https://github.com/contest-keeper/ck-os/commit/55fe3a97bb02626305b7ee88c91ef5ae53210693))
+* copy, paste and split screen on the stick's desktop ([#349](https://github.com/contest-keeper/ck-os/issues/349)) ([a085ef5](https://github.com/contest-keeper/ck-os/commit/a085ef5954b3622b9e9556a9abcdec2f2aa4f706))
+* count a host-bus hotkey input without typing keys as built in ([#362](https://github.com/contest-keeper/ck-os/issues/362)) ([19d8739](https://github.com/contest-keeper/ck-os/commit/19d8739171f5d9383751877ecc632577e25c055a))
+* give the toram boot test guest 12 GiB ([#345](https://github.com/contest-keeper/ck-os/issues/345)) ([36aca5d](https://github.com/contest-keeper/ck-os/commit/36aca5d314dd228a5708944c8e2da2d7614a5823))
+* keep the laptop fingerprint across a reboot or power loss ([#355](https://github.com/contest-keeper/ck-os/issues/355)) ([9cbd126](https://github.com/contest-keeper/ck-os/commit/9cbd12617c4b3912dc3b77e4ab35d1cca26a258c))
+* keep the stick from writing the host hardware clock ([#365](https://github.com/contest-keeper/ck-os/issues/365)) ([41c6386](https://github.com/contest-keeper/ck-os/commit/41c638606aa56c69257e96b3c1d9d902cab957c7))
+* make contest notices expire and replace instead of stacking ([#363](https://github.com/contest-keeper/ck-os/issues/363)) ([541d417](https://github.com/contest-keeper/ck-os/commit/541d417d9492437b0119be8d9465b9a840152fb8))
+* mark the boot stick and built-in parts in the device report ([#358](https://github.com/contest-keeper/ck-os/issues/358)) ([bdd7fdd](https://github.com/contest-keeper/ck-os/commit/bdd7fdd7e2e6b2abfe1641dbadf55a93971e94de))
+* scroll touchpads like windows, content follows the fingers ([#357](https://github.com/contest-keeper/ck-os/issues/357)) ([1552e4f](https://github.com/contest-keeper/ck-os/commit/1552e4fa4d022db36c37c293da182a8f8da3ae67))
+* stick test fixes and bookmarks ([#347](https://github.com/contest-keeper/ck-os/issues/347)) ([b4ab574](https://github.com/contest-keeper/ck-os/commit/b4ab574a0a50ff7cccd44f1963d2f4a6c538ddbc))
+* take the alert picture from the moment of the request ([#359](https://github.com/contest-keeper/ck-os/issues/359)) ([8adc3da](https://github.com/contest-keeper/ck-os/commit/8adc3daf7e6ed6794a2295b22f5a248f4537b055))
+* tell the contestant when the offline documentation could not be prepared ([#351](https://github.com/contest-keeper/ck-os/issues/351)) ([a5751fd](https://github.com/contest-keeper/ck-os/commit/a5751fddd80b7d2754b18593711a533930952d2c))
+
 ## [0.6.0](https://github.com/contest-keeper/ck-os/compare/v0.5.0...v0.6.0) (2026-12-14)
 
 

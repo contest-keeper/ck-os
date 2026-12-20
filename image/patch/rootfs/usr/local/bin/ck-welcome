@@ -3,9 +3,18 @@
 set -euo pipefail
 
 root=${CK_ROOT:-}
+# GTK 3 like Messages, so it shares its memory (20 MB against 94 MB for zenity 4). A patched image may lack it.
+text_info=(zenity --text-info)
+[[ -x $root/usr/local/bin/ck-messages ]] && text_info=("$root/usr/local/bin/ck-messages" --notice)
 text=$root/etc/ck/welcome.txt
 title_file=$root/etc/ck/welcome-title
 
+# ck-agent leaves this when it refused the settings file; the contestant must not sit in a half-set-up contest unaware.
+refused=$root/run/ck/settings-refused
+if [[ -s $refused ]]; then
+  "${text_info[@]}" --title="Please tell an organiser" --filename="$refused" --width=640 --height=300 \
+    --ok-label=Continue || true
+fi
 "$(dirname -- "$0")/ck-privacy" || true
 [[ -s $text ]] || exit 0
 
@@ -13,4 +22,4 @@ title=Welcome
 if [[ -s $title_file ]]; then
   title=$(head -n 1 "$title_file")
 fi
-exec zenity --text-info --title="$title" --filename="$text" --width=640 --height=420 --ok-label=Continue
+exec "${text_info[@]}" --title="$title" --filename="$text" --width=640 --height=420 --ok-label=Continue

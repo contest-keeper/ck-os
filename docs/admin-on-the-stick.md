@@ -1,6 +1,7 @@
 # Admin on the stick
 
-There is no remote access to a stick. The admin walks to the machine and uses the local `admin` account.
+**In short:** an organizer can sign in on the stick itself as `admin`, with the password set in Forge, to fix
+Wi-Fi or Bluetooth on the spot. There is no remote access to a stick.
 
 ## Logging in
 
@@ -13,7 +14,6 @@ There is no remote access to a stick. The admin walks to the machine and uses th
 
 The contestant cannot become admin: the account has a password, the D-Bus rule `ck-lightdm.conf` stops the contestant from
 switching straight into an open admin session, and there is no TTY switch (threat row 11).
-Nothing was changed for this; the path already existed. It is read from the configuration, not yet tried on a booted stick.
 
 ## Stick Settings
 
@@ -28,4 +28,5 @@ Overrides contract (root-only folder `/var/lib/ck/overrides`, mode 0700):
 - `wifi`: a marker. The network is the NetworkManager connection `ck-wifi-local` (autoconnect priority 100, above `ck-wifi`).
 - Reset deletes both files and `ck-wifi-local`, then sets Bluetooth as the signed settings say.
 
-On an image built with `--read-only-root` the memory layer is lost at every boot, so overrides last only until the next restart.
+On an image built with `--read-only-root`, `/var` lasts across reboots but `/etc` is a memory layer: the Bluetooth choice is kept, while the
+saved Wi-Fi network (`/etc/NetworkManager/system-connections/ck-wifi-local.nmconnection`) is gone after a restart.

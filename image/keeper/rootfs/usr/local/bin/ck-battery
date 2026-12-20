@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Text for the panel's battery item (xfce4-genmon-plugin): the laptop's charge and whether it is plugged in.
+# A computer without a battery gets an empty item.
+supplies=${CK_POWER_SUPPLY:-/sys/class/power_supply}
+for supply in "$supplies"/*; do
+  # scope Device is the battery of a wireless mouse or keyboard, not the laptop's own.
+  [[ $(cat "$supply/type" 2>/dev/null) == Battery && $(cat "$supply/scope" 2>/dev/null) != Device ]] || continue
+  # shortcut: reads only the capacity file, which every current laptop driver has; add energy_now/energy_full if one lacks it.
+  capacity=$(cat "$supply/capacity" 2>/dev/null) || continue
+  [[ $capacity =~ ^[0-9]+$ ]] || continue
+  case $(cat "$supply/status" 2>/dev/null) in
+    Charging) echo "<txt>Battery $capacity% (charging)</txt>" ;;
+    # Many laptops stop charging below 100% on purpose and report "Not charging" while on the charger.
+    Full | "Not charging") echo "<txt>Battery $capacity% (plugged in)</txt>" ;;
+    *)
+      if ((capacity <= 20)); then
+        echo "<txt><span foreground='#d92d20'>Battery $capacity% (low)</span></txt>"
+      else
+        echo "<txt>Battery $capacity%</txt>"
+      fi
+      ;;
+  esac
+  exit 0
+done
+# An empty answer makes genmon 4.1 show an error, so say "nothing" explicitly.
+echo "<txt> </txt>"

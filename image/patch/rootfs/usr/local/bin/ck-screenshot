@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One picture of the screen as a JPEG on standard output, for the Hub's screenshot command. Runs as root from
-# ck-agent; the agent takes the picture only for a signed command.
+# One picture of the screen as a JPEG on standard output, for the Hub's screenshot command and the alerts. Runs as
+# root from ck-agent; a picture leaves the stick only for a signed command or an alert.
 set -euo pipefail
 export DISPLAY=:0
 # The X server's auth file: whatever Xorg was started with (-auth), else LightDM's usual place (as in ck-recorder).
@@ -11,4 +11,11 @@ for file in "$auth" /var/run/lightdm/root/$DISPLAY /run/lightdm/root/$DISPLAY; d
     break
   fi
 done
-exec ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -draw_mouse 1 -i "$DISPLAY" -frames:v 1 -q:v 5 -c:v mjpeg -f image2pipe -
+# --every-second: one picture a second until stopped, for the agent's memory of the last seconds before an alert.
+# Each picture is flushed whole, so the agent does not get it a second late with the next one.
+if [[ ${1-} == --every-second ]]; then
+  pictures=(-framerate 1 -i "$DISPLAY" -flush_packets 1)
+else
+  pictures=(-i "$DISPLAY" -frames:v 1)
+fi
+exec ffmpeg -hide_banner -loglevel error -nostdin -f x11grab -draw_mouse 1 "${pictures[@]}" -q:v 5 -c:v mjpeg -f image2pipe -

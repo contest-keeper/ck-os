@@ -4,24 +4,20 @@ name: Image profile boot test
 # more with the full checks suite (CK1 and up, tools/qemu-smoke checks), which is the only place the checks run in CI.
 # The protected variants (read-only root, dm-verity, signed boot image; docs/protected-image.md) are built on Debian,
 # which is quicker, with a signing key made inside the job and thrown away with it, and are booted in UEFI only.
+# debian-verity and debian-published boot with Secure Boot and only Microsoft's keys: the path of the published image.
 # It never publishes: no environment, no cloud sign-in, and the image carries the CI test key and an empty root
 # password (--debug-login), so it must never leave the job.
 # The same paths run on pushes to develop, so a merge that breaks a check shows up there too.
 on:
+  # No paths filter here: a required check must report on every pull request. The "changes" job applies the same paths.
   pull_request:
-    paths:
-      - '.github/workflows/image-profiles.yml'
-      - 'image/**'
-      - 'tools/build-image'
-      - 'tools/qemu-smoke'
-      - 'tools/perf-guest.sh'
-      - 'tools/ci-test-config-keys'
   push:
     branches: [develop]
     paths:
       - '.github/workflows/image-profiles.yml'
       - 'image/**'
       - 'tools/build-image'
+      - 'tools/prune-firmware'
       - 'tools/qemu-smoke'
       - 'tools/perf-guest.sh'
       - 'tools/ci-test-config-keys'
@@ -40,7 +36,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        # On a pull request the checkout is the merge commit, so its first parent is the base branch.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] ||
+            git diff --name-only HEAD^1 HEAD | grep -E '^(image/|\.github/workflows/image-profiles\.yml$|tools/(build-image|prune-firmware|qemu-smoke|perf-guest\.sh|ci-test-config-keys)$)' > /dev/null; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-agent:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -89,10 +106,11 @@ jobs:
             profile: debian
             checks: false
             build: --verity
-            modes: verity tamper
+            # Secure Boot with only Microsoft's keys: the signed GRUB path a laptop takes (no signing key, no enrolment).
+            modes: verity-sb tamper-sb
             # The same memory as debian-toram's timing run, so the two can be compared.
             perf: true
-            perf_mem: 10240
+            perf_mem: 12288
           # The root copied into memory at boot. verity (3 GiB) checks the fallback to the stick.
           - name: debian-toram
             profile: debian
@@ -100,7 +118,15 @@ jobs:
             build: --toram
             modes: toram tamper-toram verity
             perf: true
-            perf_mem: 10240
+            perf_mem: 12288
+          # Built as keeper-image.yml builds the published image (--verity, no debug flags, no signing key) and booted
+          # as a normal laptop boots it: Secure Boot on, only Microsoft's keys, the self-test report on the serial port.
+          - name: debian-published
+            profile: debian
+            checks: false
+            build: --verity
+            published: true
+            modes: report
           - name: debian-signed
             profile: debian
             checks: false
@@ -119,7 +145,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring \
-            cryptsetup-bin systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
+            cryptsetup-bin squashfs-tools systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
       - name: Set the download cache folder
         run: echo "CK_CACHE=$RUNNER_TEMP/ck-os-build" >> "$GITHUB_ENV"
       # Restore only: keeper-image.yml, which publishes, is the one writer of these caches. Saving here would put
@@ -132,6 +158,8 @@ jobs:
       - name: Build the image
         env:
           BUILD_ARGS: ${{ matrix.build }}
+          # The published image has no root shell and no serial console.
+          DEBUG_ARGS: ${{ matrix.published && ' ' || '--serial-console --debug-login' }}
         run: |
           mkdir -p "$RUNNER_TEMP/image" "$CK_CACHE"
           # A build that hangs gives no log. After 25 minutes (a build takes 5 to 15) print what is running, so the
@@ -163,9 +191,10 @@ jobs:
               args+=("$arg")
             fi
           done
+          # shellcheck disable=SC2086 # DEBUG_ARGS is two flags or blank
           sudo env CK_CACHE="$CK_CACHE" CK_MIRROR="${{ matrix.mirror }}" tools/build-image --profile "${{ matrix.profile }}" --no-compress --out "$RUNNER_TEMP/image" \
             --agent "$PWD/target/x86_64-unknown-linux-musl/release/ck-agent" \
-            --config-public-keys tools/ci-test-config-keys --serial-console --debug-login "${args[@]}"
+            --config-public-keys tools/ci-test-config-keys $DEBUG_ARGS "${args[@]}"
           kill "$watchdog" 2>/dev/null || true
           wait "$watchdog" 2>/dev/null || true
       - name: Boot in QEMU
@@ -181,7 +210,7 @@ jobs:
             sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "${boot_modes[0]}" "$timeout"
             exit $?
           fi
-          # A toram guest takes 10 GiB of the runner's 16, so those boots run one after another.
+          # A toram guest takes 12 GiB of the runner's 16, so those boots run one after another.
           if [[ $MODES == *toram* ]]; then
             failed=0
             for mode in "${boot_modes[@]}"; do
@@ -197,7 +226,7 @@ jobs:
           pids=()
           for mode in "${boot_modes[@]}"; do
             timeout=360
-            [[ $mode == refused || $mode == tamper ]] && timeout=150
+            [[ $mode == refused || $mode == tamper* ]] && timeout=150
             {
               sudo env CK_UKI_CERT="$RUNNER_TEMP/uki.crt" tools/qemu-smoke "$image" "$mode" "$timeout"
             } >"$log_dir/$mode.log" 2>&1 &
@@ -228,4 +257,25 @@ jobs:
         if: matrix.perf
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
+          # The download is the image compressed as tools/build-image does it (the builds here skip that step).
+          echo "download size (.img.zst): $(sudo zstd -T0 -12 -c "$image" | wc -c) bytes"
           sudo env CK_SMOKE_MEM="${{ matrix.perf_mem }}" tools/qemu-smoke "$image" perf 1200
+
+  # The one check to require in the develop ruleset. It always reports: passes when the image jobs passed, or when no
+  # image path changed (they were skipped on purpose); fails when any of them failed, was cancelled or never ran.
+  gate:
+    name: Image profiles gate
+    if: always()
+    needs: [changes, build-agent, profile]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          IMAGE: ${{ needs.changes.outputs.image }}
+          BUILD_AGENT: ${{ needs.build-agent.result }}
+          PROFILE: ${{ needs.profile.result }}
+        run: |
+          [ "$CHANGES" = success ] || { echo "path check: $CHANGES"; exit 1; }
+          [ "$IMAGE" = true ] || { echo "no image path changed, nothing to boot"; exit 0; }
+          echo "build-agent: $BUILD_AGENT, profile: $PROFILE"
+          [ "$BUILD_AGENT" = success ] && [ "$PROFILE" = success ]

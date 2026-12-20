@@ -19,9 +19,12 @@ STATE_UUID=6b8a1c10-0000-4c4b-8000-0000000000a5
 STATE_HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b5
 VERITY_SALT=6b8a1c10000000004c4b8000000000b66b8a1c10000000004c4b8000000000b6 # fixed, so the same root gives the same root hash
 VERITY_UUID=6b8a1c10-0000-4c4b-8000-0000000000b6
+BOOT_GUID=6b8a1c10-0000-4c4b-8000-000000000007
+BOOT_UUID=6b8a1c10-0000-4c4b-8000-0000000000b7
+BOOT_HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000c7
 HASH_GUID=6b8a1c10-0000-4c4b-8000-000000000006
 HASH_SIZE=96MiB # a SHA-256 hash tree over 7 GiB of 4 KiB blocks needs about 57 MB
-ROOT_SIZE=7GiB # the fixed root partition of a --read-only-root image; the state partition takes the rest. 6 GiB ran out on the Ubuntu-based profiles
+BOOT_SIZE=256MiB # CKBOOT of a --read-only-root image: GRUB cannot read the compressed root, so /boot has its own ext4
 HASH_SEED=6b8a1c10-0000-4c4b-8000-0000000000b4
 ESP_SERIAL=6B8A0002
 CFG_SERIAL=6B8A0003
@@ -259,6 +262,10 @@ if [[ $EUID -ne 0 ]]; then
   echo "run as root" >&2
   exit 1
 fi
+if [[ $READ_ONLY_ROOT -eq 1 ]] && ! command -v mksquashfs >/dev/null; then
+  echo "ERROR: mksquashfs is needed for --read-only-root (package squashfs-tools)" >&2
+  exit 1
+fi
 if [[ -n $UKI_KEY || -n $UKI_CERT ]]; then
   # A signed boot image only means something around a verity root: it pins the root hash on the command line.
   if [[ $VERITY -ne 1 || -z $UKI_KEY || -z $UKI_CERT || ! -r $UKI_KEY || ! -r $UKI_CERT ]]; then
@@ -299,7 +306,7 @@ LOOP=
 cleanup() {
   set +e
   rm -rf "$WORK"
-  for m in dev/pts dev proc sys run boot/efi; do umount "$MNT/$m" 2>/dev/null; done
+  for m in dev/pts dev proc sys run boot/efi boot; do umount "$MNT/$m" 2>/dev/null; done
   [[ -n ${STATE_MNT:-} ]] && umount "$STATE_MNT" 2>/dev/null
   [[ -n ${ESP_MNT:-} ]] && umount "$ESP_MNT" 2>/dev/null && rmdir "$ESP_MNT" 2>/dev/null
   umount "$MNT" 2>/dev/null
@@ -324,34 +331,49 @@ if [[ -n $CONFIG_PUBLIC_KEYS ]] && grep -aFq 'Unpacks signed archives (offline d
   config_size=576MiB
   config_fat=32
 fi
-# A --read-only-root image has a fixed-size root (never written after the build, so it can be checked and mounted
-# read-only) and a last partition CKSTATE that holds what must survive a reboot and grows to fill the stick.
-root_line="type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ROOT_GUID"
-state_line=
-if [[ $READ_ONLY_ROOT -eq 1 ]]; then
-  root_line="size=$ROOT_SIZE, $root_line, name=CKROOT"
-  state_line="type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$STATE_GUID, name=CKSTATE"
-fi
-# The state partition is last so it can grow; the verity hash tree sits between it and the root.
-STATE_PART=5
+# A --read-only-root image keeps its root compressed (squashfs) in a partition of exactly that size, /boot in a CKBOOT
+# partition that GRUB can read, and a last partition CKSTATE that holds what must survive a reboot and grows to fill
+# the stick. The system is first built in an ext4 partition where CKROOT will be, on an image with room to spare; when
+# the root's size is known the table is written again (see "compressed root" below).
+ROOT_NUM=4
+STATE_PART=
 HASH_PART=
-if [[ $VERITY -eq 1 ]]; then
-  root_line="$root_line
-size=$HASH_SIZE, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$HASH_GUID, name=CKVERITY"
+BOOT_PART=
+if [[ $READ_ONLY_ROOT -eq 1 ]]; then
+  BOOT_PART=4
+  ROOT_NUM=5
   STATE_PART=6
-  HASH_PART=5
 fi
-{
-  cat <<EOF
+if [[ $VERITY -eq 1 ]]; then
+  HASH_PART=6
+  STATE_PART=7
+fi
+# partition_table ROOT_SIZE: writes the table; an empty size means "the rest of the image" and nothing after the root.
+partition_table() {
+  local root_size=${1:+size=$1, }
+  {
+    cat <<EOF
 label: gpt
 label-id: $DISK_GUID
 size=1MiB, type=21686148-6449-6E6F-744E-656564454649, uuid=6b8a1c10-0000-4c4b-8000-000000000000
 size=128MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, uuid=$ESP_GUID
 size=$config_size, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, uuid=$CFG_GUID, name=CKCONFIG
-$root_line
 EOF
-  [[ -z $state_line ]] || echo "$state_line"
-} | sfdisk "$IMG"
+    if [[ $READ_ONLY_ROOT -eq 0 ]]; then
+      echo "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ROOT_GUID"
+    else
+      echo "size=$BOOT_SIZE, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$BOOT_GUID, name=CKBOOT"
+      echo "${root_size}type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$ROOT_GUID, name=CKROOT"
+      if [[ -n $1 ]]; then
+        [[ $VERITY -eq 0 ]] || echo "size=$HASH_SIZE, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$HASH_GUID, name=CKVERITY"
+        echo "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, uuid=$STATE_GUID, name=CKSTATE"
+      fi
+    fi
+  } | sfdisk "$IMG"
+}
+# The temporary build root must hold the uncompressed system, which the finished image does not.
+[[ $READ_ONLY_ROOT -eq 0 ]] || truncate -s +2G "$IMG"
+partition_table ""
 LOOP=$(losetup --find --show --partscan "$IMG")
 mkfs.vfat -F 32 -n EFI -i "$ESP_SERIAL" "${LOOP}p2" >/dev/null
 mkfs.vfat -F "$config_fat" -n CKCONFIG -i "$CFG_SERIAL" "${LOOP}p3" >/dev/null
@@ -365,17 +387,19 @@ fi
 # nothing to scan at boot): ck-quota caps the contestant's disk use. That is CKSTATE on a --read-only-root image,
 # and CKROOT otherwise.
 ROOT_QUOTA=(-E "hash_seed=$HASH_SEED,quotatype=usrquota" -O quota)
-STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota" -O quota)
+STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota,lazy_itable_init=0" -O quota)
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   ROOT_QUOTA=(-E hash_seed="$HASH_SEED")
+  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKBOOT -U "$BOOT_UUID" -E hash_seed="$BOOT_HASH_SEED" "${LOOP}p$BOOT_PART"
 fi
-E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" "${ROOT_QUOTA[@]}" "${LOOP}p4"
-if [[ $READ_ONLY_ROOT -eq 1 ]]; then
-  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" "${STATE_QUOTA[@]}" "${LOOP}p$STATE_PART"
-fi
+E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKROOT -U "$ROOT_UUID" "${ROOT_QUOTA[@]}" "${LOOP}p$ROOT_NUM"
 
 echo "== mount and install base system"
-mount "${LOOP}p4" "$MNT"
+mount "${LOOP}p$ROOT_NUM" "$MNT"
+if [[ $READ_ONLY_ROOT -eq 1 ]]; then
+  mkdir -p "$MNT/boot"
+  mount "${LOOP}p$BOOT_PART" "$MNT/boot"
+fi
 mkdir -p "$MNT/boot/efi"
 BROWSER_DEB=
 if [[ $BROWSER == firefox ]]; then
@@ -425,7 +449,7 @@ fi
 mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt='Acquire::Retries "8"'   --aptopt='Acquire::http::Timeout "60"' --aptopt='Acquire::https::Timeout "60"' "${APT_PROFILE_OPTIONS[@]}" \
   --setup-hook='mkdir -p "$1"/var/cache/apt/archives/' \
   "${APT_IMPORT[@]}" \
-  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,systemd-timesyncd,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${BROWSER_PACKAGES:+,$BROWSER_PACKAGES}${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
+  --include=apt,systemd-sysv,$KERNEL_PACKAGES,initramfs-tools,grub-efi-amd64,grub-efi-amd64-signed,shim-signed,grub-pc-bin,nftables,chrony,cloud-guest-utils,e2fsprogs,quota,dosfstools,network-manager,network-manager-gnome,wpasupplicant,wireless-regdb,polkitd,pkexec,sudo,locales,ca-certificates,$DESKTOP_PACKAGES,build-essential$JVM_PACKAGES,python3,python-is-python3,unzip,clangd,zenity,python3-gi,gir1.2-gtk-3.0${PANEL_PACKAGES:+,$PANEL_PACKAGES},webp-pixbuf-loader,librsvg2-common,libnotify-bin,codeblocks,gdb,ffmpeg,squid-openssl,openssl,systemd-resolved${BROWSER_PACKAGES:+,$BROWSER_PACKAGES}${EXTRA_PACKAGES:+,$EXTRA_PACKAGES} \
   --customize-hook="copy-in ${BROWSER_DEB:+$WORK/$BROWSER_DEB }$WORK/codium.deb $WORK/clangd.vsix $WORK/gdb-debug.vsix /tmp" \
   --customize-hook="chroot \"\$1\" apt-get -y install ${BROWSER_DEB:+/tmp/$BROWSER_DEB }/tmp/codium.deb" \
   "${JVM_HOOKS[@]}" \
@@ -436,7 +460,7 @@ mmdebstrap --skip=check/empty --skip=essential/unlink --variant=minbase --aptopt
   "${PROFILE_HOOKS[@]}" \
   --customize-hook="sync-out /var/cache/apt/archives $APT_CACHE" \
   "$SUITE" "$MNT" "${APT_SOURCES[@]}"
-# Shows how full the root partition is, so a profile close to ROOT_SIZE is seen before it fails.
+# Shows how full the build root is, and so how much the compression saves (see "compressed root").
 df -h "$MNT"
 
 echo "== install the Keeper files"
@@ -454,7 +478,7 @@ install_payload() {
   done < <(list_payload_paths "$payload" f)
   # Programs payload_file_mode does not know (it names the patch's own files).
   if [[ -d $payload/usr/local/sbin ]]; then chmod 0755 "$payload"/usr/local/sbin/*; fi
-  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-admin-settings ck-codeblocks ck-warm-up; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
+  for f in ck-wallpaper ck-toolchains ck-refresh-connection ck-reset-screen ck-run-file ck-messages ck-admin-settings ck-codeblocks ck-warm-up ck-battery; do if [[ -f $payload/usr/local/bin/$f ]]; then chmod 0755 "$payload/usr/local/bin/$f"; fi; done
   if [[ -d $payload/etc/NetworkManager/dispatcher.d ]]; then chmod 0755 "$payload"/etc/NetworkManager/dispatcher.d/*; fi
   # Desktop launchers must be executable or xfdesktop asks the user whether to trust them.
   if [[ -d $payload/etc/skel/Desktop ]]; then chmod 0755 "$payload"/etc/skel/Desktop/*.desktop; fi
@@ -486,6 +510,8 @@ done < <(grep '^required=' "$MNT/usr/local/bin/ck-warm-up" | grep -o '/usr/[^ "]
 }
 # The icon cache was written by the package install, before our icons were copied, and GTK does not look past it.
 chroot "$MNT" gtk-update-icon-cache -f /usr/share/icons/hicolor
+# After the icon cache: it renders our icons, and GTK does not look past a stale cache.
+if [[ $PROFILE == debian ]]; then finish_debian_fluxbox "$MNT"; fi
 # Without the cache entry or the SVG loader (librsvg2-common, only recommended) the Messages launcher is blank.
 chroot "$MNT" python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk
 theme = Gtk.IconTheme(); theme.set_search_path(["/usr/share/icons"]); theme.set_custom_theme("hicolor")
@@ -501,11 +527,16 @@ install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
+if [[ $PROFILE == debian ]]; then MENU=$MNT/etc/ck/fluxbox/menu; fi
 MENU_PACKAGES=${EXTRA_PACKAGES//,/ }
 for deb in "${LOCAL_DEBS[@]}"; do MENU_PACKAGES+=" $(dpkg-deb -f "$deb" Package)"; done
 for package in $MENU_PACKAGES; do
   for desktop in $(chroot "$MNT" dpkg -L "$package" 2>/dev/null | sed -n 's#^/usr/share/applications/\(.*\.desktop\)$#\1#p'); do
-    sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    if [[ $PROFILE == debian ]]; then
+      add_fluxbox_menu_item "$MNT" "$desktop" "$MENU"
+    else
+      sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    fi
   done
 done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
@@ -555,7 +586,7 @@ LABEL=EFI /boot/efi vfat umask=0077 0 1
 /tmp /tmp none bind,nosuid,nodev 0 0
 /home /home none bind,nosuid,nodev 0 0
 /var/tmp /var/tmp none bind,nosuid,nodev 0 0
-PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=30s 0 0
+PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=120s 0 0
 EOF
 GROW_MOUNT=/
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
@@ -569,9 +600,9 @@ LABEL=CKSTATE /state ext4 noatime,nosuid,nodev,usrquota,errors=remount-ro 0 2
 /state/home /home none bind,nosuid,nodev 0 0
 /tmp /tmp none bind,nosuid,nodev 0 0
 /var/tmp /var/tmp none bind,nosuid,nodev 0 0
-PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=30s 0 0
+PARTLABEL=CKCONFIG /ck-config vfat noauto,nofail,ro,uid=0,gid=0,umask=0077,nosuid,nodev,noexec,x-systemd.device-timeout=120s 0 0
 EOF
-  mkdir -p "$MNT/state" "$MNT/media/ck-ro" "$MNT/media/ck-rw"
+  mkdir -p "$MNT/state" "$MNT/mnt/ck-ro" "$MNT/mnt/ck-rw"
   # A machine id made at every boot would leave a new journal folder in /var each time, so logs stay in memory.
   mkdir -p "$MNT/etc/systemd/journald.conf.d"
   printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=64M\n' >"$MNT/etc/systemd/journald.conf.d/10-ck.conf"
@@ -579,6 +610,9 @@ EOF
 fi
 install -d -m 0700 "$MNT/ck-config"
 echo keeper-os >"$MNT/etc/hostname"
+# The contests run in Romania and the settings carry no time zone, so the clock would show UTC (two hours behind).
+ln -sf /usr/share/zoneinfo/Europe/Bucharest "$MNT/etc/localtime"
+echo Europe/Bucharest >"$MNT/etc/timezone"
 
 # Grow the root partition to fill the disk at every boot; does nothing once it is full size.
 # What it grows: the root partition, or on a --read-only-root image the state partition (the root is never written).
@@ -611,7 +645,7 @@ EOF
 # prompt.
 mkdir -p "$MNT/etc/default/grub.d"
 ck_cmdline_extra=
-[[ $READ_ONLY_ROOT -eq 1 ]] && ck_cmdline_extra=" ck.overlay=1"
+[[ $READ_ONLY_ROOT -eq 1 ]] && ck_cmdline_extra=" ck.overlay=1 root=PARTLABEL=CKROOT"
 # The root hash is not known yet and cannot be in the root it protects: grub.cfg gets a variable that the EFI
 # partition's stub sets (see the verity step below). root= comes last on the line, so it wins over GRUB's own.
 # panic=0 on every verity command line: when the root fails its check, initramfs-tools' panic() halts the machine. Without
@@ -630,7 +664,7 @@ GRUB_SERIAL_COMMAND="serial --speed=115200"
 EOF
 else
   cat >"$MNT/etc/default/grub.d/ck.cfg" <<EOF
-GRUB_CMDLINE_LINUX="lockdown=integrity$ck_cmdline_extra"
+GRUB_CMDLINE_LINUX="quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3 lockdown=integrity$ck_cmdline_extra"
 GRUB_CMDLINE_LINUX_DEFAULT=""
 GRUB_TIMEOUT=0
 GRUB_TIMEOUT_STYLE=hidden
@@ -660,6 +694,11 @@ chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo 
 # the reset (ck-reset-screen and polkit rule 52-ck-reset.rules). lightdm lets members of nopasswdlogin in without one, but ck-screen pam only lets ckreset in after the organizer ran ck-reset-allow.
 if [[ $PROFILE == debian ]]; then
   configure_debian_lightdm "$MNT"
+fi
+if [[ $PROFILE == debian ]]; then
+  python3 "$REPO/tools/prune-firmware" "$MNT"
+  # Deleted blocks keep their bytes, so without this the download would not get smaller.
+  fstrim "$MNT" || echo "WARNING: fstrim failed, so the download still carries the deleted files" >&2
 fi
 grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
   echo "ERROR: lightdm PAM has no nopasswdlogin line" >&2
@@ -717,10 +756,12 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   # A guard: an initramfs without the memory layer script would boot with a read-only system and no error.
   # shellcheck disable=SC2016 # the loop runs in the chroot
   initrd_list=$(chroot "$MNT" sh -c 'for initrd in /boot/initrd.img-*; do lsinitramfs "$initrd"; done')
-  grep -q 'scripts/init-bottom/ck-overlay' <<<"$initrd_list" || {
-    echo "ERROR: the initramfs does not contain the ck-overlay script" >&2
-    exit 1
-  }
+  for needed in scripts/init-bottom/ck-overlay fs/squashfs/squashfs.ko; do
+    grep -q "$needed" <<<"$initrd_list" || {
+      echo "ERROR: the initramfs does not contain $needed" >&2
+      exit 1
+    }
+  done
   if [[ $VERITY -eq 1 ]]; then
     needed_files=(scripts/local-top/ck-verity sbin/veritysetup)
     [[ $TORAM -eq 1 ]] && needed_files+=(sbin/ck-dd sbin/ck-timeout drivers/block/brd.ko)
@@ -910,6 +951,7 @@ fi
 
 echo "== make the root filesystem reproducible"
 for m in dev/pts dev proc sys run boot/efi; do umount "$MNT/$m"; done
+# /boot stays mounted on a --read-only-root image: its files are part of the hash below and of the compressed root.
 if [[ -n $UKI_KEY ]]; then
   # The kernel, the initramfs and the os-release text are final now. They are copied out for the signed boot image.
   mkdir -p "$WORK/uki"
@@ -926,14 +968,10 @@ if [[ -n $UKI_KEY ]]; then
 fi
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   # /var and /home move to the state partition: the bind mounts in fstab show them from there, and what stays in the
-  # read-only root under the same names is never seen.
-  STATE_MNT=$(mktemp -d)
-  mount "${LOOP}p$STATE_PART" "$STATE_MNT"
-  cp -a "$MNT/var" "$STATE_MNT/var"
-  cp -a "$MNT/home" "$STATE_MNT/home"
-  umount "$STATE_MNT"
-  rmdir "$STATE_MNT"
-  STATE_MNT=
+  # read-only root under the same names is never seen. The partition is made later; this is the copy it is filled with.
+  mkdir "$WORK/state"
+  cp -a "$MNT/var" "$WORK/state/var"
+  cp -a "$MNT/home" "$WORK/state/home"
 fi
 # Files that hold build time, random or per-run data and are rebuilt by the system on first boot.
 # doc-base's index holds build times and changes on every build; doc-base rewrites it at the next package change.
@@ -944,24 +982,73 @@ rm -f "$MNT/var/cache/ldconfig/aux-cache" "$MNT/var/log/alternatives.log" "$MNT/
   "$MNT/var/log/apt/history.log" "$MNT/var/log/apt/term.log" "$MNT/var/log/bootstrap.log" "$MNT/var/log/faillog" \
   "$MNT/var/log/lastlog"
 : >"$MNT/etc/machine-id"
-find "$MNT" -xdev -newermt "@$SOURCE_DATE_EPOCH" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+find "$MNT" -newermt "@$SOURCE_DATE_EPOCH" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 # Hash of the root filesystem content (names, modes, owners, mtimes, data), sorted. The ESP is a separate
-# filesystem and is left out by --one-file-system. The bind mounts are gone, so nothing changes while reading.
-tar -C "$MNT" --one-file-system --exclude=./etc/ssl/certs/java/cacerts --format=posix --pax-option=delete=atime,delete=ctime --sort=name --numeric-owner --xattrs --mtime="@$SOURCE_DATE_EPOCH" -cf - . |
+# filesystem and is unmounted by now. The bind mounts are gone too, so nothing changes while reading.
+tar -C "$MNT" --exclude=./etc/ssl/certs/java/cacerts --format=posix --pax-option=delete=atime,delete=ctime --sort=name --numeric-owner --xattrs --mtime="@$SOURCE_DATE_EPOCH" -cf - . |
   sha256sum | cut -d' ' -f1 >"$OUT/keeper-os-$VERSION.rootfs.sha256"
+
+if [[ $READ_ONLY_ROOT -eq 1 ]]; then
+  echo "== compressed root"
+  # A guard: squashfs keeps no POSIX ACLs and mksquashfs only warns, so a file that needs one would lose its access
+  # rule. /var and /home may have them (the journal does): the running system takes those from CKSTATE.
+  acl_files=$(python3 -I - "$MNT" <<'PY'
+import os, sys
+root = sys.argv[1]
+for folder, folders, files in os.walk(root):
+    if folder == root:
+        folders[:] = [name for name in folders if name not in ("var", "home")]
+    for name in folders + files:
+        path = os.path.join(folder, name)
+        if any(a.startswith("system.posix_acl") for a in os.listxattr(path, follow_symlinks=False)):
+            print(path[len(root):])
+PY
+  )
+  if [[ -n $acl_files ]]; then
+    echo "ERROR: the compressed root would lose the ACLs of:" >&2
+    echo "$acl_files" >&2
+    exit 1
+  fi
+  # systemd is stored first, so tools/qemu-smoke's tamper mode knows that a block right after the superblock is read.
+  # The kernel and initramfs are left out: GRUB reads them from CKBOOT, nothing reads them from the running system.
+  echo "usr/lib/systemd/systemd 100" >"$WORK/squashfs.sort"
+  SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH mksquashfs "$MNT" "$WORK/root.squashfs" -comp zstd -b 128K -noappend -no-progress \
+    -sort "$WORK/squashfs.sort" -wildcards -e 'boot/initrd.img-*' 'boot/vmlinuz-*'
+  root_mib=$((($(stat -c %s "$WORK/root.squashfs") + 1048575) / 1048576))
+  echo "root: $(df -m --output=used "$MNT" | tail -1 | tr -d ' ') MiB in the build filesystem, $root_mib MiB compressed"
+  umount "$MNT/boot"
+  umount "$MNT"
+  # The table is written again with the real root size. Cutting the image at the root's start first throws away the
+  # build filesystem, so none of it is left in the download or under the hash tree.
+  root_start=$(sfdisk -d "$IMG" | sed -n 's/.*start= *\([0-9]*\),.*name="CKROOT".*/\1/p')
+  losetup -d "$LOOP"
+  LOOP=
+  dd if="$IMG" of="$WORK/mbr" bs=440 count=1 status=none # GRUB's BIOS boot code, kept across the new table
+  truncate -s $((root_start * 512)) "$IMG"
+  truncate -s "$SIZE" "$IMG"
+  partition_table "${root_mib}MiB"
+  dd if="$WORK/mbr" of="$IMG" conv=notrunc status=none
+  LOOP=$(losetup --find --show --partscan "$IMG")
+  dd if="$WORK/root.squashfs" of="${LOOP}p$ROOT_NUM" bs=1M conv=fsync,sparse status=none
+  # The inode tables are zeroed now: left to the kernel, the first boot of every stick would write about 90 MB.
+  E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" "${STATE_QUOTA[@]}" "${LOOP}p$STATE_PART"
+  STATE_MNT=$(mktemp -d)
+  mount "${LOOP}p$STATE_PART" "$STATE_MNT"
+  cp -a "$WORK/state/." "$STATE_MNT/"
+  umount "$STATE_MNT"
+  rmdir "$STATE_MNT"
+  STATE_MNT=
+fi
 
 if [[ $VERITY -eq 1 ]]; then
   echo "== dm-verity hash tree"
-  # Nothing may be written to the root after this point: the hash tree is made over its final bytes. The file system
-  # is unmounted cleanly first (no journal to replay when it is mounted read-only), and checked.
-  umount "$MNT"
-  e2fsck -fn "${LOOP}p4" >/dev/null
-  root_hash=$(veritysetup format --salt="$VERITY_SALT" --uuid="$VERITY_UUID" "${LOOP}p4" "${LOOP}p$HASH_PART" | awk '/^Root hash:/ {print $3}')
+  # Nothing may be written to the root after this point: the hash tree is made over its final bytes.
+  root_hash=$(veritysetup format --salt="$VERITY_SALT" --uuid="$VERITY_UUID" "${LOOP}p$ROOT_NUM" "${LOOP}p$HASH_PART" | awk '/^Root hash:/ {print $3}')
   if [[ ! $root_hash =~ ^[0-9a-f]{64}$ ]]; then
     echo "ERROR: veritysetup gave no root hash" >&2
     exit 1
   fi
-  veritysetup verify "${LOOP}p4" "${LOOP}p$HASH_PART" "$root_hash"
+  veritysetup verify "${LOOP}p$ROOT_NUM" "${LOOP}p$HASH_PART" "$root_hash"
   # The hash goes to the EFI partition, next to the boot loader that passes it to the kernel (see ck.roothash above).
   ESP_MNT=$(mktemp -d)
   mount "${LOOP}p2" "$ESP_MNT"
@@ -981,6 +1068,8 @@ if [[ $VERITY -eq 1 ]]; then
     uki_cmdline="root=/dev/mapper/ckroot ro ck.overlay=1 ck.verity=1 ck.roothash=$root_hash lockdown=integrity panic=0"
     [[ $TORAM -eq 1 ]] && uki_cmdline="$uki_cmdline ck.toram=1"
     [[ $SERIAL_CONSOLE -eq 1 ]] && uki_cmdline="$uki_cmdline console=tty0 console=ttyS0,115200"
+    # The boot tests read kernel lines such as "Secure boot enabled" from the serial console, so only a stick is quiet.
+    [[ $SERIAL_CONSOLE -eq 1 ]] || uki_cmdline="$uki_cmdline quiet loglevel=3 systemd.show_status=auto rd.udev.log_level=3"
     ukify build --linux="$WORK/uki/vmlinuz" --initrd="$WORK/uki/initrd.img" --cmdline="$uki_cmdline" \
       --os-release="@$WORK/uki/os-release" --uname="$uki_uname" \
       --secureboot-private-key="$UKI_KEY" --secureboot-certificate="$UKI_CERT" --output="$WORK/uki/ck.efi"

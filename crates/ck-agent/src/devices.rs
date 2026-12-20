@@ -66,6 +66,49 @@ fn usb_class(code: &str) -> String {
     .to_owned()
 }
 
+/// The kernel's `removable` of a USB device: `fixed` is a port wired inside the computer.
+fn usb_internal(device: &Path) -> Option<bool> {
+    match text(device, "removable").as_deref() {
+        Some("fixed") => Some(true),
+        Some("removable") => Some(false),
+        _ => None,
+    }
+}
+
+/// The real place of a device in `/sys/devices`: class links like `/sys/block/sda/device` are short
+/// relative links that do not name the bus.
+fn real_path(path: &Path) -> String {
+    fs::canonicalize(path)
+        .map(|real| real.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A device behind a USB device is as built in as that device; any other is part of the computer,
+/// except a virtual one, which a program can create and which so stays unknown.
+fn internal_at(root: &Path, path: &Path) -> Option<bool> {
+    let real = fs::canonicalize(path).ok()?;
+    let sys = fs::canonicalize(root.join("sys")).ok()?;
+    for folder in real
+        .ancestors()
+        .take_while(|folder| folder.starts_with(&sys))
+    {
+        if folder.join("idVendor").exists() {
+            return usb_internal(folder);
+        }
+    }
+    (!real.starts_with(sys.join("devices/virtual"))).then_some(true)
+}
+
+/// Whether an input has a digit, letter, Enter or Space key (codes 2 to 57). The last word of
+/// `capabilities/key` holds codes 0 to 63. A missing or unreadable file counts as typing.
+fn types_text(input: &Path) -> bool {
+    const TYPING: u64 = ((1 << 58) - 1) & !0b11;
+    let word = text(input, "capabilities/key")
+        .and_then(|keys| keys.split_whitespace().last().map(str::to_owned))
+        .and_then(|last| u64::from_str_radix(&last, 16).ok());
+    word.is_none_or(|word| word & TYPING != 0)
+}
+
 /// Where the key of the serial and MAC hashes lives. It is made once and kept on `CKSTATE`: the stick
 /// secret changes every boot, so it cannot key a hash the Hub compares from one boot to the next.
 const HASH_KEY: &str = "var/lib/ck/device-hash.key";
@@ -128,6 +171,7 @@ impl Collector<'_> {
         name: Option<String>,
         serial: Option<String>,
         (allowed, blocked): (bool, bool),
+        (boot, internal): (Option<bool>, Option<bool>),
     ) {
         let name = name.map(|name| {
             name.chars()
@@ -151,6 +195,8 @@ impl Collector<'_> {
             }),
             allowed,
             blocked,
+            boot,
+            internal,
         };
         let valid = |device: &Device| {
             DeviceReport {
@@ -224,12 +270,15 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
                     .all(|path| text(path, "authorized").as_deref() == Some("0")),
             )
         };
+        // `boot_usb` also names a hub the stick sits behind, so only storage is the stick.
+        let boot = (class == "storage" && boot_usb.iter().any(|b| **b == *name)).then_some(true);
         found.add(
             ("usb", &class),
             pair(text(&device, "idVendor"), text(&device, "idProduct")),
             text(&device, "product"),
             text(&device, "serial"),
             state,
+            (boot, usb_internal(&device)),
         );
     }
 
@@ -241,6 +290,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             None,
             None,
             (true, false),
+            (None, None),
         );
     }
 
@@ -252,16 +302,17 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
                 text(&device, "device_name"),
                 text(&device, "unique_id"),
                 (true, false),
+                (None, None),
             );
         }
     }
 
     for disk in sysfs(root, "sys/block") {
         // Virtual disks (loop, zram, dm) have no `device` link. A USB disk is the USB device above.
-        let Ok(link) = fs::read_link(disk.join("device")) else {
+        if !disk.join("device").exists() {
             continue;
-        };
-        let link = link.to_string_lossy();
+        }
+        let link = real_path(&disk.join("device"));
         let bus = if link.contains("/usb") {
             continue;
         } else if link.contains("nvme") {
@@ -278,6 +329,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             text(&device, "model").or_else(|| text(&device, "name")),
             text(&device, "serial"),
             (true, false),
+            (None, internal_at(root, &device)),
         );
     }
 
@@ -285,8 +337,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
         if !card.join("device").exists() {
             continue;
         }
-        let usb =
-            fs::read_link(card.join("device")).is_ok_and(|l| l.to_string_lossy().contains("/usb"));
+        let usb = real_path(&card.join("device")).contains("/usb");
         let name = card.file_name().map(|n| n.to_string_lossy().into_owned());
         let class = if card.join("wireless").exists() {
             "wifi"
@@ -301,6 +352,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             name,
             text(&card, "address").map(|mac| mac.to_lowercase()),
             (true, false),
+            (None, internal_at(root, &card.join("device"))),
         );
     }
 
@@ -321,6 +373,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             // The Hub flags a device whose allowed and blocked are the same, so a radio the user switched
             // off while no block is asked for is still reported as not blocked.
             (!bluetooth_requested, bluetooth_requested && blocked),
+            (None, internal_at(root, &radio)),
         );
     }
 
@@ -328,12 +381,23 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
         let Some(name) = text(&input, "name") else {
             continue;
         };
-        let bus = match text(&input, "id/bustype").as_deref() {
+        let bustype = text(&input, "id/bustype");
+        let bus = match bustype.as_deref() {
             Some("0003") => "usb",
             Some("0011") => "ps2",
             Some("0018") => "i2c",
             Some("0005") => "bluetooth",
             _ => "other",
+        };
+        // A Bluetooth peer sits below the built-in radio but is not part of the computer; a virtual
+        // (`0006`) keyboard can be made by a program, so it is never called built in.
+        let internal = match bustype.as_deref() {
+            Some("0005") => Some(false),
+            Some("0006") => None,
+            // Some laptop hotkey drivers (hp-wmi) register a host-bus input with no parent, so it sits
+            // in `devices/virtual` like a program's. One that cannot type cannot be a hidden keyboard.
+            Some("0019") if !types_text(&input) => internal_at(root, &input).or(Some(true)),
+            _ => internal_at(root, &input),
         };
         found.add(
             (bus, "input"),
@@ -341,6 +405,7 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             Some(name),
             None,
             (true, false),
+            (None, internal),
         );
     }
 
@@ -349,7 +414,19 @@ pub fn collect(root: &Path, stick: &StickId) -> Inventory {
             let name = connector
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned());
-            found.add(("drm", "display"), None, name, None, (true, false));
+            // The connector type says it: a laptop panel is eDP, LVDS or DSI, a monitor is HDMI, DP, VGA...
+            let panel = name.as_deref().is_some_and(|name| {
+                name.split('-')
+                    .any(|part| matches!(part, "eDP" | "LVDS" | "DSI"))
+            });
+            found.add(
+                ("drm", "display"),
+                None,
+                name,
+                None,
+                (true, false),
+                (None, Some(panel)),
+            );
         }
     }
 
@@ -667,6 +744,122 @@ mod tests {
         assert!(blocked[0].blocked);
         assert!(disks.iter().any(|d| d.allowed && !d.blocked));
         assert!(inventory.policy_in_force);
+    }
+
+    /// Links shaped like the kernel's: class entries point into `/sys/devices` by relative paths.
+    fn link(root: &Path, at: &str, target: &str) {
+        let at = root.join(at);
+        fs::create_dir_all(at.parent().expect("parent")).expect("folder");
+        symlink(target, at).expect("link");
+    }
+
+    fn input(root: &Path, at: &str, bustype: &str, name: &str) {
+        put(root, &format!("{at}/name"), name);
+        put(root, &format!("{at}/id/bustype"), bustype);
+        let id = at.rsplit('/').next().expect("id");
+        link(
+            root,
+            &format!("sys/class/input/{id}"),
+            &format!("../../../{at}"),
+        );
+    }
+
+    #[test]
+    fn the_boot_stick_is_marked_once_and_parts_of_the_computer_are_told_from_plugged_ones() {
+        let dir = machine(false);
+        let root = dir.path();
+        put(root, "sys/bus/usb/devices/1-1/removable", "removable");
+        put(root, "sys/bus/usb/devices/1-2/removable", "unknown");
+        // The stick's own disk: `device` names no bus, only the real path goes through USB.
+        let usb_disk = "devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1:1.0/host0/target0:0:0/0:0:0:0";
+        put(root, &format!("sys/{usb_disk}/model"), "Ultra");
+        link(root, "sys/block/sda", &format!("../{usb_disk}/block/sda"));
+        link(
+            root,
+            &format!("sys/{usb_disk}/block/sda/device"),
+            "../../../0:0:0:0",
+        );
+        let nvme = "devices/pci0000:00/0000:00:06.0/nvme/nvme0";
+        put(root, &format!("sys/{nvme}/model"), "SAMSUNG");
+        link(root, "sys/block/nvme0n1", &format!("../{nvme}/nvme0n1"));
+        link(root, &format!("sys/{nvme}/nvme0n1/device"), "../../nvme0");
+        let camera = "sys/devices/pci0000:00/0000:00:14.0/usb1/1-5";
+        put(root, &format!("{camera}/idVendor"), "0408");
+        put(root, &format!("{camera}/removable"), "fixed");
+        input(
+            root,
+            &format!("{camera}/1-5:1.0/input/input20"),
+            "0003",
+            "Camera",
+        );
+        let mouse = "sys/devices/pci0000:00/0000:00:14.0/usb1/1-6";
+        put(root, &format!("{mouse}/idVendor"), "0b05");
+        put(root, &format!("{mouse}/removable"), "removable");
+        input(
+            root,
+            &format!("{mouse}/1-6:1.0/input/input21"),
+            "0003",
+            "Mouse",
+        );
+        input(
+            root,
+            "sys/devices/platform/i8042/serio0/input/input0",
+            "0011",
+            "AT keyboard",
+        );
+        // hp-wmi gives its input no parent, so it sits in `devices/virtual`; it has only hotkeys.
+        let hotkeys = "sys/devices/virtual/input/input7";
+        input(root, hotkeys, "0019", "HP WMI hotkeys");
+        put(
+            root,
+            &format!("{hotkeys}/capabilities/key"),
+            "10000 0 0 0 0 0 0 4000000000 c0000000000000 0",
+        );
+        // The same bus and place, but it can type: a program could have made it.
+        let typer = "sys/devices/virtual/input/input8";
+        input(root, typer, "0019", "Host typer");
+        put(root, &format!("{typer}/capabilities/key"), "0 40000000");
+        input(root, "sys/devices/virtual/input/input9", "0006", "Typer");
+        input(
+            root,
+            "sys/devices/virtual/misc/uhid/input10",
+            "0005",
+            "BT mouse",
+        );
+        for (connector, status) in [
+            ("card0-eDP-1", "connected"),
+            ("card0-HDMI-A-1", "connected"),
+        ] {
+            put(root, &format!("sys/class/drm/{connector}/status"), status);
+        }
+
+        let devices = collect(root, &stick()).devices;
+        let boot: Vec<_> = devices.iter().filter(|d| d.boot == Some(true)).collect();
+        assert_eq!(boot.len(), 1);
+        assert_eq!(boot[0].internal, Some(false));
+        assert_eq!(find(&devices, "scsi", "disk"), Vec::<&Device>::new());
+        let named = |name: &str| {
+            devices
+                .iter()
+                .find(|d| d.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}"))
+                .internal
+        };
+        assert_eq!(named("SAMSUNG"), Some(true));
+        assert_eq!(named("Camera"), Some(true));
+        assert_eq!(named("Mouse"), Some(false));
+        assert_eq!(named("AT keyboard"), Some(true));
+        assert_eq!(named("HP WMI hotkeys"), Some(true));
+        assert_eq!(named("Host typer"), None);
+        assert_eq!(named("Typer"), None);
+        assert_eq!(named("BT mouse"), Some(false));
+        assert_eq!(named("card0-eDP-1"), Some(true));
+        assert_eq!(named("card0-HDMI-A-1"), Some(false));
+        let other = find(&devices, "usb", "storage")
+            .into_iter()
+            .find(|d| d.boot.is_none())
+            .expect("second drive");
+        assert_eq!(other.internal, None);
     }
 
     #[test]

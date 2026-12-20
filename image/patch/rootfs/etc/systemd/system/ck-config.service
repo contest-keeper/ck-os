@@ -6,6 +6,8 @@ After=ck\x2dconfig.mount
 Wants=ck-fallback-reset.service
 After=ck-fallback-reset.service
 RequiresMountsFor=/boot/efi /var/lib/ck
+# The offline documentation is unpacked into /var/lib/ck/docs, which does not fit before the state partition has grown to fill the stick.
+After=ck-grow-root.service
 # Squid, the desktop and the recorder read the applied settings at start.
 Before=squid.service display-manager.service ck-recorder.service
 # The venue Wi-Fi file must be there when NetworkManager reads its connections; a reload after it started can miss.

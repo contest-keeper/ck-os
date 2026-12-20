@@ -1,7 +1,8 @@
 //! A picture of the screen at the moment the firewall blocks something.
 //!
 //! `tail -F` hands over each line of Squid's log as it is written, so nothing waits for a timer and a rotated
-//! log is followed. A refused request is an event; the alert goes out at once, but not for every refusal: a
+//! log is followed. The picture is the one of the screen when the browser asked (see `frames`), not one taken
+//! after the line arrived. A refused request is an event; the alert goes out at once, but not for every refusal: a
 //! browser asks for many things nobody typed. A stick of a `VJudge` contest also alerts on a `VJudge`
 //! page outside that contest.
 
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use ck_agent_uplink::{AlertKind, Queue, Uplink};
 use ck_protocol::Platform;
 
+use crate::frames::Frames;
 use crate::hub_commands::SystemExecutor;
 
 /// The least time between two alerts, so a page full of blocked trackers is one alert.
@@ -29,6 +31,25 @@ pub fn blocked_host(line: &str) -> Option<String> {
     let entry = ck_capture::parse_network_line(line)?;
     let refused = entry["result"].as_str()?.starts_with("TCP_DENIED");
     refused.then(|| entry["host"].as_str().unwrap_or_default().to_owned())
+}
+
+/// When the browser asked, from a line of Squid's log: the line is written when the request ends
+/// (`seconds.millis`), and the next field is how long it took in milliseconds.
+fn requested_at(line: &str) -> Option<ck_protocol::Timestamp> {
+    let mut fields = line.split_whitespace();
+    let (seconds, millis) = fields.next()?.split_once('.')?;
+    let ended = seconds
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(1000)?
+        .checked_add(millis.get(..3)?.parse::<u64>().ok()?)?;
+    let ended = i64::try_from(ended).ok()?;
+    let took = i64::try_from(fields.next()?.parse::<u64>().ok()?).ok()?;
+    let at = time::OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(ended.checked_sub(took)?) * 1_000_000,
+    )
+    .ok()?;
+    Some(ck_protocol::Timestamp::from(at))
 }
 
 /// A `VJudge` page outside the contest, read with the runs submitted up to now: which page it is, for
@@ -101,14 +122,19 @@ pub fn watch(root: &Path, log: &Path, runs: &Path) {
             );
             return;
         };
-        run(&uplink, &queue, &log, &runs);
+        let frames = Frames::start();
+        run(&uplink, &queue, &log, &runs, &frames);
     });
     if let Err(error) = spawned {
         tracing::warn!("blocked sites will not be reported: {error}");
     }
 }
 
-fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
+fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path, frames: &Frames) {
+    let executor = SystemExecutor {
+        frames: Some(frames),
+        ..SystemExecutor::default()
+    };
     let contest = uplink.contest();
     let vjudge = (contest.platform == Platform::Vjudge).then(|| contest.contest_id.trim());
     let mut blocked = Limiter::new();
@@ -139,9 +165,10 @@ fn run(uplink: &Uplink, queue: &Queue, log: &PathBuf, runs: &Path) {
                         if !limiter.allow(&page, Instant::now()) {
                             continue;
                         }
-                        let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
-                        if let Err(error) =
-                            uplink.network_alert(queue, &SystemExecutor::default(), kind, &what, at)
+                        let at = requested_at(&line).unwrap_or_else(|| {
+                            ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc())
+                        });
+                        if let Err(error) = uplink.network_alert(queue, &executor, kind, &what, at)
                         {
                             tracing::warn!("an alert could not be reported: {error}");
                         }
@@ -171,6 +198,24 @@ mod tests {
         let carried = DENIED.replace("TCP_DENIED/403", "TCP_TUNNEL/200");
         assert_eq!(blocked_host(&carried), None);
         assert_eq!(blocked_host("not a log line"), None);
+    }
+
+    #[test]
+    fn the_alert_time_is_when_the_browser_asked() {
+        let at = requested_at(DENIED).expect("time").as_offset_date_time();
+        // Ended at .123, took 4 ms.
+        assert_eq!(at.unix_timestamp_nanos(), 1_763_312_345_119_000_000);
+        for line in [
+            "",
+            "x 4 c",
+            "1763312345 4 c",
+            "1763312345.1 4 c",
+            "1763312345.123 -4 c",
+            "99999999999999999999.123 4 c",
+            "18446744073709551.615 4 c",
+        ] {
+            assert_eq!(requested_at(line), None, "{line}");
+        }
     }
 
     #[test]

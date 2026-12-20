@@ -29,7 +29,8 @@ class WorkflowPermissionTests(unittest.TestCase):
     def test_docs_build_attestation_and_azure_publication_use_separate_jobs(self):
         build = job(self.image, "build-docs")
         attest = job(self.image, "attest-docs")
-        publish = job(self.image, "publish-docs")
+        # The image job publishes the docs: a second job in the environment would ask for a second approval.
+        publish = job(self.image, "image")
         # The build runs pip and upstream code, so it holds no token; its packages must be hash locked.
         self.assertNotIn("id-token", build)
         self.assertNotIn("attestations", build)
@@ -40,10 +41,13 @@ class WorkflowPermissionTests(unittest.TestCase):
         self.assertIn("attestations: write", attest)
         self.assertNotIn("run:", attest)
         self.assertNotIn("azure/login", attest)
-        self.assertIn("needs: [build-docs, attest-docs]", publish)
+        self.assertIn("needs: [build-agent, build-docs, attest-docs]", publish)
+        self.assertIn("attest-docs.result == 'success'", publish)
+        self.assertEqual(len(re.findall(r"^    environment:", self.image, re.M)), 1, "one approval per release")
         self.assertIn("environment:", publish)
         self.assertIn("CK_IMAGE_PUBLISH_ENABLED", publish)
         self.assertIn("azure/login", publish)
+        self.assertIn("--docs --account", publish)
         self.assertNotIn("attestations: write", publish)
 
     def test_the_release_files_job_does_not_keep_the_checkout_token(self):

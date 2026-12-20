@@ -27,8 +27,8 @@
 from the Hub and writes it to USB sticks. The files on this page are for developers and image builders.
 
 Keeper OS is the bootable contest environment for
-[Contest Keeper](https://github.com/contest-keeper). It is a disk image built from stock Ubuntu
-(Debian and Linux Mint profiles can be built too), with a Rust agent, `ck-agent`, that applies the
+[Contest Keeper](https://github.com/contest-keeper). It is a disk image built from Debian 13,
+with a Rust agent, `ck-agent`, that applies the
 organizer's settings at boot, reports to Keeper Hub and tells it about logins and submissions on
 Codeforces and vJudge. A patch can add the agent to an existing Linux contest image instead. It
 targets x86-64 PCs booting from USB.
@@ -46,7 +46,7 @@ progress: see [Known limits](#known-limits) before relying on it.
 
 ## On the stick
 
-- A desktop with Firefox, Code::Blocks and VSCodium (with run and debug buttons), and C, C++,
+- A desktop with Chromium, Code::Blocks and VSCodium (with run and debug buttons), and C, C++,
   Java, Python and Kotlin.
 - A network lock and a proxy: the contestant reaches only the allowed sites, and the organizer
   can add sites from the Hub.
@@ -58,15 +58,7 @@ progress: see [Known limits](#known-limits) before relying on it.
 
 ## How it fits
 
-```mermaid
-flowchart LR
-    Forge["Keeper Forge"] -->|writes| Stick["USB stick<br/>Keeper OS + ck-agent"]
-    Forge -->|registers sticks| Hub["Keeper Hub"]
-    Stick -->|signed reports| Hub
-    Hub -->|commands| Stick
-    Stick -->|submissions| Judge["Judge<br/>Codeforces, vJudge"]
-    Judge -->|submission list| Hub
-```
+<p align="center"><img src="docs/images/how-it-fits.svg" width="100%" alt="Keeper Forge writes the USB sticks and registers them with Keeper Hub. Each stick sends signed reports to the Hub and gets commands back. Contestants submit to the judge, and the Hub reads the judge's submission list to compare."></p>
 
 [Keeper Forge](https://github.com/contest-keeper/ck-forge) prepares the sticks,
 [Keeper OS](https://github.com/contest-keeper/ck-os) runs on them,
@@ -76,21 +68,7 @@ deployed with [ck-infra](https://github.com/contest-keeper/ck-infra).
 
 ## Boot, and the Hub going away
 
-```mermaid
-sequenceDiagram
-    participant S as USB stick
-    participant H as Keeper Hub
-    Note over S: Boot: network lock, then the settings
-    S->>H: signed heartbeat
-    H-->>S: commands
-    S->>H: signed events
-    Note over H: Hub cannot be reached
-    S-xH: heartbeat fails
-    Note over S: Events wait on the stick.<br/>It retries less often and<br/>tells the contestant if it lasts.
-    Note over H: Hub is back
-    S->>H: heartbeat
-    S->>H: waiting events, oldest first
-```
+<p align="center"><img src="docs/images/os-boot-and-outage.svg" width="100%" alt="At boot the stick turns on the network lock, applies its settings, then sends signed heartbeats and events. When the Hub cannot be reached, events wait on the stick; when it is back, they are sent oldest first."></p>
 
 The network lock is loaded before the network comes up, and the proxy's list of sites is on the stick, so
 neither depends on the Hub.

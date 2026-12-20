@@ -1,6 +1,10 @@
 import re
+import runpy
+import sys
+import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 from xml.etree import ElementTree
 
 BASE = Path(__file__).resolve().parents[1]
@@ -35,6 +39,21 @@ class MessagesWindowTests(unittest.TestCase):
         # The name is asked before the desktop by ck-identity, never again in this window.
         self.assertNotIn("ask_team", SCRIPT)
         self.assertNotIn("put_off", SCRIPT)
+
+    def test_a_hostile_notice_file_is_refused_or_shown_as_plain_text(self):
+        gi = mock.MagicMock()  # no GTK on the test host
+        with mock.patch.dict(sys.modules, {"gi": gi, "gi.repository": gi.repository}):
+            notice = runpy.run_path(str(ROOTFS / "usr/local/bin/ck-messages"))["notice"]
+        gi.repository.Gtk.Dialog.return_value.run.return_value = -4  # closed
+        buffer = gi.repository.Gtk.TextView.return_value.get_buffer.return_value
+        with tempfile.TemporaryDirectory() as temp, mock.patch("sys.stderr"):
+            self.assertEqual(notice(["--filename", temp]), 1, "a folder")
+            self.assertEqual(notice(["--filename", f"{temp}/missing"]), 1)
+            buffer.set_text.assert_not_called()
+            for raw in (b"", b"\xff\xfe\x00<b>&\xc3", b"<span>" * 100_000):
+                (Path(temp) / "text").write_bytes(raw)
+                notice(["--filename", f"{temp}/text"])
+                buffer.set_text.assert_called_with(raw.decode("utf-8", errors="replace"))
 
 
 if __name__ == "__main__":

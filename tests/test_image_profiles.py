@@ -34,8 +34,9 @@ class DebianImageProfileTests(unittest.TestCase):
         for firmware in ("amd-graphics", "intel-graphics", "nvidia-graphics", "iwlwifi", "realtek"):
             self.assertIn("firmware-" + firmware, kernel.split(","))
         self.assertIn("lightdm", desktop.split(","))
-        self.assertIn("xfce4-whiskermenu-plugin", desktop.split(","))
-        self.assertIn("xfce4-notifyd", desktop.split(","))
+        for package in ("fluxbox", "tint2", "idesk", "dunst", "dex", "x11-utils"):
+            self.assertIn(package, desktop.split(","))
+        self.assertFalse([p for p in desktop.split(",") if p.startswith("xfce4")])
         self.assertNotIn("xubuntu-core", desktop.split(","))
         self.assertEqual(len(sources), 3)
         self.assertIn("/archive/debian/", sources[0])

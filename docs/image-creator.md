@@ -1,6 +1,9 @@
-# Creating a base image from the catalog (design, draft)
+# Creating a base image from the catalog
 
-Status: implemented in ck-forge (`crates/ck-base-image`, `ck-forge image create`, the window's image step). Differences from this draft: the catalog is compiled into Forge instead of a separate signed file, and the patch step still runs through WSL.
+**In short:** an organizer without a contest image can have Keeper Forge build one: it downloads a distribution
+from a fixed list, installs the contest tools in a virtual machine and adds the Keeper OS agent.
+
+Status: built in ck-forge (`crates/ck-base-image`, `ck-forge image create`, the window's image step). Differences from this draft: the catalog is compiled into Forge instead of a separate signed file, and the patch step still runs through WSL.
 
 ## Goal
 

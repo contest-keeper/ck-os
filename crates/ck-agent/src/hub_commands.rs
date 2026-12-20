@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use ck_agent_uplink::Executor;
-use ck_protocol::Action;
+use ck_protocol::{Action, Timestamp};
 
 /// Runs the commands with the system's own tools: `loginctl`, `systemctl` and `notify-send`. Every
 /// argument is passed as an argument, never through a shell, so the text of a message cannot run
@@ -14,6 +14,8 @@ use ck_protocol::Action;
 #[derive(Default)]
 pub struct SystemExecutor<'a> {
     pub self_tests: Option<&'a crate::self_test::Scheduler>,
+    /// The last seconds of the screen, for the picture of an alert.
+    pub frames: Option<&'a crate::frames::Frames>,
 }
 
 impl Executor for SystemExecutor<'_> {
@@ -84,6 +86,14 @@ impl Executor for SystemExecutor<'_> {
             ))
         }
     }
+
+    fn picture_at(&self, at: Timestamp) -> Result<(Vec<u8>, Timestamp), String> {
+        if let Some((taken, jpeg)) = self.frames.and_then(|frames| frames.at(at)) {
+            return Ok((jpeg, taken));
+        }
+        let jpeg = self.picture()?;
+        Ok((jpeg, Timestamp::from(time::OffsetDateTime::now_utc())))
+    }
 }
 
 const RECORDER: &str = "ck-recorder.service";
@@ -111,9 +121,9 @@ fn recording_mode(conf: &str) -> &str {
 fn organiser_message(text: &str) -> Result<(), String> {
     let root = Path::new("/");
     if !root.join("usr/local/bin/ck-messages").is_file() {
-        return notify("Organisers", text);
+        return notify("Organisers", text, "ck-organiser", ORGANISER_MS);
     }
-    let at = ck_protocol::Timestamp::from(time::OffsetDateTime::now_utc());
+    let at = Timestamp::from(time::OffsetDateTime::now_utc());
     ck_agent_uplink::keep_message(root, ck_agent_uplink::Sender::Organisers, text, at)
         .map_err(|e| e.to_string())
 }
@@ -189,12 +199,38 @@ pub(crate) fn program_output(
 
 /// Shows a notice of the agent itself, not a message an organiser wrote.
 pub fn tell_contestant(text: &str) -> Result<(), String> {
-    notify("Contest Keeper", text)
+    notify("Contest Keeper", text, "ck-agent", WARNING_MS)
+}
+
+/// Like `tell_contestant`, but replaces only an earlier countdown notice, never a Hub notice.
+pub fn tell_countdown(text: &str) -> Result<(), String> {
+    notify("Contest Keeper", text, "ck-countdown", WARNING_MS)
+}
+
+/// How long a notice of the agent stays up. Never "critical" urgency: the notification daemon keeps
+/// those on screen until clicked, over the contest page, and a new one stacks on top of the old.
+const WARNING_MS: u32 = 45_000;
+/// An organiser's text stays a little longer; the Messages window keeps it after the notice is gone.
+const ORGANISER_MS: u32 = 60_000;
+
+/// The `notify-send` arguments: normal urgency with an expiry, and a synchronous tag so a repeat
+/// with the same tag replaces the notice on screen instead of stacking.
+fn notify_send_args(title: &str, text: &str, tag: &str, expire_ms: u32) -> Vec<String> {
+    vec![
+        "notify-send".to_owned(),
+        "--app-name=Contest Keeper".to_owned(),
+        "--urgency=normal".to_owned(),
+        format!("--expire-time={expire_ms}"),
+        format!("--hint=string:x-canonical-private-synchronous:{tag}"),
+        "--".to_owned(),
+        title.to_owned(),
+        text.to_owned(),
+    ]
 }
 
 /// Shows `text` under `title` on the screen of the person at the machine. The agent runs as root, so
 /// it speaks to the session bus of the logged-in user.
-fn notify(title: &str, text: &str) -> Result<(), String> {
+fn notify(title: &str, text: &str, tag: &str, expire_ms: u32) -> Result<(), String> {
     let output = Command::new("loginctl")
         .args(["list-sessions", "--no-legend"])
         .output()
@@ -204,24 +240,18 @@ fn notify(title: &str, text: &str) -> Result<(), String> {
         .ok_or_else(|| "No user is currently signed in at the screen.".to_owned())?;
     let bus = format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus");
     // A desktop that does not answer must not hold up heartbeats and reports: give up after 10 s.
-    run(
-        "timeout",
-        &[
-            "10",
-            "runuser",
-            "-u",
-            &user,
-            "--",
-            "env",
-            &bus,
-            "notify-send",
-            "--app-name=Contest Keeper",
-            "--urgency=critical",
-            "--",
-            title,
-            text,
-        ],
-    )
+    let mut arguments = vec![
+        "10",
+        "runuser",
+        "-u",
+        user.as_str(),
+        "--",
+        "env",
+        bus.as_str(),
+    ];
+    let send = notify_send_args(title, text, tag, expire_ms);
+    arguments.extend(send.iter().map(String::as_str));
+    run("timeout", &arguments)
 }
 
 /// The user at the screen, from `loginctl list-sessions --no-legend` (columns: session, uid, user,
@@ -265,6 +295,15 @@ mod tests {
         fs::write(root.path().join("etc/ck/recording.conf"), "MODE=off\n").expect("settings");
         let error = start_recording(root.path()).expect_err("refused");
         assert!(error.contains("switched off"));
+    }
+
+    #[test]
+    fn a_notice_expires_replaces_its_tag_and_is_never_critical() {
+        let args = notify_send_args("T", "x", "ck-agent", WARNING_MS).join(" ");
+        assert!(args.contains("--urgency=normal"));
+        assert!(!args.contains("critical"));
+        assert!(args.contains("--expire-time=45000"));
+        assert!(args.contains("x-canonical-private-synchronous:ck-agent"));
     }
 
     #[test]

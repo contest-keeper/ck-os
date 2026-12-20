@@ -27,7 +27,8 @@ const MAX_PATH: usize = 100;
 const MAX_TYPE: usize = 40;
 
 /// One line of Squid's `squid` log format, or `None` for a line that is not one:
-/// `time elapsed client result/status bytes method url user hierarchy/peer type`.
+/// `time elapsed client result/status bytes method url user hierarchy/peer type`, then the
+/// optional `Sec-Fetch-Mode`, `-User` and `-Dest` request headers (`-` when absent; see ck-capture.conf).
 pub fn parse_line(line: &str) -> Option<Value> {
     let mut parts = line.split_whitespace();
     let time = parts.next()?.split('.').next()?.parse::<i64>().ok()?;
@@ -42,7 +43,9 @@ pub fn parse_line(line: &str) -> Option<Value> {
     let _peer = parts.next()?;
     let kind = parts.next().unwrap_or("-");
     let (host, path) = site_and_path(method, url);
-    Some(json!({
+    let mut fetch = || fetch_token(parts.next());
+    let (sf_mode, sf_user, sf_dest) = (fetch(), fetch(), fetch());
+    let mut entry = json!({
         "t": time,
         "ms": elapsed,
         "method": cut(method, 16),
@@ -52,7 +55,29 @@ pub fn parse_line(line: &str) -> Option<Value> {
         "result": cut(result, 32),
         "bytes": bytes,
         "type": cut(kind, MAX_TYPE),
-    }))
+    });
+    // Only these three headers are kept, and only when present: an old Hub reads the entry as before.
+    for (key, value) in [
+        ("sf_mode", sf_mode),
+        ("sf_user", sf_user),
+        ("sf_dest", sf_dest),
+    ] {
+        if let Some(value) = value {
+            entry[key] = json!(value);
+        }
+    }
+    Some(entry)
+}
+
+/// A Sec-Fetch value (`navigate`, `?1`, `document`): a short token of letters, digits, `-` and `?`.
+/// A program can send any text in these headers, so anything else is dropped.
+fn fetch_token(token: Option<&str>) -> Option<&str> {
+    token.filter(|t| {
+        t.len() <= 24
+            && t.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'?')
+            && *t != "-"
+    })
 }
 
 /// The site and the path of a URL, without the user name and password in it and without the query.
@@ -341,6 +366,22 @@ mod tests {
         assert_eq!(entry["type"], "text/html");
         let text = entry.to_string();
         assert!(!text.contains("SECRET") && !text.contains("pw@"));
+    }
+
+    #[test]
+    fn the_fetch_headers_are_kept_when_sent_and_junk_is_dropped() {
+        let line = |tail: &str| format!("{GET} {tail}");
+        let entry = parse_line(&line("navigate ?1 document")).unwrap();
+        assert_eq!(
+            (&entry["sf_mode"], &entry["sf_user"], &entry["sf_dest"]),
+            (&json!("navigate"), &json!("?1"), &json!("document"))
+        );
+        let entry = parse_line(&line("- - -")).unwrap();
+        assert!(entry.get("sf_mode").is_none() && entry.get("sf_dest").is_none());
+        let entry = parse_line(&line("cors - \"x;y\"")).unwrap();
+        assert_eq!(entry["sf_mode"], "cors");
+        assert!(entry.get("sf_user").is_none() && entry.get("sf_dest").is_none());
+        assert!(parse_line(GET).unwrap().get("sf_mode").is_none());
     }
 
     #[test]

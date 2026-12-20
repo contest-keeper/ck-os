@@ -4,3 +4,8 @@ XfdesktopIconView.view.label {
   color: #ffffff;
   border-radius: 4px;
 }
+
+/* The text cursor in entry fields (sign-in name prompt) follows the text colour, so it shows on any theme. */
+entry, entry selection {
+  caret-color: @theme_text_color;
+}
