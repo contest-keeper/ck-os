@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""prune-firmware ROOT: delete firmware the image can never load, from ROOT/usr/lib/firmware.
+
+Deleting everything `modinfo -F firmware` does not name would break real computers: several drivers build file
+names while running (Intel Bluetooth intel/ibt-*, the QCA2066 Wi-Fi, board and Bluetooth settings files). So only
+files known to be unused go: older or too new iwlwifi versions, and firmware for hardware no PC has. The build
+fails if a file some module names would go, or if a module's pattern stops matching.
+"""
+
+import fnmatch
+import os
+import re
+import subprocess
+import sys
+
+# For chips built into ARM systems: the amd64 kernel has no driver that could ask for these.
+UNUSABLE = (
+    "ath10k/QCA4019/*", "ath10k/WCN3990/*", "ath11k/IPQ*", "ath11k/WCN6750/*", "mediatek/mt798*", "mediatek/mt81*",
+    "amphion/*", "arm/*", "cnm/*", "meson/*", "nvidia/tegra*", "ti-keystone/*",
+)
+IWLWIFI = re.compile(r"(iwlwifi-.+)-(\d+)\.ucode")
+
+
+def module_patterns(root):
+    """Every firmware name or glob that a module of the image's own kernel declares."""
+    command = "find /usr/lib/modules -name '*.ko*' -print0 | xargs -0 modinfo -F firmware"
+    return set(subprocess.run(["chroot", root, "sh", "-c", command], check=True, capture_output=True, text=True)
+               .stdout.split())
+
+
+def superseded_iwlwifi(files, patterns):
+    """iwlwifi declares the newest version it can use and loads the highest one present up to that."""
+    versions = {}
+    for name in files:
+        if match := IWLWIFI.fullmatch(name):
+            versions.setdefault(match[1], {})[int(match[2])] = name
+    keep = {}
+    for pattern in patterns:
+        if (match := IWLWIFI.fullmatch(pattern)) and match[1] in versions:
+            usable = [number for number in versions[match[1]] if number <= int(match[2])]
+            if usable:
+                keep.setdefault(match[1], set()).add(max(usable))
+    return {name for family, numbers in keep.items() for number, name in versions[family].items()
+            if number not in numbers}
+
+
+def prune(firmware, patterns):
+    """Deletes the unused files and returns their names."""
+    files = set()
+    for folder, folders, names in os.walk(firmware):
+        links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
+        files.update(os.path.relpath(os.path.join(folder, name), firmware).replace(os.sep, "/")
+                     for name in names + links)
+
+    def matched():
+        present = [name for name in files if os.path.exists(os.path.join(firmware, name))]
+        return {pattern for pattern in patterns if fnmatch.filter(present, pattern)}
+
+    before = matched()
+    if not before:
+        sys.exit("prune-firmware: no module names any firmware file here; nothing was deleted")
+    drop = {name for name in files if any(fnmatch.fnmatchcase(name, glob) for glob in UNUSABLE)}
+    drop |= superseded_iwlwifi(files, patterns)
+    named = sorted(name for name in drop if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+                   and not IWLWIFI.fullmatch(name))
+    if named:
+        sys.exit(f"prune-firmware: a module names these files, take them off the list: {' '.join(named)}")
+    # A link that stays keeps its target.
+    for name in files - drop:
+        path = os.path.join(firmware, name)
+        if os.path.islink(path):
+            drop.discard(os.path.relpath(os.path.realpath(path), os.path.realpath(firmware)).replace(os.sep, "/"))
+
+    working = {name for name in files - drop if os.path.exists(os.path.join(firmware, name))}
+    for name in sorted(drop):
+        os.remove(os.path.join(firmware, name))
+    files -= drop
+    broken = sorted(name for name in working if not os.path.exists(os.path.join(firmware, name)))
+    lost = sorted(before - matched())
+    if broken or lost:
+        sys.exit(f"prune-firmware: broken links: {broken}; module patterns that no longer match: {lost}")
+    return sorted(drop)
+
+
+def size(folder):
+    return sum(os.lstat(os.path.join(path, name)).st_size for path, _, names in os.walk(folder) for name in names)
+
+
+if __name__ == "__main__":
+    root = sys.argv[1]
+    firmware = os.path.join(root, "usr/lib/firmware")
+    before = size(firmware)
+    for name in prune(firmware, module_patterns(root)):
+        print(f"prune-firmware: deleted {name}")
+    print(f"prune-firmware: firmware {before >> 20} MiB before, {size(firmware) >> 20} MiB after")

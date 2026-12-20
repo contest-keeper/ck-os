@@ -664,6 +664,11 @@ chroot "$MNT" useradd --create-home --shell /bin/bash --gid admin --groups sudo 
 if [[ $PROFILE == debian ]]; then
   configure_debian_lightdm "$MNT"
 fi
+if [[ $PROFILE == debian ]]; then
+  python3 "$REPO/tools/prune-firmware" "$MNT"
+  # Deleted blocks keep their bytes, so without this the download would not get smaller.
+  fstrim "$MNT" || echo "WARNING: fstrim failed, so the download still carries the deleted files" >&2
+fi
 grep -q nopasswdlogin "$MNT/etc/pam.d/lightdm" || {
   echo "ERROR: lightdm PAM has no nopasswdlogin line" >&2
   exit 1
