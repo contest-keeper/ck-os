@@ -13,7 +13,7 @@
 #              enrolment would do; must boot (shim, then the signed UKI), report "Secure boot enabled" and pass the
 #              verity checks of the verity mode.
 #     refused: Secure Boot without the certificate; must NOT reach the login prompt, because shim refuses the UKI.
-#     tamper:  a copy of the image with block 20 of /usr/lib/systemd/systemd in the root partition overwritten, booted like verity mode; must
+#     tamper:  a copy of the image with a block of systemd's program in the root partition overwritten, booted like verity mode; must
 #              NOT reach the login prompt, and the log must show the verity or mount failure. Needs sfdisk. Not run: shim with the MOK list (see
 #              docs/protected-image.md); the test enrols the certificate in the firmware's db instead.
 #   MODE report: for the image that is published, built with --verity and without --debug-login or --serial-console.
@@ -48,7 +48,7 @@ timeout_s=${3:-240}
 mem=${CK_SMOKE_MEM:-3072}
 toram=0
 sb=0
-# toram modes: the root and its hash tree (about 10.1 GiB since the image grew) must fit in memory with room to spare.
+# toram modes: the compressed root and its hash tree must fit in memory with room to spare.
 case $mode in
   toram)
     mode=verity
@@ -123,13 +123,13 @@ if [[ $mode == tamper ]]; then
     echo "FAIL [tamper]: the image has no partition named CKROOT (built without --read-only-root?)" >&2
     exit 1
   }
-  # The 20th block of systemd's own program file, in the root's 4 KiB blocks (the partition starts on a block boundary).
-  victim=$(debugfs -R "bmap /usr/lib/systemd/systemd 20" "$tampered?offset=$((root_start * 512))" 2>/dev/null | tail -1)
-  [[ $victim =~ ^[0-9]+$ && $victim -gt 0 ]] || {
-    echo "FAIL [tamper]: could not find a block of /usr/lib/systemd/systemd in the root (got '$victim')" >&2
+  # The second 4 KiB block of the squashfs: tools/build-image stores systemd's program first, so this block is read at
+  # every boot, while the superblock in the first block stays intact and the root still looks mountable.
+  [[ $(dd if="$tampered" bs=512 skip="$root_start" count=1 status=none | head -c 4) == hsqs ]] || {
+    echo "FAIL [tamper]: CKROOT does not start with a squashfs" >&2
     exit 1
   }
-  head -c 4096 /dev/zero | tr '\0' '\377' | dd of="$tampered" bs=4096 seek=$((root_start * 512 / 4096 + victim)) conv=notrunc status=none
+  head -c 4096 /dev/zero | tr '\0' '\377' | dd of="$tampered" bs=4096 seek=$((root_start * 512 / 4096 + 1)) conv=notrunc status=none
   image=$tampered
 fi
 # snapshot=on keeps the image unchanged, so the same file can be booted again or flashed.
@@ -520,11 +520,12 @@ run_layout() {
   }
   # shellcheck disable=SC2016
   local -a cmds=(
-    'echo L1_root_$(findmnt -no FSTYPE /)_lower_$(findmnt -no OPTIONS /mnt/ck-ro | cut -d, -f1)_$(findmnt -no LABEL /mnt/ck-ro 2>/dev/null || lsblk -no LABEL $(findmnt -no SOURCE /mnt/ck-ro))'
+    'echo L1_root_$(findmnt -no FSTYPE /)_lower_$(findmnt -no OPTIONS /mnt/ck-ro | cut -d, -f1)_$(findmnt -no FSTYPE /mnt/ck-ro)'
     'echo L2_memory_$(findmnt -no FSTYPE /mnt/ck-rw)_state_$(findmnt -no FSTYPE,OPTIONS /state | cut -d, -f1 | tr " " _)'
     'echo L3_var_$(findmnt -no LABEL,FSROOT /var | tr " " :)_home_$(findmnt -no LABEL,FSROOT /home | tr " " :)'
     'touch /usr/ck-layout-probe && echo L4_write_ok_$(test -e /mnt/ck-ro/usr/ck-layout-probe && echo ON_DISK || echo not_on_disk)'
     'echo L5_state_$(df --output=size -B1M /state | tail -1 | tr -d " ")_mb_fstab_root_$(grep -c " / " /etc/fstab)'
+    'echo L10_rootdev_$(lsblk -no PARTLABEL $(findmnt -no SOURCE /mnt/ck-ro))'
     # What a failed run needs to be understood: the kernel command line, what the initramfs holds, what the kernel said.
     'cat /proc/cmdline; lsinitramfs /boot/initrd.img-$(uname -r) | grep -E "ck-|overlay|verity"; dmesg | grep -iE "overlay|verity|ck-" | tail -8; findmnt -rno TARGET,FSTYPE,SOURCE / /mnt/ck-ro'
     'echo L_$((1+1))_DONE'
@@ -557,7 +558,8 @@ run_layout() {
       failed=1
     fi
   }
-  expect 'L1_root_overlay_lower_ro_CKROOT' 'the root is an overlay over the CKROOT partition, mounted read-only'
+  expect 'L1_root_overlay_lower_ro_squashfs' 'the root is an overlay over the compressed root, mounted read-only'
+  [[ $mode != layout ]] || expect 'L10_rootdev_CKROOT' 'the compressed root is read from the CKROOT partition'
   expect 'L2_memory_tmpfs_state_ext4' 'the memory layer is a tmpfs and CKSTATE is ext4'
   expect 'L3_var_CKSTATE:/var_home_CKSTATE:/home' '/var and /home come from the state partition'
   expect 'L4_write_ok_not_on_disk' 'a write to the system works and does not reach the root partition'

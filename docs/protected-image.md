@@ -8,7 +8,7 @@ says what the build produces, how a laptop is prepared for it, and what was and 
 
 | Option | What it adds |
 |---|---|
-| `--read-only-root` | A fixed 6 GiB `CKROOT` that is mounted read-only, a memory layer over it (so the programs that write to `/etc` and `/usr` keep working and a reboot gives back the image), and a last partition `CKSTATE` for `/var` and `/home` that grows to fill the stick. Logs stay in memory. |
+| `--read-only-root` | The root compressed (squashfs, zstd) in a `CKROOT` partition of exactly that size, `/boot` (kernel, initramfs, GRUB settings) in a 256 MiB ext4 `CKBOOT` partition because GRUB cannot read the compressed root, a memory layer over the root (so the programs that write to `/etc` and `/usr` keep working and a reboot gives back the image), and a last partition `CKSTATE` for `/var` and `/home` that grows to fill the stick. Logs stay in memory. The build needs `squashfs-tools`. |
 | `--verity` | `--read-only-root`, plus a 96 MiB `CKVERITY` partition with the dm-verity hash tree. The initramfs opens `CKROOT` with the root hash from the kernel command line; a changed block is refused. UEFI only: legacy BIOS machines use the normal image. |
 | `--toram` | `--verity`, plus `ck.toram=1` on the kernel command line: at boot the initramfs copies `CKROOT` and `CKVERITY` into two RAM disks and opens verity on the copies, so programs start without reading the stick. See [Root in memory](#root-in-memory). |
 | `--uki-key KEY --uki-cert CERT` | With `--verity`: kernel, initramfs and command line (with the root hash) in one image signed with this key, placed where shim looks for its second stage (`EFI/BOOT/grubx64.efi`), so GRUB is not used. |
@@ -19,6 +19,8 @@ next to the image.
 
 What is protected, and what is not:
 
+- `CKBOOT` is not under dm-verity. GRUB reads it (as it read `/boot` of an uncompressed root) without checking the hash tree;
+  under Secure Boot it still checks the kernel's signature. A signed boot image does not use `CKBOOT`.
 - With `--verity` alone the root hash sits on the EFI partition, which is not protected. Anyone with the stick and another
   computer can change the root, the hash tree and the hash together. It catches damage, not a person.
 - With the signed boot image the command line is inside the signature. Shim only starts it if the firmware's db or the
@@ -37,10 +39,10 @@ With `--toram` the boot is longer and everything after it is faster: no program 
 made by `scripts/local-top/ck-verity` before verity is opened, and verity is opened on the copies, so a changed block in
 memory is refused exactly as on the stick (`panic=0` halts the machine).
 
-- Memory: the copy is made only when `MemAvailable` covers both partitions (6 GiB root, 96 MiB hash tree) plus 3 GiB for
-  the running system. In practice that is a laptop with 12 GiB or more; with 8 GiB the stick boots as without the option.
+- Memory: the copy is made only when `MemAvailable` covers both partitions (the compressed root, 96 MiB hash tree) plus
+  3 GiB for the running system. A laptop with 8 GiB has that; with 4 GiB the stick boots as without the option.
   The RAM disks only take memory for blocks that are not empty, and that memory is never given back while the system runs.
-- Time: the whole partition is read (about 70 s at 90 MB/s). A copy that takes more than 100 s (10 s for the hash tree),
+- Time: the whole partition is read. A copy that takes more than 100 s (10 s for the hash tree),
   or fails, is dropped and the stick boots as without the option.
 - The RAM disks are `/dev/ram0` (root) and `/dev/ram1` (hash tree); `veritysetup status ckroot` shows which devices are in use.
 
@@ -84,7 +86,7 @@ Boot off boots the stick but removes the protection.
 - `signed`: Secure Boot on with Microsoft's keys and our certificate in the firmware's db, boots through shim and the
   signed image, the kernel reports Secure Boot enabled.
 - `refused`: the same without the certificate; must not reach the login prompt.
-- `tamper`: a copy with the first block of the root overwritten; must not reach the login prompt and must show the failure.
+- `tamper`: a copy with a block of systemd's program in the root overwritten; must not reach the login prompt and must show the failure.
 - `toram` and `tamper-toram` (`debian-toram`, 12 GiB guest): verity runs on `/dev/ram0` and `/dev/ram1`; a tampered root
   copied into memory is refused. `verity` on the same image (3 GiB guest) boots from the stick.
 - `perf` on `debian-verity` and `debian-toram`, both with 12 GiB, to compare boot and program start times.

@@ -131,7 +131,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y dosfstools fdisk mmdebstrap ovmf qemu-system-x86 zstd debian-archive-keyring \
-            cryptsetup-bin systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
+            cryptsetup-bin squashfs-tools systemd-ukify python3-pefile sbsigntool systemd-boot-efi python3-virt-firmware
       - name: Set the download cache folder
         run: echo "CK_CACHE=$RUNNER_TEMP/ck-os-build" >> "$GITHUB_ENV"
       # Restore only: keeper-image.yml, which publishes, is the one writer of these caches. Saving here would put
@@ -243,4 +243,6 @@ jobs:
         if: matrix.perf
         run: |
           image=$(ls "$RUNNER_TEMP"/image/keeper-os-*.img)
+          # The download is the image compressed as tools/build-image does it (the builds here skip that step).
+          echo "download size (.img.zst): $(sudo zstd -T0 -12 -c "$image" | wc -c) bytes"
           sudo env CK_SMOKE_MEM="${{ matrix.perf_mem }}" tools/qemu-smoke "$image" perf 1200
