@@ -15,8 +15,9 @@ configure_debian_profile() {
   # The desktop is fluxbox with a tint2 bar (recording indicator, tray, clock), idesk icons, dunst pop-ups and dex for
   # the autostart entries; thunar opens folders. Fluxbox uses about 90 MB less memory than the Xfce session.
   # x11-utils is only recommended by Debian's desktop packages; ck-recorder finds the screen with its xdpyinfo.
+  # x11-xserver-utils (xrdb): without it Xsession stops at a warning box and the session never starts.
   DESKTOP_PACKAGES=fluxbox,tint2,idesk,dunst,dex,volumeicon-alsa,hsetroot,xdotool,xinput,thunar,libglib2.0-bin,tango-icon-theme
-  DESKTOP_PACKAGES+=,x11-utils,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
+  DESKTOP_PACKAGES+=,x11-utils,x11-xserver-utils,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   # Compressed swap in memory, set up from /etc/systemd/zram-generator.conf.
   DESKTOP_PACKAGES+=,systemd-zram-generator
   PANEL_PACKAGES=
