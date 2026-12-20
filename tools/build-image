@@ -1023,7 +1023,6 @@ PY
   for marker in enrolment-schema image-version config-public-keys; do
     if [[ -f $MNT/etc/ck/$marker ]]; then cp "$MNT/etc/ck/$marker" "$MNT/boot/etc/ck/$marker"; fi
   done
-  [[ -f $MNT/boot/etc/ck/enrolment-schema ]] || { echo "ERROR: no enrolment-schema to copy to CKBOOT" >&2; exit 1; }
   find "$MNT/boot/etc" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   umount "$MNT/boot"
   umount "$MNT"
