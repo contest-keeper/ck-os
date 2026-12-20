@@ -56,7 +56,7 @@ systemd-analyze critical-chain graphical.target
 free -m
 swapon --show
 du -sh /boot/initrd.img-* /usr 2>/dev/null
-df -m / | tail -n 1
+df -m / /mnt/ck-ro 2>/dev/null | tail -n +2
 echo "recorder $(cat /run/ck-recorder/state 2>/dev/null)"
 ps -eo rss,comm --sort=-rss | head -n 20
 echo "rss sum MB $(ps -eo rss= | awk '{s += $1} END {print int(s / 1024)}')"
