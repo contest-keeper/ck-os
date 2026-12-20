@@ -387,7 +387,7 @@ fi
 # nothing to scan at boot): ck-quota caps the contestant's disk use. That is CKSTATE on a --read-only-root image,
 # and CKROOT otherwise.
 ROOT_QUOTA=(-E "hash_seed=$HASH_SEED,quotatype=usrquota" -O quota)
-STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota" -O quota)
+STATE_QUOTA=(-E "hash_seed=$STATE_HASH_SEED,quotatype=usrquota,lazy_itable_init=0" -O quota)
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   ROOT_QUOTA=(-E hash_seed="$HASH_SEED")
   E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKBOOT -U "$BOOT_UUID" -E hash_seed="$BOOT_HASH_SEED" "${LOOP}p$BOOT_PART"
@@ -983,6 +983,25 @@ tar -C "$MNT" --exclude=./etc/ssl/certs/java/cacerts --format=posix --pax-option
 
 if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   echo "== compressed root"
+  # A guard: squashfs keeps no POSIX ACLs and mksquashfs only warns, so a file that needs one would lose its access
+  # rule. /var and /home may have them (the journal does): the running system takes those from CKSTATE.
+  acl_files=$(python3 -I - "$MNT" <<'PY'
+import os, sys
+root = sys.argv[1]
+for folder, folders, files in os.walk(root):
+    if folder == root:
+        folders[:] = [name for name in folders if name not in ("var", "home")]
+    for name in folders + files:
+        path = os.path.join(folder, name)
+        if any(a.startswith("system.posix_acl") for a in os.listxattr(path, follow_symlinks=False)):
+            print(path[len(root):])
+PY
+  )
+  if [[ -n $acl_files ]]; then
+    echo "ERROR: the compressed root would lose the ACLs of:" >&2
+    echo "$acl_files" >&2
+    exit 1
+  fi
   # systemd is stored first, so tools/qemu-smoke's tamper mode knows that a block right after the superblock is read.
   # The kernel and initramfs are left out: GRUB reads them from CKBOOT, nothing reads them from the running system.
   echo "usr/lib/systemd/systemd 100" >"$WORK/squashfs.sort"
@@ -1004,6 +1023,7 @@ if [[ $READ_ONLY_ROOT -eq 1 ]]; then
   dd if="$WORK/mbr" of="$IMG" conv=notrunc status=none
   LOOP=$(losetup --find --show --partscan "$IMG")
   dd if="$WORK/root.squashfs" of="${LOOP}p$ROOT_NUM" bs=1M conv=fsync,sparse status=none
+  # The inode tables are zeroed now: left to the kernel, the first boot of every stick would write about 90 MB.
   E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -L CKSTATE -U "$STATE_UUID" "${STATE_QUOTA[@]}" "${LOOP}p$STATE_PART"
   STATE_MNT=$(mktemp -d)
   mount "${LOOP}p$STATE_PART" "$STATE_MNT"
