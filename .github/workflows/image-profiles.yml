@@ -9,15 +9,8 @@ name: Image profile boot test
 # password (--debug-login), so it must never leave the job.
 # The same paths run on pushes to develop, so a merge that breaks a check shows up there too.
 on:
+  # No paths filter here: a required check must report on every pull request. The "changes" job applies the same paths.
   pull_request:
-    paths:
-      - '.github/workflows/image-profiles.yml'
-      - 'image/**'
-      - 'tools/build-image'
-      - 'tools/prune-firmware'
-      - 'tools/qemu-smoke'
-      - 'tools/perf-guest.sh'
-      - 'tools/ci-test-config-keys'
   push:
     branches: [develop]
     paths:
@@ -43,7 +36,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.diff.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        # On a pull request the checkout is the merge commit, so its first parent is the base branch.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] ||
+            git diff --name-only HEAD^1 HEAD | grep -qE '^(image/|\.github/workflows/image-profiles\.yml$|tools/(build-image|prune-firmware|qemu-smoke|perf-guest\.sh|ci-test-config-keys)$)'; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-agent:
+    needs: changes
+    if: needs.changes.outputs.image == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -246,3 +260,22 @@ jobs:
           # The download is the image compressed as tools/build-image does it (the builds here skip that step).
           echo "download size (.img.zst): $(sudo zstd -T0 -12 -c "$image" | wc -c) bytes"
           sudo env CK_SMOKE_MEM="${{ matrix.perf_mem }}" tools/qemu-smoke "$image" perf 1200
+
+  # The one check to require in the develop ruleset. It always reports: passes when the image jobs passed, or when no
+  # image path changed (they were skipped on purpose); fails when any of them failed, was cancelled or never ran.
+  gate:
+    name: Image profiles gate
+    if: always()
+    needs: [changes, build-agent, profile]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          IMAGE: ${{ needs.changes.outputs.image }}
+          BUILD_AGENT: ${{ needs.build-agent.result }}
+          PROFILE: ${{ needs.profile.result }}
+        run: |
+          [ "$CHANGES" = success ] || { echo "path check: $CHANGES"; exit 1; }
+          [ "$IMAGE" = true ] || { echo "no image path changed, nothing to boot"; exit 0; }
+          echo "build-agent: $BUILD_AGENT, profile: $PROFILE"
+          [ "$BUILD_AGENT" = success ] && [ "$PROFILE" = success ]
