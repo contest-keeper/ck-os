@@ -17,4 +17,4 @@ class NoticeTests(unittest.TestCase):
 
     def test_the_debian_profile_installs_a_notification_daemon(self):
         profile = (ROOT / "image/profiles/debian/profile.sh").read_text(encoding="utf-8")
-        self.assertIn("xfce4-notifyd", profile)
+        self.assertIn(",dunst,", profile)

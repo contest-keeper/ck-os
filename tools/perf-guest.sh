@@ -40,7 +40,7 @@ timed() {
 echo PERF_$((1+1))_BEGIN
 # The desktop first, so the disk counters are the ones of the moment it appears.
 panel=
-for _ in $(seq 240); do panel=$(pgrep -u contestant -o -x 'xfce4-panel|icewm-session') && break; sleep 1; done
+for _ in $(seq 240); do panel=$(pgrep -u contestant -o -x 'xfce4-panel|tint2') && break; sleep 1; done
 if [ -n "$panel" ]; then
   echo "panel started at $(awk -v u="$(uptime_s)" -v e="$(ps -o etimes= -p "$panel")" 'BEGIN{print u - e}')s after the kernel; read from the disk so far: $(mb 3) MB, written: $(mb 7) MB"
 else

@@ -12,11 +12,15 @@ configure_debian_profile() {
   local firmware=firmware-amd-graphics,firmware-intel-graphics,firmware-nvidia-graphics,firmware-misc-nonfree
   firmware+=,firmware-iwlwifi,firmware-realtek,firmware-atheros,firmware-brcm80211,firmware-mediatek
   KERNEL_PACKAGES=linux-image-amd64,$firmware
+  # The desktop is fluxbox with a tint2 bar (recording indicator, tray, clock), idesk icons, dunst pop-ups and dex for
+  # the autostart entries; thunar opens folders. Fluxbox uses about 90 MB less memory than the Xfce session.
   # x11-utils is only recommended by Debian's desktop packages; ck-recorder finds the screen with its xdpyinfo.
-  # xfce4-notifyd too: without it no pop-up, such as a new message from the organisers, is shown.
-  DESKTOP_PACKAGES=x11-utils,xfce4-notifyd,xfce4-session,xfce4-panel,xfce4-settings,xfce4-whiskermenu-plugin,xfdesktop4,xfwm4,thunar,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
+  DESKTOP_PACKAGES=fluxbox,tint2,idesk,dunst,dex,volumeicon-alsa,hsetroot,xdotool,xinput,thunar,libglib2.0-bin,tango-icon-theme
+  DESKTOP_PACKAGES+=,x11-utils,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
   # Compressed swap in memory, set up from /etc/systemd/zram-generator.conf.
   DESKTOP_PACKAGES+=,systemd-zram-generator
+  PANEL_PACKAGES=
+  SESSION_PACKAGE=fluxbox
   BROWSER=chromium
   BROWSER_PACKAGES=chromium
   APT_SOURCES=(
@@ -49,4 +53,52 @@ finish_debian_chromium() {
     "$root/etc/xdg/xdg-xubuntu/xfce4/helpers.rc" "$root/etc/xdg/xdg-xubuntu/xfce4/whiskermenu/defaults.rc" \
     "$root/usr/share/applications/ck-documentation.desktop" "$root/etc/skel/Desktop/ck-documentation.desktop" \
     "$root/usr/local/bin/ck-warm-up"
+}
+
+# finish_debian_fluxbox ROOT: what the payload copy cannot express.
+finish_debian_fluxbox() {
+  local root=$1
+  chmod 0755 "$root"/usr/local/bin/{ck-session,ck-desktop-icons,ck-snap,ck-power}
+  # One session only: the stock "fluxbox" and "Default Xsession" entries of the login screen read the settings in
+  # the home folder, and a desktop started that way has no recording indicator.
+  find "$root/usr/share/xsessions" -name '*.desktop' ! -name ck.desktop -delete
+  # Thunar's stock actions include "Open Terminal Here"; ours are empty.
+  install -D -m 0644 "$root/etc/xdg/xdg-xubuntu/Thunar/uca.xml" "$root/etc/xdg/Thunar/uca.xml"
+  # The Xfce files of the other profiles are unused here.
+  rm -rf "${root:?}/etc/xdg/xdg-xubuntu" "${root:?}/etc/xdg/xfce4/kiosk"
+  # idesk draws only PNG, so every picture a desktop launcher names is rendered once.
+  chroot "$root" python3 - <<'PYTHON'
+import glob, os, re, sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+
+os.makedirs("/usr/share/ck/icons", exist_ok=True)
+theme = Gtk.IconTheme()
+theme.set_search_path(["/usr/share/icons", "/usr/share/pixmaps"])
+theme.set_custom_theme("Tango")
+names = {"file": "text-x-generic"}
+for path in glob.glob("/etc/skel/Desktop/*.desktop") + glob.glob("/usr/local/share/keeper/*.desktop"):
+    for name in re.findall(r"^Icon=([^/\n]+)$", open(path, encoding="utf-8").read(), re.M):
+        names[name] = name
+for out, name in names.items():
+    # A theme lacks the odd picture (Tango has no network settings one); the admin then gets the settings gear.
+    info = theme.choose_icon([name, "preferences-system"], 48, Gtk.IconLookupFlags.FORCE_SIZE)
+    if info is None:
+        sys.exit(f"ERROR: no picture for the desktop icon {name}")
+    info.load_icon().savev(f"/usr/share/ck/icons/{out}.png", "png", [], [])
+PYTHON
+}
+
+# add_fluxbox_menu_item ROOT DESKTOP_FILE MENU: a Start menu entry for an app the admin added to the image.
+add_fluxbox_menu_item() {
+  local file=$1/usr/share/applications/$2 name command
+  if grep -qE '^(NoDisplay|Terminal)=true' "$file"; then return 0; fi
+  name=$(sed -n 's/^Name=//p' "$file" | head -n 1 | tr -d '()\134')
+  command=$(sed -n 's/^Exec=//p' "$file" | head -n 1)
+  command=${command//'%c'/"\"$name\""} # %c stands for the program's name; the other codes have no value here
+  # shellcheck disable=SC2001 # a pattern per field code, which ${var//} cannot express without extglob
+  command=$(sed 's/ *%[a-zA-Z]//g' <<<"$command" | tr -d '{}')
+  sed -i '/^\[end\]/d' "$3"
+  printf '  [exec] (%s) {%s}\n[end]\n' "$name" "$command" >>"$3"
 }

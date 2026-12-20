@@ -1,0 +1,24 @@
+#!/bin/sh
+# The desktop of every account: fluxbox with a tint2 bar and idesk icons, all configured from /etc/ck.
+export XDG_CURRENT_DESKTOP=CK
+# Services started over D-Bus (the pop-ups of dunst) need to know the display.
+dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP
+cp /etc/ck/desktop/ideskrc "$HOME/.ideskrc"
+# The wallpaper comes before the icons: idesk copies what is behind each icon.
+/usr/local/bin/ck-wallpaper
+(
+  sleep 1
+  # The bar carries the recording indicator, so it comes back if it ever stops.
+  while xprop -root >/dev/null 2>&1; do
+    tint2 -c /etc/ck/desktop/tint2rc
+    sleep 2
+  done &
+  /usr/local/bin/ck-desktop-icons &
+  /usr/local/bin/ck-snap &
+  sleep 1
+  volumeicon &
+  # Only the system's entries (notices, messages, wallpaper, reset screen, network menu): a file in the home
+  # folder cannot switch one of them off.
+  dex --autostart --environment CK --search-paths /etc/xdg/autostart
+) &
+exec fluxbox -rc /etc/ck/fluxbox/init

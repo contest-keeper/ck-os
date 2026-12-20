@@ -1,0 +1,42 @@
+#!/bin/bash
+# Windows-style split screen, which fluxbox lacks: a window dragged to the left or right edge fills that half, one
+# dragged to the top fills the screen. The tiling itself is fluxbox's Super+arrow shortcut.
+window() {
+  xdotool getactivewindow getwindowgeometry --shell 2>/dev/null | tr '\n' ' '
+}
+
+size() {
+  grep -oE '(WINDOW|WIDTH|HEIGHT)=[0-9]+' <<<"$1"
+}
+
+released() {
+  local after width key X Y
+  sleep 0.2
+  after=$(window)
+  # Only a moved window counts: the same window, the same size, another place.
+  [[ -n $before && -n $after && $before != "$after" &&
+  $(size "$before") == $(size "$after") ]] || return 0
+  eval "$(xdotool getmouselocation --shell)"
+  read -r width _ < <(xdotool getdisplaygeometry)
+  if ((X <= 2)); then key=Left; elif ((X >= width - 3)); then key=Right; elif ((Y <= 2)); then key=Up; else return 0; fi
+  xdotool key "super+$key"
+}
+
+before='' event=''
+# Lines read "EVENT type 15 (RawButtonPress)" and "detail: 1".
+stdbuf -oL xinput test-xi2 --root | while read -r first second third _; do
+  case $first in
+    EVENT) event=$third ;;
+    detail:)
+      [[ $second == 1 ]] || continue
+      # XI2 event 15 is a raw button press, 16 a raw release; they arrive during fluxbox's own pointer grab.
+      if [[ $event == 15 ]]; then
+        sleep 0.1
+        before=$(window)
+      elif [[ $event == 16 ]]; then
+        released
+        before=
+      fi
+      ;;
+  esac
+done

@@ -510,6 +510,8 @@ done < <(grep '^required=' "$MNT/usr/local/bin/ck-warm-up" | grep -o '/usr/[^ "]
 }
 # The icon cache was written by the package install, before our icons were copied, and GTK does not look past it.
 chroot "$MNT" gtk-update-icon-cache -f /usr/share/icons/hicolor
+# After the icon cache: it renders our icons, and GTK does not look past a stale cache.
+if [[ $PROFILE == debian ]]; then finish_debian_fluxbox "$MNT"; fi
 # Without the cache entry or the SVG loader (librsvg2-common, only recommended) the Messages launcher is blank.
 chroot "$MNT" python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk
 theme = Gtk.IconTheme(); theme.set_search_path(["/usr/share/icons"]); theme.set_custom_theme("hicolor")
@@ -525,11 +527,16 @@ install -m 0644 "$MNT/usr/share/ck/ERR_CK_BLOCKED" "$MNT$squid_templates/ERR_CK_
 
 # The restricted application menu lists only the contest programs, so give each app the admin chose a launcher too.
 MENU=$MNT/etc/xdg/xdg-xubuntu/menus/xfce-applications.menu
+if [[ $PROFILE == debian ]]; then MENU=$MNT/etc/ck/fluxbox/menu; fi
 MENU_PACKAGES=${EXTRA_PACKAGES//,/ }
 for deb in "${LOCAL_DEBS[@]}"; do MENU_PACKAGES+=" $(dpkg-deb -f "$deb" Package)"; done
 for package in $MENU_PACKAGES; do
   for desktop in $(chroot "$MNT" dpkg -L "$package" 2>/dev/null | sed -n 's#^/usr/share/applications/\(.*\.desktop\)$#\1#p'); do
-    sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    if [[ $PROFILE == debian ]]; then
+      add_fluxbox_menu_item "$MNT" "$desktop" "$MENU"
+    else
+      sed -i "s#^\(\s*\)</Include>#\1    <Filename>$desktop</Filename>\n\1</Include>#" "$MENU"
+    fi
   done
 done
 # The contestant's session is the plain xfce session (50-ck.conf), which reads only /etc/xdg, not the xdg-xubuntu
