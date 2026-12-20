@@ -4,6 +4,9 @@
 set -euo pipefail
 
 root=${CK_ROOT:-}
+# GTK 3 like Messages, so it shares its memory (20 MB against 94 MB for zenity 4). A patched image may lack it.
+text_info=(zenity --text-info)
+[[ -x $root/usr/local/bin/ck-messages ]] && text_info=("$root/usr/local/bin/ck-messages" --notice)
 notice=$root/etc/ck/privacy-notice.txt
 how_to=false
 [[ ${1:-} == --how-to ]] && how_to=true
@@ -120,7 +123,7 @@ while :; do
     [[ $other == "$lang" ]] || buttons+=(--extra-button="$("text_$other" label)")
   done
   : >"$chosen"
-  zenity --text-info --title="$title" --filename="$shown" --width=640 --height=420 --ok-label=Continue \
+  "${text_info[@]}" --title="$title" --filename="$shown" --width=640 --height=420 --ok-label=Continue \
     "${buttons[@]}" >"$chosen" &
   dialog=$!
   # Continue exits 0; an extra button prints its label and exits 1; closing the window exits 1 too.
