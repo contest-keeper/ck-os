@@ -257,6 +257,8 @@ run_checks() {
     # agent) can still write its queue, and the first-boot unit has set the limit.
     'f=$(repquota -u $(df --output=source /home | tail -1) | awk "/^contestant/{print \$5*1024}"); h=/home/contestant; runuser -u contestant -- fallocate -l $((f/4)) $h/q1; a=$?; runuser -u contestant -- fallocate -l $((f*3/4)) $h/q2 2>/dev/null; b=$?; echo hi >/var/lib/ck/queue/ck-quota-probe; c=$?; rm -f $h/q1 $h/q2 /var/lib/ck/queue/ck-quota-probe; echo CK112_quota_part_${a}_past_$([ $b -ne 0 ] && echo refused || echo allowed)_queue_${c}_unit_$(systemctl is-enabled ck-quota.service)_marker_$(test -e /var/lib/ck/quota-applied && echo 1 || echo 0) | tee /tmp/ck112'
     'for i in $(seq 60); do pgrep -u contestant -x $S >/dev/null && break; sleep 2; done; echo CK8_$(pgrep -u contestant -x $S | wc -l)_session'
+    # Why a desktop did not start is only in the guest: printed (CKD lines) when a check fails.
+    'tail -n 25 /var/log/lightdm/lightdm.log /var/log/lightdm/x-0.log /home/contestant/.xsession-errors 2>&1 | sed "s/^/CKD /"; ps -u contestant -o pid=,args= | sed "s/^/CKD ps /"'
     'pkcheck --action-id org.freedesktop.NetworkManager.enable-disable-wifi --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo CK9_wifi_switch_$?'
     'p() { pkcheck --action-id "$1" --process $(pgrep -u contestant -o -x $S) >/dev/null 2>&1; echo $?; }; echo CK46_nmedit_$(p org.freedesktop.NetworkManager.settings.modify.own)_$(p org.freedesktop.NetworkManager.settings.modify.system)_$(p org.freedesktop.NetworkManager.settings.modify.global-dns)'
     'dpkg -s udisks2 >/dev/null 2>&1 && u=installed || u=absent; test -f /etc/polkit-1/rules.d/55-ck-udisks.rules && r=rule || r=norule; echo CK47_udisks_${u}_$r'
@@ -742,7 +744,9 @@ assert d and "secure boot true" in d[0] and "verity true" in d[0], d'; then
       echo "PASS [checks, $accel]"
       exit 0
     fi
-    echo "FAIL [checks, $accel]; last console lines:" >&2
+    echo "FAIL [checks, $accel]; what the guest answered:" >&2
+    grep -a -E '^(CK[0-9]+_|CKD )' "$log" >&2 || true
+    echo "last console lines:" >&2
     tail -70 "$log" >&2
     exit 1
   fi
