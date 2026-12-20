@@ -1,0 +1,6 @@
+menu.frame.font: Sans-11
+menu.title.font: Sans-11:bold
+window.font: Sans-10:bold
+menu.itemHeight: 26
+menu.frame.textColor: #111111
+menu.title.textColor: #111111

@@ -1,0 +1,16 @@
+# Keeper OS: the Start menu lists the contest programs and help. No entry configures, restarts or leaves fluxbox.
+[begin] (Keeper OS)
+  [exec] (Web browser) {chromium}
+  [exec] (Code editor) {codium}
+  [exec] (Code::Blocks) {/usr/local/bin/ck-codeblocks}
+  [exec] (Files) {thunar}
+  [separator]
+  [exec] (Messages to the organisers) {/usr/local/bin/ck-messages}
+  [exec] (Refresh Connection) {/usr/local/bin/ck-refresh-connection}
+  [exec] (How to) {/usr/local/bin/ck-privacy --how-to}
+  [exec] (Documentation) {chromium file:///opt/ck-docs/index.html}
+  [separator]
+  [exec] (Switch User) {dm-tool switch-to-greeter}
+  [exec] (Restart the computer) {/usr/local/bin/ck-power restart}
+  [exec] (Shut down the computer) {/usr/local/bin/ck-power off}
+[end]

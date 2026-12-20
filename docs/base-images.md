@@ -83,7 +83,7 @@ Acceleration is KVM on Linux and in CI, WHPX on Windows (Git Bash with a Windows
 
 ### What the image contains
 
-From Debian: an Xfce desktop with LightDM, Chromium, `build-essential` (gcc, g++), OpenJDK 21, Python 3,
+From Debian: a Fluxbox desktop (tint2 bar, idesk icons) with LightDM, Chromium, `build-essential` (gcc, g++), OpenJDK 21, Python 3,
 Code::Blocks, gdb, clangd, Squid with TLS interception, nftables and firmware for common graphics and Wi-Fi chips.
 Not installed: `cups` (the build stops if it appears) and snap.
 
