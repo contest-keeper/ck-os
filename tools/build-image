@@ -1016,6 +1016,14 @@ PY
     -sort "$WORK/squashfs.sort" -wildcards -e 'boot/initrd.img-*' 'boot/vmlinuz-*'
   root_mib=$((($(stat -c %s "$WORK/root.squashfs") + 1048575) / 1048576))
   echo "root: $(df -m --output=used "$MNT" | tail -1 | tr -d ' ') MiB in the build filesystem, $root_mib MiB compressed"
+  # Forge reads what the image can do (enrolment, settings keys, version) from an ext4 partition and cannot read the
+  # squashfs root, so a copy goes on CKBOOT, after the root hash and the squashfs. Only Forge reads it, nothing boots from it.
+  mkdir -p "$MNT/boot/etc/ck"
+  cp "$MNT/usr/lib/os-release" "$MNT/boot/etc/os-release"
+  for marker in enrolment-schema image-version config-public-keys; do
+    if [[ -f $MNT/etc/ck/$marker ]]; then cp "$MNT/etc/ck/$marker" "$MNT/boot/etc/ck/$marker"; fi
+  done
+  find "$MNT/boot/etc" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
   umount "$MNT/boot"
   umount "$MNT"
   # The table is written again with the real root size. Cutting the image at the root's start first throws away the
