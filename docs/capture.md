@@ -1,10 +1,12 @@
-# Codeforces capture: what the spike found
+# Codeforces capture: what the first tests found
 
-Notes for `docs/superpowers/plans/2026-11-15-codeforces-capture.md`, Task 0. Started 2026-11-15.
+**In short:** to see logins and submissions, the stick's proxy opens the HTTPS traffic to the allowed judge
+sites. These are the notes from the first tests (November 2026): what Cloudflare does with a decrypting proxy,
+what a login and a submission look like on the wire, and how `ck-capture` is sandboxed.
 
 ## Done
 
-### Cloudflare and a decrypting proxy (Task 0, step 2, anonymous part)
+### Cloudflare and a decrypting proxy (public pages)
 
 Two tests on 2026-11-15, public pages only, never logged in.
 
@@ -53,7 +55,7 @@ browser's headers and scripts behind it, the re-made connection was accepted.
 - Pages carry real tokens in places an exact match would not catch, for example a form action
   `?csrf_token=...` on the profile page: scrub before saving anything into the repository.
 - The first plan assumed `/problemset/submit`, `/contest/N/submit`, and a redirect containing `/my`.
-  Those were wrong or incomplete; the plan's Tasks 0, 1, 2 and 5 are corrected with these findings.
+  Those were wrong or incomplete; the capture code follows these findings.
 
 Still unknown: mitmproxy's handshake is not Squid's (the fingerprint differs), the IP may matter,
 and Cloudflare may treat the login and submit requests more strictly than a page view. Not tested.
@@ -81,7 +83,7 @@ These keep Firefox's own connection to Codeforces. A Firefox extension was ruled
    through Squid on `lo`. No remade connection, but the key log holds the TLS secrets of every session
    and is written by the contestant's own Firefox: heavy for a "never keep secrets" product.
 
-## VJudge (spike of 2026-11-27, from a browser HAR; values scrubbed)
+## VJudge (2026-11-27, from a browser HAR; values scrubbed)
 
 Recorded in a normal Chrome on a throwaway account, one contest submit. Everything is on `vjudge.net`
 (no other host is needed; the rest was analytics and ads). No Cloudflare challenge appeared.

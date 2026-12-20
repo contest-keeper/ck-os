@@ -1,6 +1,7 @@
-# Contestant desktop: threat list (input for lockdown, lane A item #18)
+# Contestant desktop: threat list
 
-Scope: what the `contestant` user must not be able to do on a Keeper OS stick during a contest. Each row says
+**In short:** what a contestant must not be able to do on a Keeper OS stick during a contest, how each one is
+blocked, and how it is tested. Scope: what the `contestant` user must not be able to do on a Keeper OS stick during a contest. Each row says
 what to block, how, and how we test it as `contestant`.
 
 | # | Threat | Block with | Test |

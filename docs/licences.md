@@ -6,13 +6,12 @@ Where it matters, ask a lawyer or the vendor. The decisions it touches are 1 (th
 
 ## Legal review of 2026-12-10 (owner decisions)
 
-- **Production releases are built from Debian only.** Develop and private builds may keep the other profiles (Ubuntu, Linux Mint):
-  they are for internal development and admin self-builds. A production release carries no Debian logos or branding and the SPI
+- **Production releases are built from Debian only.** The Ubuntu and Linux Mint profiles have since been removed (#338). A production release carries no Debian logos or branding and the SPI
   non-endorsement notice in `SOURCE-OFFER.txt` (the Debian profile template, `image/profiles/debian/SOURCE-OFFER.txt.in`).
-  Required before the first production release, **not built yet:** a CI guard that refuses to publish a non-Debian profile, and an
-  audit that no Debian logo or artwork is left in the Debian image (the build already names the system Keeper OS in `os-release`
+  `tools/publish-image` refuses to publish any other profile for a release. Required before the first production release,
+  **not done yet:** an audit that no Debian logo or artwork is left in the Debian image (the build already names the system Keeper OS in `os-release`
   and GRUB).
-- **Firefox is being replaced by Chromium** (Debian main, BSD-3-Clause); a later PR does it. No branded Firefox in production releases.
+- **Firefox is replaced by Chromium** (Debian main, BSD-3-Clause) on the Debian image. No branded Firefox in production releases.
 - **Not built yet, required before the first production release:** the CI archive of the exact Debian source packages (see "Source
   offer") and the local CC BY-SA text inside the cppreference package (see "Attribution page").
 
@@ -44,8 +43,8 @@ which most licences allow only on conditions. An admin building an image for the
 | VSCodium (VS Code built without Microsoft branding) | MIT | Yes | Keep the MIT notice. Extensions come from Open VSX, not the Microsoft marketplace |
 | Linux Mint repository (`--profile mint` only; develop and private builds only) | Packages mostly GPL and similar; the Mint name and logo are trademarks | Nothing is installed from it by default; no Mint name, logo or artwork in the image | **Mint's trademark policy has not been read.** Read and approve it before any Mint package or branding is added |
 | Code::Blocks | GPL v3 (SDK: LGPL v3) | Yes | Source offer, keep the notice and licence text |
-| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Being replaced by Chromium (Debian main, BSD-3-Clause); no branded Firefox in production releases | Mozilla's policy needs prior written permission (trademark-permissions@mozilla.com) for branded Firefox with changed defaults, bookmarks or policies. Until the swap, Firefox is in develop and private builds only |
-| Chromium (Debian main) | BSD-3-Clause (plus the licences of its bundled parts, see its `copyright` file) | Yes, once it replaces Firefox | Keep the notices; managed policy goes in `/etc/chromium/policies/managed/` |
+| Firefox | Mozilla (MPL 2.0 for the code, separate trademark policy) | Replaced by Chromium on the Debian image; no branded Firefox in production releases | Mozilla's policy needs prior written permission (trademark-permissions@mozilla.com) for branded Firefox with changed defaults, bookmarks or policies. |
+| Chromium (Debian main) | BSD-3-Clause (plus the licences of its bundled parts, see its `copyright` file) | Yes: the browser of the Debian image | Keep the notices; managed policy goes in `/etc/chromium/policies/managed/` |
 | clangd extension (`llvm-vs-code-extensions.vscode-clangd` 0.6.0), from Open VSX | MIT | Yes | Keep the MIT notice; pinned, SHA-256 checked, auto-update off |
 | Native Debug extension (`webfreak.debug` 0.27.0), from Open VSX | Unlicense (public domain) | Yes | We patch `out/src/backend/linux/console.js` with `image/keeper/fix-debug-terminal.py` (terminal on the locked desktop); say so in the source offer |
 | OpenJDK 21, Python 3, GCC, Kotlin | GPLv2 with Classpath exception, PSF, GPL with runtime exception, Apache 2.0 | Yes in general (the software only; the documentation packages are in the table at the end of this file) | Not checked in detail; keep notices, source offer |
