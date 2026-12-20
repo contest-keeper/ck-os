@@ -15,6 +15,8 @@ configure_debian_profile() {
   # x11-utils is only recommended by Debian's desktop packages; ck-recorder finds the screen with its xdpyinfo.
   # xfce4-notifyd too: without it no pop-up, such as a new message from the organisers, is shown.
   DESKTOP_PACKAGES=x11-utils,xfce4-notifyd,xfce4-session,xfce4-panel,xfce4-settings,xfce4-whiskermenu-plugin,xfdesktop4,xfwm4,thunar,lightdm,lightdm-gtk-greeter,xserver-xorg,xterm,dbus-user-session,fonts-dejavu-core
+  # Compressed swap in memory, set up from /etc/systemd/zram-generator.conf.
+  DESKTOP_PACKAGES+=,systemd-zram-generator
   BROWSER=chromium
   BROWSER_PACKAGES=chromium
   APT_SOURCES=(
