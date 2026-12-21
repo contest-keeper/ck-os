@@ -104,12 +104,13 @@ class DesktopIconTests(unittest.TestCase):
             bin_dir.mkdir()
             running = bin_dir / "idesk-running" / "idesk"
             running.parent.mkdir()
-            running.write_bytes(Path("/bin/sleep").read_bytes())
+            # A script, not a renamed copy of sleep: a multi-call coreutils (Ubuntu 26.04) will not run under another name.
+            running.write_text("#!/bin/sh\nwhile :; do /bin/sleep 0.1; done\n", encoding="utf-8")
             running.chmod(0o755)
             log = home / "started"
             fakes = {
                 # The process the loop starts exits and leaves another one on the screen, as on the stick.
-                "idesk": f'echo started >>"{log}"\n"{running}" 30 &\n',
+                "idesk": f'echo started >>"{log}"\n"{running}" &\n',
                 "xprop": f'n=$(cat "{home}/n" 2>/dev/null || echo 0); echo $((n + 1)) >"{home}/n"; [ "$n" -lt 3 ]\n',
                 # Short, so the copy started in the background has become idesk before the loop looks again.
                 "sleep": "exec /bin/sleep 0.3\n",
@@ -119,7 +120,7 @@ class DesktopIconTests(unittest.TestCase):
                 (bin_dir / name).chmod(0o755)
             env = dict(os.environ, HOME=temp, PATH=f"{bin_dir}:{os.environ['PATH']}", CK_ICON_DIRS=temp)
             # The copy already on the screen, detached so it is reaped when stopped (a zombie would still count as running).
-            subprocess.run(["sh", "-c", f'"{running}" 30 >/dev/null 2>&1 &'], check=True)
+            subprocess.run(["sh", "-c", f'"{running}" >/dev/null 2>&1 &'], check=True)
             try:
                 # The first pass sees a new folder and replaces the running copy once; later passes must leave it alone.
                 subprocess.run(["bash", str(ROOTFS / "usr/local/bin/ck-desktop-icons")], env=env, check=True, timeout=30)
