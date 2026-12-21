@@ -123,6 +123,11 @@ class DebianImageProfileTests(unittest.TestCase):
         for package in ("network-manager", "wpasupplicant", "wireless-regdb", "polkitd"):
             self.assertIn(package, include.split("--include=")[1].split(","))
 
+    def test_the_image_shows_no_text_login_on_tty1(self):
+        # tty1 showed "<team> login:" on the boot screen for the seconds before LightDM starts.
+        build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
+        self.assertIn('\nchroot "$MNT" systemctl mask getty@tty1.service\n', build)
+
     def test_the_build_wants_polkitd_installed_not_only_known(self):
         build = (BASE / "tools" / "build-image").read_text(encoding="utf-8")
         start = build.index('[[ $(chroot "$MNT" dpkg-query')

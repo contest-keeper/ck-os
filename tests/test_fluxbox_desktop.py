@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -98,6 +99,12 @@ class DesktopIconTests(unittest.TestCase):
 
     def test_loop_starts_no_second_idesk_while_one_runs(self):
         # A second idesk repaints the screen and exits; the loop used to start one every 3 seconds (the desktop flicker).
+        tools = {name: shutil.which(name) for name in ("pgrep", "pkill")}
+        if not all(tools.values()):
+            message = "pgrep or pkill is not installed here, so the icon loop was not run"
+            if os.environ.get("CK_PROCPS_REQUIRED"):
+                self.fail(message)
+            self.skipTest(message)
         with tempfile.TemporaryDirectory() as temp:
             home, bin_dir = Path(temp), Path(temp) / "bin"
             (home / "Desktop").mkdir()
@@ -114,6 +121,9 @@ class DesktopIconTests(unittest.TestCase):
                 "xprop": f'n=$(cat "{home}/n" 2>/dev/null || echo 0); echo $((n + 1)) >"{home}/n"; [ "$n" -lt 3 ]\n',
                 # Short, so the copy started in the background has become idesk before the loop looks again.
                 "sleep": "exec /bin/sleep 0.3\n",
+                # The loop looks for and stops every idesk of the user: only the fakes may match, not a real desktop's.
+                "pgrep": f'exec "{tools["pgrep"]}" -f "{bin_dir}/idesk"\n',
+                "pkill": f'if [ "$1" = -KILL ]; then set -- -KILL; else set --; fi\nexec "{tools["pkill"]}" "$@" -f "{bin_dir}/idesk"\n',
             }
             for name, body in fakes.items():
                 (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
@@ -125,7 +135,7 @@ class DesktopIconTests(unittest.TestCase):
                 # The first pass sees a new folder and replaces the running copy once; later passes must leave it alone.
                 subprocess.run(["bash", str(ROOTFS / "usr/local/bin/ck-desktop-icons")], env=env, check=True, timeout=30)
             finally:
-                subprocess.run(["pkill", "-f", str(running)], check=False)
+                subprocess.run([tools["pkill"], "-f", str(running)], check=False)
             self.assertEqual(log.read_text(encoding="utf-8").count("started"), 1)
 
 
