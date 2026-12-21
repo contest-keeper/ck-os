@@ -45,6 +45,12 @@ iscsid.socket
 ssh.service
 ssh.socket
 
+# Quota tools for the usrquota mount option. The filesystems carry the ext4 quota feature, so the kernel already tracks
+# usage and turns the limits on at mount: quotacheck refuses such a filesystem and quotaon finds the quota already on,
+# so both only printed [FAILED] at every boot. usrquota itself stays: without it the kernel would not enforce the limit.
+systemd-quotacheck@.service
+quotaon@.service
+
 # A second firewall service. Its stock /etc/nftables.conf starts with "flush ruleset", which would delete the network lock
 # (ck_netlock) whenever the service starts or is reloaded.
 nftables.service

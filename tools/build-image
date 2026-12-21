@@ -834,6 +834,9 @@ chmod 0644 "$MNT/usr/share/doc/firefox/copyright"
 fi
 # One network manager (NetworkManager): systemd-networkd would also configure the links, so it is masked.
 chroot "$MNT" systemctl mask systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+# No text login on tty1: it showed "<team> login:" for the seconds before LightDM starts. The desktop is autologin on
+# vt7, the serial console (ttyS0) keeps its own getty for the smoke test.
+chroot "$MNT" systemctl mask getty@tty1.service
 chroot "$MNT" systemctl enable ck-grow-root.service ck-quota.service NetworkManager.service ck-netlock.service ck-config.service ck-capture.service ck-uplink.service ck-selftest.service ck-recorder.service squid.service ck-squid-ca.service ck-squid-ca-renew.timer ck-warm-up.service
 chroot "$MNT" systemctl enable ck-docs-mount.service
 chroot "$MNT" systemctl enable ck-recording-upload.timer

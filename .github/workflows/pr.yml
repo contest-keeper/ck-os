@@ -24,6 +24,7 @@ jobs:
         env:
           CK_KEYRING_TEST_REQUIRED: '1'
           CK_TOOLCHAIN_REQUIRED: '1'
+          CK_PROCPS_REQUIRED: '1'
         # The tests wait on timers more than they compute, and one file holds 38 of the 139, so the
         # individual tests are dealt out to one process per core, each with its own log.
         run: |

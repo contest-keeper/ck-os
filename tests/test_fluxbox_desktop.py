@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -95,6 +96,47 @@ class DesktopIconTests(unittest.TestCase):
                                    capture_output=True, text=True, check=True).stdout
             self.assertEqual(shown, str(hostile))
             self.assertFalse((home / "pwned").exists())
+
+    def test_loop_starts_no_second_idesk_while_one_runs(self):
+        # A second idesk repaints the screen and exits; the loop used to start one every 3 seconds (the desktop flicker).
+        tools = {name: shutil.which(name) for name in ("pgrep", "pkill")}
+        if not all(tools.values()):
+            message = "pgrep or pkill is not installed here, so the icon loop was not run"
+            if os.environ.get("CK_PROCPS_REQUIRED"):
+                self.fail(message)
+            self.skipTest(message)
+        with tempfile.TemporaryDirectory() as temp:
+            home, bin_dir = Path(temp), Path(temp) / "bin"
+            (home / "Desktop").mkdir()
+            bin_dir.mkdir()
+            running = bin_dir / "idesk-running" / "idesk"
+            running.parent.mkdir()
+            # A script, not a renamed copy of sleep: a multi-call coreutils (Ubuntu 26.04) will not run under another name.
+            running.write_text("#!/bin/sh\nwhile :; do /bin/sleep 0.1; done\n", encoding="utf-8")
+            running.chmod(0o755)
+            log = home / "started"
+            fakes = {
+                # The process the loop starts exits and leaves another one on the screen, as on the stick.
+                "idesk": f'echo started >>"{log}"\n"{running}" &\n',
+                "xprop": f'n=$(cat "{home}/n" 2>/dev/null || echo 0); echo $((n + 1)) >"{home}/n"; [ "$n" -lt 3 ]\n',
+                # Short, so the copy started in the background has become idesk before the loop looks again.
+                "sleep": "exec /bin/sleep 0.3\n",
+                # The loop looks for and stops every idesk of the user: only the fakes may match, not a real desktop's.
+                "pgrep": f'exec "{tools["pgrep"]}" -f "{bin_dir}/idesk"\n',
+                "pkill": f'if [ "$1" = -KILL ]; then set -- -KILL; else set --; fi\nexec "{tools["pkill"]}" "$@" -f "{bin_dir}/idesk"\n',
+            }
+            for name, body in fakes.items():
+                (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                (bin_dir / name).chmod(0o755)
+            env = dict(os.environ, HOME=temp, PATH=f"{bin_dir}:{os.environ['PATH']}", CK_ICON_DIRS=temp)
+            # The copy already on the screen, detached so it is reaped when stopped (a zombie would still count as running).
+            subprocess.run(["sh", "-c", f'"{running}" >/dev/null 2>&1 &'], check=True)
+            try:
+                # The first pass sees a new folder and replaces the running copy once; later passes must leave it alone.
+                subprocess.run(["bash", str(ROOTFS / "usr/local/bin/ck-desktop-icons")], env=env, check=True, timeout=30)
+            finally:
+                subprocess.run([tools["pkill"], "-f", str(running)], check=False)
+            self.assertEqual(log.read_text(encoding="utf-8").count("started"), 1)
 
 
 if __name__ == "__main__":

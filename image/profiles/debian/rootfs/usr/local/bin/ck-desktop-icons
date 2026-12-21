@@ -46,15 +46,21 @@ if [[ ${1:-} == --once ]]; then
   write_icons
   exit
 fi
-seen=- idesk_pid=
+# idesk runs once per display: a second copy repaints the background, prints "Idesk is running" and exits. So the
+# loop asks whether any idesk of this user runs instead of following the process it started; following that process
+# lost track of the running copy and started a new one every 3 seconds, which blanked the whole screen each time.
+running() { pgrep -u "$UID" -x idesk >/dev/null; }
+seen=-
 while xprop -root >/dev/null 2>&1; do
   now=$(ls -l "$folder" 2>/dev/null)
-  if [[ $now != "$seen" ]] || ! kill -0 "$idesk_pid" 2>/dev/null; then
+  if [[ $now != "$seen" ]]; then
     seen=$now
     write_icons
-    [[ -z $idesk_pid ]] || kill "$idesk_pid" 2>/dev/null
-    idesk >/dev/null 2>&1 &
-    idesk_pid=$!
+    # idesk reads its icons only at start, so the running copy goes; wait until it has, or the new one would exit.
+    pkill -u "$UID" -x idesk
+    for _ in 1 2 3 4 5 6 7 8 9 10; do running && sleep 0.2; done
+    running && pkill -KILL -u "$UID" -x idesk
   fi
+  running || { idesk >/dev/null 2>&1 & }
   sleep 3
 done
