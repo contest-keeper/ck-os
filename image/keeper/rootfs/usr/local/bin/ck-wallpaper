@@ -6,6 +6,8 @@ picture=/etc/ck/team-wallpaper.png
 # The debian image has no xfdesktop: hsetroot paints the screen itself.
 if command -v hsetroot >/dev/null; then
   [ -f "$picture" ] && exec hsetroot -cover "$picture"
+  # The Keeper OS wallpaper, unless the admin chose a team one above.
+  [ -f /usr/share/ck/wallpaper.png ] && exec hsetroot -cover /usr/share/ck/wallpaper.png
   exec hsetroot -solid '#2b4c6f'
 fi
 [ -f "$picture" ] || exit 0
