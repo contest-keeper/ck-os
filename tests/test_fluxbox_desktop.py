@@ -111,7 +111,8 @@ class DesktopIconTests(unittest.TestCase):
                 # The process the loop starts exits and leaves another one on the screen, as on the stick.
                 "idesk": f'echo started >>"{log}"\n"{running}" 30 &\n',
                 "xprop": f'n=$(cat "{home}/n" 2>/dev/null || echo 0); echo $((n + 1)) >"{home}/n"; [ "$n" -lt 3 ]\n',
-                "sleep": "",
+                # Short, so the copy started in the background has become idesk before the loop looks again.
+                "sleep": "exec /bin/sleep 0.3\n",
             }
             for name, body in fakes.items():
                 (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
