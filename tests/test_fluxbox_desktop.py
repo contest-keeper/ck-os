@@ -96,6 +96,36 @@ class DesktopIconTests(unittest.TestCase):
             self.assertEqual(shown, str(hostile))
             self.assertFalse((home / "pwned").exists())
 
+    def test_loop_starts_no_second_idesk_while_one_runs(self):
+        # A second idesk repaints the screen and exits; the loop used to start one every 3 seconds (the desktop flicker).
+        with tempfile.TemporaryDirectory() as temp:
+            home, bin_dir = Path(temp), Path(temp) / "bin"
+            (home / "Desktop").mkdir()
+            bin_dir.mkdir()
+            running = bin_dir / "idesk-running" / "idesk"
+            running.parent.mkdir()
+            running.write_bytes(Path("/bin/sleep").read_bytes())
+            running.chmod(0o755)
+            log = home / "started"
+            fakes = {
+                # The process the loop starts exits and leaves another one on the screen, as on the stick.
+                "idesk": f'echo started >>"{log}"\n"{running}" 30 &\n',
+                "xprop": f'n=$(cat "{home}/n" 2>/dev/null || echo 0); echo $((n + 1)) >"{home}/n"; [ "$n" -lt 3 ]\n',
+                "sleep": "",
+            }
+            for name, body in fakes.items():
+                (bin_dir / name).write_text("#!/bin/sh\n" + body, encoding="utf-8")
+                (bin_dir / name).chmod(0o755)
+            env = dict(os.environ, HOME=temp, PATH=f"{bin_dir}:{os.environ['PATH']}", CK_ICON_DIRS=temp)
+            # The copy already on the screen, detached so it is reaped when stopped (a zombie would still count as running).
+            subprocess.run(["sh", "-c", f'"{running}" 30 >/dev/null 2>&1 &'], check=True)
+            try:
+                # The first pass sees a new folder and replaces the running copy once; later passes must leave it alone.
+                subprocess.run(["bash", str(ROOTFS / "usr/local/bin/ck-desktop-icons")], env=env, check=True, timeout=30)
+            finally:
+                subprocess.run(["pkill", "-f", str(running)], check=False)
+            self.assertEqual(log.read_text(encoding="utf-8").count("started"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
