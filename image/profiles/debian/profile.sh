@@ -84,7 +84,9 @@ for path in glob.glob("/etc/skel/Desktop/*.desktop") + glob.glob("/usr/local/sha
         names[name] = name
 for out, name in names.items():
     # A theme lacks the odd picture (Tango has no network settings one); the admin then gets the settings gear.
-    info = theme.choose_icon([name, "preferences-system"], 48, Gtk.IconLookupFlags.FORCE_SIZE)
+    # One name at a time: a list is searched theme by theme, so Tango's gear beat the app's own hicolor picture.
+    flags = Gtk.IconLookupFlags.FORCE_SIZE
+    info = theme.choose_icon([name], 48, flags) or theme.choose_icon(["preferences-system"], 48, flags)
     if info is None:
         sys.exit(f"ERROR: no picture for the desktop icon {name}")
     info.load_icon().savev(f"/usr/share/ck/icons/{out}.png", "png", [], [])
