@@ -32,8 +32,9 @@ prepare_payload() {
   local source_directory=$1
   local payload_directory=$2
   cp -R "$source_directory" "$payload_directory"
-  # Only text files are here at this point; the agent binary is added afterwards.
-  find "$payload_directory" -type f -exec sed -i 's/\r$//' {} +
+  # Text files and pictures are here at this point; the agent binary is added afterwards. A picture's bytes stay
+  # as they are: a 0x0d in one is part of the picture (the PNG signature has one).
+  find "$payload_directory" -type f ! -name '*.png' -exec sed -i 's/\r$//' {} +
 }
 
 add_agent_binary() {

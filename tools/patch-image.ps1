@@ -34,7 +34,7 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/image"
 cp -r "$1" "$work/image/patch"
 cp -r "$4" "$work/image/keeper"
-find "$work/image" -type f -exec sed -i 's/\r$//' {} +
+find "$work/image" -type f ! -name '*.png' -exec sed -i 's/\r$//' {} +
 bash "$work/image/patch/apply-to-image.sh" --in-place "$2" --agent "$3"
 '@
 # The script is passed on the command line with Unix line endings.

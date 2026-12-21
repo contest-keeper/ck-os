@@ -10,6 +10,7 @@ if command -v hsetroot >/dev/null; then
   [ -f /usr/share/ck/wallpaper.png ] && exec hsetroot -cover /usr/share/ck/wallpaper.png
   exec hsetroot -solid '#2b4c6f'
 fi
+[ -f "$picture" ] || picture=/usr/share/ck/wallpaper.png
 [ -f "$picture" ] || exit 0
 i=0
 while [ "$i" -lt 120 ]; do
