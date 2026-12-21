@@ -241,7 +241,10 @@ fn apply_config(root: &Root) -> ExitCode {
         }
     }
     if root.is_real_root() {
-        set_running_hostname(&loaded.config.computer_name());
+        ck_agent_config::set_running_hostname(&ck_agent_config::computer_name(
+            root,
+            &loaded.config,
+        ));
         if block_bluetooth_wanted(root, loaded.config.settings.block_bluetooth) {
             block_bluetooth();
         } else if bluetooth_unblock_needed(root) {
@@ -566,16 +569,6 @@ fn self_test(
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
-}
-
-/// `/etc/hostname` is only read when the machine starts, which is before this runs, so the running
-/// machine is told its new name as well.
-fn set_running_hostname(name: &str) {
-    match std::process::Command::new("hostname").arg(name).status() {
-        Ok(status) if status.success() => tracing::info!("computer name set to {name}"),
-        Ok(status) => tracing::warn!("could not set the computer name ({status})"),
-        Err(error) => tracing::warn!("could not set the computer name: {error}"),
-    }
 }
 
 fn upload_recordings(root: &std::path::Path) -> ExitCode {

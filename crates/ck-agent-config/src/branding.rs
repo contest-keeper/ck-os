@@ -7,7 +7,9 @@
 use std::fs;
 use std::io::ErrorKind;
 
-use ck_protocol::{CONFIG_FILE, CONFIG_MOUNT_POINT, Platform, Settings, StickConfig};
+use ck_protocol::{
+    CONFIG_FILE, CONFIG_MOUNT_POINT, Platform, Settings, StickConfig, render_computer_name,
+};
 use serde_json::{Value, json};
 
 use crate::apply::{copy_path, image_copy_path, keep_image_copy, restore_image_copy, write};
@@ -17,6 +19,8 @@ use crate::root::{Root, remove};
 
 const HOSTNAME: &str = "/etc/hostname";
 const HOSTS: &str = "/etc/hosts";
+/// What the contestant typed at first boot: the mode, a line break, the name (the uplink's desk writes it).
+const TYPED_NAME: &str = "/var/lib/ck/messages/identity";
 /// `ck-wallpaper`, which the Keeper image runs at login, shows this file when it exists and the
 /// image's default wallpaper otherwise.
 const TEAM_WALLPAPER: &str = "/etc/ck/team-wallpaper.png";
@@ -47,8 +51,42 @@ pub fn apply_branding(root: &Root, loaded: &Loaded) -> Result<(), Error> {
     apply_welcome(root, config)
 }
 
+/// The admin's pattern when there is one; with none, the name typed at first boot, else the team and number.
+#[must_use]
+pub fn computer_name(root: &Root, config: &StickConfig) -> String {
+    if config.settings.branding.computer_name_pattern.is_empty() {
+        let typed = fs::read_to_string(root.path(TYPED_NAME)).unwrap_or_default();
+        let name = render_computer_name("{team}", typed.lines().nth(1).unwrap_or_default(), "", 1);
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    config.computer_name()
+}
+
+/// Writes the name to `/etc/hostname` and `/etc/hosts`, and on the real machine tells the running system too.
+///
+/// # Errors
+/// When a file cannot be written.
+pub fn rename_machine(root: &Root, config: &StickConfig) -> Result<(), Error> {
+    apply_computer_name(root, config)?;
+    if root.is_real_root() {
+        set_running_hostname(&computer_name(root, config));
+    }
+    Ok(())
+}
+
+/// `/etc/hostname` is only read when the machine starts, so the running machine is told its new name as well.
+pub fn set_running_hostname(name: &str) {
+    match std::process::Command::new("hostname").arg(name).status() {
+        Ok(status) if status.success() => tracing::info!("computer name set to {name}"),
+        Ok(status) => tracing::warn!("could not set the computer name ({status})"),
+        Err(error) => tracing::warn!("could not set the computer name: {error}"),
+    }
+}
+
 fn apply_computer_name(root: &Root, config: &StickConfig) -> Result<(), Error> {
-    let name = config.computer_name();
+    let name = computer_name(root, config);
     write(root, HOSTNAME, format!("{name}\n").as_bytes(), 0o644)?;
 
     // The machine must resolve its own name, or sudo and many programs wait for a DNS timeout.

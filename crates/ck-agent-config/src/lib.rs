@@ -20,7 +20,9 @@ pub use apply::{
     BLOCK_BLUETOOTH, WIFI_CONNECTION, apply_basics, block_bluetooth_wanted,
     bluetooth_unblock_needed, bluetooth_unblock_pending, finish_bluetooth_unblock,
 };
-pub use branding::{apply_branding, set_fallback_https};
+pub use branding::{
+    apply_branding, computer_name, rename_machine, set_fallback_https, set_running_hostname,
+};
 pub use contest_window::{effective_contest_window, keep_contest_window, publish_countdown};
 pub use docs::{apply_docs, clear_docs_cache, clear_docs_ready};
 pub use enrolment::{PendingEnrolment, boot_secret_path, read_applied_config, read_boot_secret};

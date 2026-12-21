@@ -116,6 +116,8 @@ pub struct Desk {
     boot: String,
     /// What the settings ask at boot; [`Desk::effective_identity`] reloads Hub overrides dynamically.
     default_identity: IdentityRequired,
+    /// The settings, so a name typed at first boot can name the machine when the admin set no pattern.
+    config: ck_protocol::StickConfig,
     /// When the messages of the last minute were taken.
     taken: VecDeque<Instant>,
 }
@@ -272,6 +274,19 @@ impl Desk {
         write_atomically(&path, marker.as_bytes()).map_err(failed)?;
         // Best effort: a left note only matters while the marker is missing.
         let _ = fs::remove_file(pending_path);
+        if self
+            .config
+            .settings
+            .branding
+            .computer_name_pattern
+            .is_empty()
+            && let Err(error) = ck_agent_config::rename_machine(
+                &ck_agent_config::Root::new(&self.root),
+                &self.config,
+            )
+        {
+            tracing::warn!("the typed name cannot name the machine: {error}");
+        }
         Ok(())
     }
 }
@@ -325,6 +340,7 @@ impl Uplink {
             stick: stick.clone(),
             boot: boot.to_owned(),
             default_identity: self.config.settings.identity_required,
+            config: self.config.clone(),
             taken: VecDeque::new(),
         }
     }

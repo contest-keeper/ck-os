@@ -77,6 +77,37 @@ fn names_the_computer_from_the_pattern_team_site_and_number() {
 }
 
 #[test]
+fn without_a_pattern_the_name_typed_at_first_boot_names_the_computer() {
+    let (dir, root) = stick(&settings(r#"{"computer_name_pattern": ""}"#));
+    apply(&root).expect("apply");
+    assert_eq!(
+        read(&dir, "etc/hostname"),
+        "team-a-7\n",
+        "nothing typed yet"
+    );
+
+    fs::create_dir_all(dir.path().join("var/lib/ck/messages")).expect("folder");
+    fs::write(
+        dir.path().join("var/lib/ck/messages/identity"),
+        "team\nThe Bit Wizards",
+    )
+    .expect("typed");
+    apply(&root).expect("apply");
+    assert_eq!(read(&dir, "etc/hostname"), "the-bit-wizards\n");
+
+    // The admin's pattern wins over what was typed.
+    let (dir, root) = stick(&settings(r#"{"computer_name_pattern": "{team}-{n}"}"#));
+    fs::create_dir_all(dir.path().join("var/lib/ck/messages")).expect("folder");
+    fs::write(
+        dir.path().join("var/lib/ck/messages/identity"),
+        "team\nThe Bit Wizards",
+    )
+    .expect("typed");
+    apply(&root).expect("apply");
+    assert_eq!(read(&dir, "etc/hostname"), "team-a-7\n");
+}
+
+#[test]
 fn a_stick_without_a_number_counts_as_machine_1() {
     let text = settings("{}").replace("\"machine_number\": 7,", "");
     let (dir, root) = stick(&text);
