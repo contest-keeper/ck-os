@@ -932,6 +932,33 @@ fn a_screenshot_without_a_recipient_is_refused_and_nothing_reaches_the_hub() {
 }
 
 #[test]
+fn one_pass_uploads_many_small_pictures() {
+    // More than the eight 4 MiB chunks one pass may send of videos.
+    const PICTURES: usize = 30;
+    let hub = fake_hub_replies(
+        (0..PICTURES)
+            .flat_map(|_| picture_upload_replies())
+            .collect(),
+    );
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    recording_settings(root, "during_contest", None, None);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    for n in 0..PICTURES {
+        fs::write(pending.join(format!("snapshot-{n:02}.jpg")), b"picture").expect("picture");
+    }
+    assert_eq!(
+        Uplink::load(root)
+            .expect("load")
+            .upload_recordings()
+            .expect("upload"),
+        PICTURES
+    );
+}
+
+#[test]
 fn recordings_resume_with_signed_requests_after_the_hub_fails() {
     let hub = fake_hub_replies(vec![
         recording_status(0),

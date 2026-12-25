@@ -20,8 +20,13 @@ const UPLOADED: &str = "uploaded";
 const PATH: &str = "/api/v1/recordings";
 const CHUNK_LIMIT: u32 = 4 * 1024 * 1024;
 const FILE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
-const CHUNKS_PER_PASS: usize = 8;
-const FILES_PER_PASS: usize = 8;
+/// What one pass sends at most. In bytes, so many small pictures do not use it up like a few videos.
+const BYTES_PER_PASS: u64 = 32 * 1024 * 1024;
+/// A snapshot every 10 s must drain well within an hour or so after a contest, without all sticks
+/// of a venue flooding the Hub at once.
+const FILES_PER_PASS: usize = 40;
+/// No new file is started after this long: `ck-recording-upload.service` is stopped after 180 s.
+const PASS_TIME: Duration = Duration::from_secs(60);
 /// A refused file is hashed and asked about again only after this long.
 const REFUSED_WAIT: Duration = Duration::from_secs(3600);
 /// How often the current boot's active evidence log is snapshotted and uploaded when it has grown.
@@ -33,7 +38,7 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(90);
 /// A screenshot is uploaded between two heartbeats, which wait for it: one JPEG fits in one chunk,
 /// and a link too slow for that fails the command.
 const SCREENSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(30);
-const SCREENSHOT_CHUNKS: usize = 2;
+const SCREENSHOT_BYTES: u64 = 2 * CHUNK_LIMIT as u64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingError {
@@ -170,8 +175,8 @@ impl Uplink {
         };
         let mut hub = RecordingHub::new(self, url);
         hub.chunk_timeout = SCREENSHOT_CHUNK_TIMEOUT;
-        let mut chunks = SCREENSHOT_CHUNKS;
-        if hub.upload(&mut Cursor::new(bytes), &start, &mut chunks)? {
+        let mut budget = SCREENSHOT_BYTES;
+        if hub.upload(&mut Cursor::new(bytes), &start, &mut budget)? {
             Ok(())
         } else {
             Err(RecordingError::TooLarge)
@@ -192,7 +197,7 @@ impl Uplink {
             return Ok(0);
         }
         let hub = RecordingHub::new(self, url);
-        let mut chunks = CHUNKS_PER_PASS;
+        let mut budget = BYTES_PER_PASS;
         let mut sent = 0;
         let active_name = format!("{}.log", self.boot_id);
         for path in crate::evidence::logs(&self.root)? {
@@ -209,7 +214,7 @@ impl Uplink {
             }
             let partial = partial_marker(&path);
             if name == active_name {
-                match upload_active_evidence(&hub, &path, name, &marker, &partial, &mut chunks)? {
+                match upload_active_evidence(&hub, &path, name, &marker, &partial, &mut budget)? {
                     Some(true) => sent += 1,
                     Some(false) => {}
                     None => break,
@@ -230,7 +235,7 @@ impl Uplink {
                 sha256: &sha256,
                 duration_s: None,
             };
-            match hub.upload(&mut file, &start, &mut chunks) {
+            match hub.upload(&mut file, &start, &mut budget) {
                 Ok(true) => {}
                 Ok(false) => break,
                 // About this log only: ask again after an hour, and go on with the next.
@@ -282,12 +287,13 @@ impl Uplink {
         let pending = folder.join(READY).join(stick);
         let uploaded = folder.join(UPLOADED).join(stick);
         let hub = RecordingHub::new(self, url);
-        let mut chunks = CHUNKS_PER_PASS;
+        let mut budget = BYTES_PER_PASS;
         let mut sent = 0;
         let mut refused = None;
         let mut refusals = 0;
+        let started = Instant::now();
         for path in closed_files(&pending)? {
-            if sent + refusals == FILES_PER_PASS || chunks == 0 {
+            if sent + refusals == FILES_PER_PASS || budget == 0 || started.elapsed() >= PASS_TIME {
                 break;
             }
             let marker = refusal_marker(&path);
@@ -328,7 +334,7 @@ impl Uplink {
                 sha256: &sha256,
                 duration_s,
             };
-            match hub.upload(&mut file, &start, &mut chunks) {
+            match hub.upload(&mut file, &start, &mut budget) {
                 Ok(true) => {}
                 Ok(false) => break,
                 // About this file only (a picture that is not one, a name already used): it stays queued, and
@@ -380,14 +386,14 @@ fn free_name(folder: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// Snapshots and uploads the active boot's evidence log when the throttle interval has elapsed and
 /// new complete lines exist. Returns `Ok(Some(true))` if uploaded, `Ok(Some(false))` if skipped or
-/// refused (with backoff marker), or `Ok(None)` if this pass ran out of chunk budget.
+/// refused (with backoff marker), or `Ok(None)` if this pass ran out of budget.
 fn upload_active_evidence(
     hub: &RecordingHub<'_>,
     path: &Path,
     name: &str,
     marker: &Path,
     partial: &Path,
-    chunks: &mut usize,
+    budget: &mut u64,
 ) -> Result<Option<bool>, RecordingError> {
     let previous = read_partial(partial);
     if let Some((_, _, at)) = &previous
@@ -420,7 +426,7 @@ fn upload_active_evidence(
         sha256: &sha256,
         duration_s: None,
     };
-    let outcome = hub.upload(&mut file, &start, chunks);
+    let outcome = hub.upload(&mut file, &start, budget);
     drop(file);
     let _ = fs::remove_file(&snap);
     match outcome {
@@ -665,7 +671,7 @@ impl<'a> RecordingHub<'a> {
         &self,
         file: &mut (impl Read + Seek),
         start: &Start<'_>,
-        remaining: &mut usize,
+        remaining: &mut u64,
     ) -> Result<bool, RecordingError> {
         let body = serde_json::to_vec(start).map_err(|_| RecordingError::Reply)?;
         let begun: Progress = self.call(Method::POST, "", &body, &body, None)?;
@@ -709,7 +715,7 @@ impl<'a> RecordingHub<'a> {
             if reply.next_chunk <= next || reply.next_chunk > total {
                 return Err(RecordingError::Reply);
             }
-            *remaining -= 1;
+            *remaining = remaining.saturating_sub(length);
             next = reply.next_chunk;
             let interval = Duration::from_nanos(length * 1_000_000_000 / BYTES_PER_SECOND);
             std::thread::sleep(interval.saturating_sub(started.elapsed()));
