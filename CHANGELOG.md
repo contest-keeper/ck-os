@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0](https://github.com/contest-keeper/ck-os/compare/v0.7.1...v0.8.0) (2026-12-25)
+
+
+### Features
+
+* give the Keeper OS desktop a default wallpaper ([#381](https://github.com/contest-keeper/ck-os/issues/381)) ([6b546db](https://github.com/contest-keeper/ck-os/commit/6b546db139887bea2f7cab5e33f5217680a806a8))
+* name the computer from the name typed at first boot when the admin set no pattern ([#382](https://github.com/contest-keeper/ck-os/issues/382)) ([e04d348](https://github.com/contest-keeper/ck-os/commit/e04d348cfe8983d2f4564cb26b3f70499d7c9527))
+* tell the hub when a stick runs in a virtual machine ([#386](https://github.com/contest-keeper/ck-os/issues/386)) ([0060c05](https://github.com/contest-keeper/ck-os/commit/0060c053411b285f24c6ffac0acbdabce7ba080f))
+* use the wallpaper with tiny symbols and a small mark ([#383](https://github.com/contest-keeper/ck-os/issues/383)) ([71ed453](https://github.com/contest-keeper/ck-os/commit/71ed4531ff557fb3724f030b0d4d3e1709e72c73))
+
+
+### Bug Fixes
+
+* give desktop launchers their own app icons instead of the settings gear ([#379](https://github.com/contest-keeper/ck-os/issues/379)) ([3a22c47](https://github.com/contest-keeper/ck-os/commit/3a22c47e7f476cbad714ad5b911126ea44e9870f))
+* stop the stick desktop flicker and boot-time failures ([#384](https://github.com/contest-keeper/ck-os/issues/384)) ([709ba41](https://github.com/contest-keeper/ck-os/commit/709ba4123d9a371ace14efd4bf02ce8e99ebe30e))
+* upload many small screenshots in one pass ([#387](https://github.com/contest-keeper/ck-os/issues/387)) ([f9c642a](https://github.com/contest-keeper/ck-os/commit/f9c642aeaee0d9d44ba747bd1e755a05a7d00472))
+* upload recordings after the contest when only the window is set ([#385](https://github.com/contest-keeper/ck-os/issues/385)) ([dfe32a3](https://github.com/contest-keeper/ck-os/commit/dfe32a323f7f5e4c2e16a27cd5a353b578932a81))
+
 ## [0.7.1](https://github.com/contest-keeper/ck-os/compare/v0.7.0...v0.7.1) (2026-12-20)
 
 
