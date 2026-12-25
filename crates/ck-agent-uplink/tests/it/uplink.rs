@@ -1218,6 +1218,37 @@ fn recordings_can_start_after_the_contest_and_never_follow_a_redirect() {
 }
 
 #[test]
+fn the_contest_window_decides_when_recordings_upload_after_the_contest() {
+    let hub = fake_hub_replies(vec![recording_reply(307, &json!({}))]);
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    machine(root, &hub.base);
+    let pending = root.join(PENDING);
+    fs::create_dir_all(&pending).expect("pending");
+    fs::write(pending.join("snapshot-1.jpg"), b"abc").expect("clip");
+    let upload = |start: &str, end: &str, local_end: Option<&str>| {
+        recording_settings(root, "after_contest", local_end, None);
+        let config = root.join("etc/ck/config.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&config).expect("read config")).expect("config");
+        value["contest_window"] = json!({"start": start, "end": end});
+        fs::write(config, value.to_string()).expect("config");
+        Uplink::load(root).expect("load").upload_recordings()
+    };
+    // A window that is still open wins over an old local end that has passed.
+    let open = upload(
+        "2099-01-01T08:00:00Z",
+        "2099-01-01T13:00:00Z",
+        Some("2001-01-01T00:00"),
+    );
+    assert_eq!(open.expect("contest not over"), 0);
+    // Forge fills only the window, so its end alone must start the upload.
+    let over = upload("2001-01-01T08:00:00Z", "2001-01-01T13:00:00Z", None);
+    assert!(matches!(over, Err(RecordingError::Rejected(307))));
+    assert_eq!(hub.requests.lock().expect("lock").len(), 1);
+}
+
+#[test]
 fn the_heartbeat_says_what_the_stick_made_of_its_settings_file() {
     use ck_protocol::ConfigTrust;
 

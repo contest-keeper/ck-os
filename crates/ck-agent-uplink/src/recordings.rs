@@ -5,9 +5,7 @@ use std::io::{self, BufRead, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use ck_protocol::{
-    LocalDateTime, STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode, screenshot_file,
-};
+use ck_protocol::{STICK_HEADER, UPLOAD_START_SIGNATURE_DOMAIN, UploadMode, screenshot_file};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, PrimitiveDateTime};
 use ureq::http::{Method, Request};
@@ -256,6 +254,22 @@ impl Uplink {
         Ok(sent)
     }
 
+    fn upload_due(&self) -> bool {
+        let settings = &self.config.settings;
+        match settings.recording.upload {
+            UploadMode::DuringContest => true,
+            UploadMode::AfterContest => match (self.contest_window(), settings.contest.end) {
+                (Some(window), _) => OffsetDateTime::now_utc() >= window.end.as_offset_date_time(),
+                // Settings made before the contest window hold only the end in the venue's time.
+                (None, Some(end)) => OffsetDateTime::now_local().is_ok_and(|now| {
+                    PrimitiveDateTime::new(now.date(), now.time()) >= end.as_primitive()
+                }),
+                (None, None) => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Uploads a bounded batch of closed clips. The caller can run another pass after a failure.
     pub fn upload_recordings(&self) -> Result<usize, RecordingError> {
         let settings = &self.config.settings;
@@ -280,7 +294,7 @@ impl Uplink {
         let Some(url) = self.address(PATH) else {
             return Ok(0);
         };
-        if !upload_due(settings.recording.upload, settings.contest.end) {
+        if !self.upload_due() {
             return Ok(0);
         }
         let stick = self.config.stick_id.as_str();
@@ -479,18 +493,6 @@ fn refused_lately(marker: &Path) -> bool {
     fs::metadata(marker)
         .and_then(|meta| meta.modified())
         .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < REFUSED_WAIT))
-}
-
-fn upload_due(mode: UploadMode, end: Option<LocalDateTime>) -> bool {
-    match mode {
-        UploadMode::DuringContest => true,
-        UploadMode::AfterContest => end.is_some_and(|end| {
-            OffsetDateTime::now_local().is_ok_and(|now| {
-                PrimitiveDateTime::new(now.date(), now.time()) >= end.as_primitive()
-            })
-        }),
-        _ => false,
-    }
 }
 
 fn entries(directory: &Path) -> io::Result<Vec<DirEntry>> {
