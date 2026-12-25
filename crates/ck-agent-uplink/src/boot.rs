@@ -7,7 +7,9 @@ use std::io::Read as _;
 use std::path::Path;
 
 use ck_agent_config::{Root, boot_usb_devices, read_trimmed};
-use ck_protocol::{BootMode, BootReport, Event, EventKind, Protection, StickId, Timestamp};
+use ck_protocol::{
+    BootMode, BootReport, Event, EventKind, NetworkAlert, Protection, StickId, Timestamp,
+};
 
 use crate::Queue;
 
@@ -37,6 +39,16 @@ pub fn protection(root: &Path) -> Protection {
         signed_uki: secure_boot && root.join(EFIVARS).join(STUB_INFO_VAR).exists(),
         boot_mode: if efi { BootMode::Uefi } else { BootMode::Bios },
     }
+}
+
+/// Whether the processor says it is a virtual machine's. The computer around it is then free for anything.
+// shortcut: a virtual machine can be set to hide this; only a person who watches the stick start is sure.
+fn is_virtual_machine(root: &Path) -> bool {
+    fs::read_to_string(root.join("proc/cpuinfo")).is_ok_and(|text| {
+        text.lines()
+            .filter(|line| line.starts_with("flags"))
+            .any(|line| line.split_whitespace().any(|flag| flag == "hypervisor"))
+    })
 }
 
 /// A device-mapper device that `veritysetup` made (its uuid starts with `CRYPT-VERITY-`).
@@ -182,7 +194,18 @@ pub fn report_boot(
             return None;
         }
     };
-    // Queued before it is saved: a stop in between repeats the event, which is harmless.
+    if is_virtual_machine(root) {
+        let alert = NetworkAlert {
+            what: "this stick runs in a virtual machine".to_owned(),
+            screenshot: None,
+            screenshot_at: None,
+        };
+        let payload = serde_json::to_value(&alert).expect("an alert always serializes");
+        if let Err(error) = queue.push(stick, boot_id, EventKind::NetworkAlert, payload, now) {
+            tracing::warn!("the virtual machine alert cannot be queued: {error}");
+        }
+    }
+    // Queued before it is saved: a stop in between repeats the events, which is harmless.
     let saved = serde_json::json!({ "boot_id": boot_id }).to_string();
     if let Err(error) = crate::queue::write_atomically(&state, saved.as_bytes()) {
         // The marker stays, so the repeated report at the next start still says the same.
@@ -438,6 +461,35 @@ mod tests {
         assert!(report_boot(dir.path(), &queue, &stick(), "boot-a", now).is_some());
         assert!(report_boot(dir.path(), &queue, &stick(), "boot-a", now).is_none());
         assert_eq!(queue.pending().expect("pending").len(), 1);
+    }
+
+    #[test]
+    fn a_virtual_machine_is_told_once_a_boot_and_a_real_computer_never() {
+        let (dir, queue) = setup();
+        let now = Timestamp::from(time::OffsetDateTime::now_utc());
+        // A name that only mentions it is not the processor's flag.
+        let real = b"model name\t: hypervisor\nflags\t\t: fpu vme sse2\n";
+        put(dir.path(), "proc/cpuinfo", real);
+        report_boot(dir.path(), &queue, &stick(), "boot-a", now).expect("first");
+        assert_eq!(queue.pending().expect("pending").len(), 1);
+        put(
+            dir.path(),
+            "proc/cpuinfo",
+            b"flags\t\t: fpu hypervisor sse2\n",
+        );
+        report_boot(dir.path(), &queue, &stick(), "boot-b", now).expect("second");
+        report_boot(dir.path(), &queue, &stick(), "boot-b", now);
+        let pending = queue.pending().expect("pending");
+        let kinds: Vec<EventKind> = pending.iter().map(|(_, event)| event.kind).collect();
+        assert_eq!(
+            kinds,
+            [EventKind::Boot, EventKind::Boot, EventKind::NetworkAlert]
+        );
+        let alert: NetworkAlert =
+            serde_json::from_value(pending[2].1.payload.clone()).expect("an alert");
+        assert!(alert.what.contains("virtual machine"));
+        // The Hub drops an alert of more than 80 characters.
+        assert!(alert.what.len() <= 80);
     }
 
     #[test]
