@@ -77,7 +77,7 @@ jobs:
         if: steps.agent.outputs.build == 'true'
         with:
           version: 0.17.0
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         if: steps.agent.outputs.build == 'true'
         with:
           tool: cargo-zigbuild,cargo-about
