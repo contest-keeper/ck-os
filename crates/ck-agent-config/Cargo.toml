@@ -27,7 +27,7 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 time = "0.3.55"
 tracing = "0.1.44"
-zstd = { version = "0.13.3", default-features = false }
+zstd = { version = "0.14.6", default-features = false }
 
 [dev-dependencies]
 ck-agent-config = { path = ".", features = ["unsigned-dev"] }
